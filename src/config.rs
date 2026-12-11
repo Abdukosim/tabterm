@@ -1,0 +1,194 @@
+//! Saved sessions. Passwords are never stored.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Session {
+    pub name: String,
+    /// Folder path separated by `/`, empty for the root.
+    pub folder: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub identity_file: String,
+    pub jump_host: String,
+    /// Allow old algorithms for old switches and appliances.
+    pub legacy_algorithms: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            folder: String::new(),
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            identity_file: String::new(),
+            jump_host: String::new(),
+            legacy_algorithms: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Store {
+    /// Folders are listed so that empty ones survive a restart.
+    pub folders: Vec<String>,
+    pub sessions: Vec<Session>,
+}
+
+/// Trims each part of a folder path and drops empty parts.
+pub fn normalize_folder(path: &str) -> String {
+    path.split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl Store {
+    pub fn default_path() -> PathBuf {
+        if let Some(path) = std::env::var_os("TABTERM_CONFIG") {
+            return path.into();
+        }
+        directories::ProjectDirs::from("", "", "tabterm")
+            .map(|d| d.config_dir().join("sessions.json"))
+            .unwrap_or_else(|| "tabterm-sessions.json".into())
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .with_context(|| format!("cannot parse {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    /// Writes to a temporary file first so a crash cannot truncate the list.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Every folder that exists, including parents of nested ones.
+    pub fn all_folders(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let used = self.sessions.iter().map(|s| &s.folder);
+        for path in self.folders.iter().chain(used) {
+            let mut prefix = String::new();
+            for part in path.split('/').filter(|p| !p.is_empty()) {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+                out.insert(prefix.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Renames or moves a folder together with everything inside it.
+    pub fn rename_folder(&mut self, from: &str, to: &str) {
+        let to = normalize_folder(to);
+        if from.is_empty() || to.is_empty() {
+            return;
+        }
+        let moved = |path: &str| -> Option<String> {
+            if path == from {
+                Some(to.clone())
+            } else {
+                path.strip_prefix(from)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .map(|rest| format!("{to}/{rest}"))
+            }
+        };
+        for folder in &mut self.folders {
+            if let Some(new) = moved(folder) {
+                *folder = new;
+            }
+        }
+        for session in &mut self.sessions {
+            if let Some(new) = moved(&session.folder) {
+                session.folder = new;
+            }
+        }
+        self.folders.sort();
+        self.folders.dedup();
+    }
+
+    pub fn folder_is_empty(&self, folder: &str) -> bool {
+        let prefix = format!("{folder}/");
+        !self
+            .sessions
+            .iter()
+            .any(|s| s.folder == folder || s.folder.starts_with(&prefix))
+    }
+
+    pub fn remove_folder(&mut self, folder: &str) {
+        let prefix = format!("{folder}/");
+        self.folders
+            .retain(|f| f != folder && !f.starts_with(&prefix));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(folder: &str) -> Session {
+        Session {
+            folder: folder.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rename_moves_children_but_not_lookalikes() {
+        let mut store = Store {
+            folders: vec!["a".into(), "a/b".into(), "ab".into()],
+            sessions: vec![session("a/b"), session("ab")],
+        };
+        store.rename_folder("a", "z");
+        assert_eq!(store.folders, ["ab", "z", "z/b"]);
+        assert_eq!(store.sessions[0].folder, "z/b");
+        assert_eq!(store.sessions[1].folder, "ab");
+    }
+
+    #[test]
+    fn parents_are_listed() {
+        let store = Store {
+            folders: vec![],
+            sessions: vec![session("x/y/z")],
+        };
+        assert_eq!(store.all_folders(), ["x", "x/y", "x/y/z"]);
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = std::env::temp_dir().join(format!("tabterm-test-{}", std::process::id()));
+        let path = dir.join("sessions.json");
+        let store = Store {
+            folders: vec!["f".into()],
+            sessions: vec![session("f")],
+        };
+        store.save(&path).unwrap();
+        store.save(&path).unwrap();
+        assert_eq!(Store::load(&path).unwrap().sessions, store.sessions);
+        fs::write(&path, "not json").unwrap();
+        assert!(Store::load(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

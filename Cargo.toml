@@ -1,0 +1,29 @@
+[package]
+name = "tabterm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Tabbed SSH session manager for Windows and Linux"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+alacritty_terminal = "0.26"
+anyhow = "1"
+directories = "6"
+eframe = { version = "0.38", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[profile.release]
+lto = "thin"
+strip = true
