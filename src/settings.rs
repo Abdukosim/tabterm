@@ -16,6 +16,10 @@ pub struct Settings {
     /// Path of the KeePass database with the passwords, empty for none.
     pub keepass_database: String,
     pub keepass_key_file: String,
+    /// Session Manager stays open (pinned) or slides in from the left edge.
+    pub sidebar_pinned: bool,
+    /// Old key exchange, ciphers and host keys for every session.
+    pub legacy_ssh: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +31,8 @@ impl Default for Settings {
             dark_interface: false,
             keepass_database: String::new(),
             keepass_key_file: String::new(),
+            sidebar_pinned: true,
+            legacy_ssh: false,
         }
     }
 }

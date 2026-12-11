@@ -62,6 +62,7 @@ pub enum Dialog {
     Appearance,
     Quit,
     Message(String),
+    SshOptions,
     About,
 }
 
@@ -680,6 +681,29 @@ impl App {
                             keep = false;
                         }
                     });
+                }
+                Dialog::SshOptions => {
+                    ui.heading("SSH Options");
+                    let changed = ui
+                        .checkbox(
+                            &mut self.settings.legacy_ssh,
+                            "Connect to old SSH servers (all sessions)",
+                        )
+                        .changed();
+                    ui.weak(
+                        "Adds old key exchange (diffie-hellman-group1/14/exchange-sha1), \
+                         CBC and 3DES ciphers, ssh-rsa and ssh-dss host keys and \
+                         hmac-sha1/md5. They stay behind the modern ones and are \
+                         less secure: use it for old switches, routers and servers.",
+                    );
+                    ui.weak("A single session can also enable this in its properties.");
+                    ui.weak("SSH protocol 1 is not supported by OpenSSH any more.");
+                    if changed {
+                        self.save_settings();
+                    }
+                    if ui.button("OK").clicked() {
+                        keep = false;
+                    }
                 }
                 Dialog::About => {
                     ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));

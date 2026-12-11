@@ -28,12 +28,6 @@ impl App {
     pub fn manager(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // The count lives in the title so that selecting never shifts the tree.
         ui.horizontal(|ui| {
-            ui.strong("Session Manager");
-            if self.selected.len() > 1 {
-                ui.weak(format!("{} selected", self.selected.len()));
-            }
-        });
-        ui.horizontal(|ui| {
             if ui.button("+ Session").clicked() {
                 actions.push(Action::New(String::new()));
             }
@@ -41,6 +35,10 @@ impl App {
                 // Selected sessions go into the new group.
                 let members = self.selected.iter().copied().collect();
                 actions.push(Action::NewFolder(String::new(), members));
+            }
+            // Beside the buttons, so that selecting never shifts the tree.
+            if self.selected.len() > 1 {
+                ui.weak(format!("{} selected", self.selected.len()));
             }
         });
         ui.add(

@@ -106,6 +106,7 @@ pub enum Action {
     Appearance,
     MasterPassword,
     KeePassSettings,
+    SshOptions,
     LockKeePass,
     About,
     Quit,
@@ -140,6 +141,11 @@ pub struct App {
     pub order: Vec<usize>,
     pub filter: String,
     show_manager: bool,
+    /// Unpinned Session Manager is showing over the terminal.
+    sidebar_open: bool,
+    overlay_id: egui::Id,
+    /// The "Enter host" box of the toolbar.
+    quick_host: String,
     pub dialog: Option<Dialog>,
     pub focus_terminal: bool,
     pub quit_confirmed: bool,
@@ -168,6 +174,9 @@ impl App {
             order: Vec::new(),
             filter: String::new(),
             show_manager: true,
+            sidebar_open: false,
+            overlay_id: egui::Id::unique("sessions overlay"),
+            quick_host: String::new(),
             dialog: None,
             focus_terminal: false,
             quit_confirmed: false,
@@ -201,6 +210,24 @@ impl App {
             egui::ThemePreference::Dark
         } else {
             egui::ThemePreference::Light
+        });
+        // Flat, compact controls like a desktop application.
+        ctx.all_styles_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            style.spacing.button_padding = egui::vec2(6.0, 3.0);
+            style.spacing.menu_margin = egui::Margin::symmetric(4, 4);
+            let radius = egui::CornerRadius::same(2);
+            let widgets = &mut style.visuals.widgets;
+            for w in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+            ] {
+                w.corner_radius = radius;
+            }
+            style.visuals.menu_corner_radius = radius;
+            style.visuals.window_corner_radius = egui::CornerRadius::same(4);
         });
     }
 
@@ -259,8 +286,16 @@ impl App {
             && sessions.any(|s| !s.keepass_entry.is_empty())
     }
 
+    /// The session as `ssh` should see it, with the program wide options.
+    fn effective(&self, session: &Session) -> Session {
+        let mut session = session.clone();
+        session.legacy_algorithms |= self.settings.legacy_ssh;
+        session
+    }
+
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let offer = self.offer(session);
+        let session = &self.effective(session);
         let envs = offer.as_ref().map_or(&[][..], Offer::envs);
         let terminal = ssh::args(session)
             .and_then(|args| Terminal::spawn("ssh", &args, envs, ctx.clone()))
@@ -274,7 +309,8 @@ impl App {
 
     fn files(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let offer = self.offer(session);
-        Content::Files(Box::new(SftpView::open(session, offer, ctx)))
+        let session = self.effective(session);
+        Content::Files(Box::new(SftpView::open(&session, offer, ctx)))
     }
 
     fn add_tab(&mut self, session: Session, content: Content) {
@@ -454,6 +490,7 @@ impl App {
                 self.dialog = Some(Dialog::keepass(self));
             }
             Action::LockKeePass => self.keepass = None,
+            Action::SshOptions => self.dialog = Some(Dialog::SshOptions),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
@@ -482,6 +519,13 @@ impl App {
             });
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.show_manager, "Session Manager");
+                if ui
+                    .checkbox(&mut self.settings.sidebar_pinned, "Pin Session Manager")
+                    .changed()
+                {
+                    self.sidebar_open = false;
+                    self.save_settings();
+                }
                 ui.separator();
                 let mut step = 0.0;
                 if ui.button("Larger Font").clicked() {
@@ -498,6 +542,9 @@ impl App {
             ui.menu_button("Options", |ui| {
                 if ui.button("Font and Colors…").clicked() {
                     actions.push(Action::Appearance);
+                }
+                if ui.button("SSH Options…").clicked() {
+                    actions.push(Action::SshOptions);
                 }
                 if ui.button("Master Password…").clicked() {
                     actions.push(Action::MasterPassword);
@@ -523,90 +570,144 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        // Flat icon buttons; the tooltip names the command.
+        fn tool(ui: &mut egui::Ui, icon: &str, tip: &str, enabled: bool) -> bool {
+            let text = egui::RichText::new(icon).size(16.0);
+            let button = egui::Button::new(text)
+                .frame(false)
+                .min_size(egui::vec2(26.0, 24.0));
+            ui.add_enabled(enabled, button).on_hover_text(tip).clicked()
+        }
         ui.horizontal(|ui| {
-            if ui.button("Quick Connect").clicked() {
-                actions.push(Action::QuickConnect);
-            }
+            ui.spacing_mut().item_spacing.x = 2.0;
             let selected: Vec<Session> = self
                 .selected
                 .iter()
                 .filter_map(|&i| self.store.sessions.get(i).cloned())
                 .collect();
-            if ui
-                .add_enabled(!selected.is_empty(), egui::Button::new("Connect"))
-                .clicked()
-            {
-                actions.push(Action::Connect(selected.clone()));
-            }
             let tab = self.tabs.get(self.active);
             // Only for a dropped session, so a live one is not killed by accident.
             let dropped = tab.is_some_and(Tab::is_dropped);
-            if ui
-                .add_enabled(dropped, egui::Button::new("Reconnect"))
-                .clicked()
-            {
-                actions.push(Action::Reconnect);
-            }
             let alive = tab.is_some_and(|t| !t.is_dropped());
-            if ui
-                .add_enabled(alive, egui::Button::new("Disconnect"))
-                .clicked()
-            {
-                actions.push(Action::Disconnect);
-            }
             // The active tab wins over the selection in the tree.
             let target = tab
                 .map(|t| t.session.clone())
-                .or_else(|| selected.into_iter().next());
-            if ui
-                .add_enabled(target.is_some(), egui::Button::new("SFTP"))
-                .clicked()
+                .or_else(|| selected.first().cloned());
+
+            if tool(ui, "⚡", "Quick Connect…", true) {
+                actions.push(Action::QuickConnect);
+            }
+            if tool(ui, "▶", "Connect selected session", !selected.is_empty()) {
+                actions.push(Action::Connect(selected.clone()));
+            }
+            if tool(ui, "⟳", "Reconnect", dropped) {
+                actions.push(Action::Reconnect);
+            }
+            if tool(ui, "⏹", "Disconnect", alive) {
+                actions.push(Action::Disconnect);
+            }
+            ui.separator();
+            if tool(ui, "📁", "Open SFTP", target.is_some())
                 && let Some(session) = target
             {
                 actions.push(Action::Files(session));
+            }
+            if tool(ui, "🔧", "SSH Options", true) {
+                actions.push(Action::SshOptions);
+            }
+            if tool(ui, "⚙", "Font and Colors", true) {
+                actions.push(Action::Appearance);
+            }
+            ui.add_space(8.0);
+            let host = ui.add(
+                egui::TextEdit::singleline(&mut self.quick_host)
+                    .hint_text("Enter host: [user@]host[:port]")
+                    .desired_width(240.0),
+            );
+            if host.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                let text = std::mem::take(&mut self.quick_host);
+                match ssh::parse_target(&text).filter(|s| ssh::args(s).is_ok()) {
+                    Some(session) => actions.push(Action::Connect(vec![session])),
+                    None if text.trim().is_empty() => {}
+                    None => self.dialog = Some(Dialog::Message(format!("Invalid host: {text}"))),
+                }
             }
         });
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (i, tab) in self.tabs.iter().enumerate() {
-                    let fill = if i == self.active {
-                        ui.visuals().selection.bg_fill
-                    } else {
-                        ui.visuals().widgets.inactive.weak_bg_fill
-                    };
-                    egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(4)
-                        .inner_margin(egui::Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            let (dot, _) =
-                                ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
-                            ui.painter()
-                                .circle_filled(dot.center(), 4.0, tab.status().0);
-                            let title = ui.add(
-                                egui::Label::new(tab.title())
-                                    .selectable(false)
-                                    .sense(Sense::click()),
+        egui::ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    let visuals = ui.visuals().clone();
+                    for (i, tab) in self.tabs.iter().enumerate() {
+                        let current = i == self.active;
+                        // The current tab shares the colour of the terminal's
+                        // frame; the others sink into the bar.
+                        let fill = if current {
+                            visuals.panel_fill
+                        } else {
+                            visuals.faint_bg_color
+                        };
+                        let frame = egui::Frame::new()
+                            .fill(fill)
+                            .corner_radius(egui::CornerRadius {
+                                nw: 3,
+                                ne: 3,
+                                sw: 0,
+                                se: 0,
+                            })
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (dot, _) =
+                                    ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
+                                ui.painter()
+                                    .circle_filled(dot.center(), 3.5, tab.status().0);
+                                let mut text = egui::RichText::new(tab.title());
+                                if current {
+                                    text = text.strong();
+                                }
+                                let title = ui.add(
+                                    egui::Label::new(text)
+                                        .selectable(false)
+                                        .sense(Sense::click()),
+                                );
+                                let close = ui.add(
+                                    egui::Button::new(egui::RichText::new("×").size(14.0))
+                                        .frame(false)
+                                        .small(),
+                                );
+                                (title, close)
+                            });
+                        let (title, close) = frame.inner;
+                        if current {
+                            let rect = frame.response.rect;
+                            ui.painter().hline(
+                                rect.x_range(),
+                                rect.top() + 1.0,
+                                egui::Stroke::new(2.0, visuals.selection.bg_fill),
                             );
-                            if title.clicked() {
-                                self.active = i;
-                                self.focus_terminal = true;
-                            }
-                            if title.middle_clicked()
-                                || ui.add(egui::Button::new("×").frame(false)).clicked()
-                            {
-                                actions.push(Action::CloseTab(tab.id));
-                            }
-                        });
-                }
-                if ui.button("+").on_hover_text("Quick Connect").clicked() {
-                    actions.push(Action::QuickConnect);
-                }
+                        }
+                        if title.clicked() || frame.response.interact(Sense::click()).clicked() {
+                            self.active = i;
+                            self.focus_terminal = true;
+                        }
+                        if title.middle_clicked() || close.clicked() {
+                            actions.push(Action::CloseTab(tab.id));
+                        }
+                    }
+                    if ui
+                        .add(egui::Button::new("+").frame(false))
+                        .on_hover_text("Quick Connect")
+                        .clicked()
+                    {
+                        actions.push(Action::QuickConnect);
+                    }
+                });
             });
-        });
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -620,6 +721,10 @@ impl App {
             let s = &tab.session;
             let at = if s.user.is_empty() { "" } else { "@" };
             ui.label(format!("{}{at}{}:{}", s.user, s.host, s.port));
+            if s.legacy_algorithms || self.settings.legacy_ssh {
+                ui.separator();
+                ui.label("legacy algorithms");
+            }
             if let Content::Shell {
                 terminal: Ok(t), ..
             } = &tab.content
@@ -628,10 +733,76 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("xterm-256color");
                     ui.separator();
-                    ui.label(format!("{}×{}", size.cols, size.rows));
+                    ui.label(format!("{} Rows, {} Cols", size.rows, size.cols));
                 });
             }
         });
+    }
+
+    /// The title bar of the Session Manager with its pin and close buttons.
+    fn manager_title(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Session Manager");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new("×").frame(false).small())
+                    .on_hover_text("Hide (View > Session Manager)")
+                    .clicked()
+                {
+                    self.show_manager = false;
+                    self.sidebar_open = false;
+                }
+                let pinned = self.settings.sidebar_pinned;
+                let (icon, tip) = if pinned {
+                    ("📌", "Unpin: hide at the left edge")
+                } else {
+                    ("📍", "Pin: keep it open")
+                };
+                if ui
+                    .add(egui::Button::new(icon).frame(false).small())
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.settings.sidebar_pinned = !pinned;
+                    self.sidebar_open = false;
+                    self.save_settings();
+                }
+            });
+        });
+        ui.separator();
+    }
+
+    /// The thin strip that stands for an unpinned Session Manager.
+    fn rail(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let response = ui.interact(rect, ui.scope_id().with("rail"), Sense::click());
+        let visuals = ui.visuals();
+        let color = if response.hovered() || self.sidebar_open {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let galley = ui.painter().layout_no_wrap(
+            "Session Manager".into(),
+            egui::FontId::proportional(13.0),
+            color,
+        );
+        // Text reads from the bottom up.
+        let pos = egui::pos2(
+            rect.center().x - galley.size().y / 2.0,
+            rect.top() + 12.0 + galley.size().x,
+        );
+        ui.painter().add(
+            egui::epaint::TextShape::new(pos, galley, color)
+                .with_angle(-std::f32::consts::FRAC_PI_2),
+        );
+        if response.on_hover_text("Show the Session Manager").clicked() {
+            self.sidebar_open = !self.sidebar_open;
+        }
     }
 
     fn central(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -782,21 +953,88 @@ impl eframe::App for App {
 
         egui::Panel::top("menu").show(ui, |ui| {
             self.menu(ui, &mut actions);
-            ui.separator();
+        });
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(1.0);
             self.toolbar(ui, &mut actions);
-            ui.add_space(2.0);
+            ui.add_space(1.0);
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.show_manager {
+        if self.show_manager && self.settings.sidebar_pinned {
             egui::Panel::left("sessions")
                 .resizable(true)
                 .default_size(240.0)
-                .show(ui, |ui| self.manager(ui, &mut actions));
+                .size_range(160.0..=480.0)
+                .show(ui, |ui| {
+                    self.manager_title(ui);
+                    self.manager(ui, &mut actions);
+                });
+        } else if self.show_manager {
+            egui::Panel::left("rail")
+                .exact_size(22.0)
+                .resizable(false)
+                .show(ui, |ui| self.rail(ui));
         }
         if !self.tabs.is_empty() {
-            egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui, &mut actions));
+            egui::Panel::top("tabs")
+                .frame(
+                    egui::Frame::new()
+                        .fill(ui.visuals().extreme_bg_color)
+                        .inner_margin(egui::Margin {
+                            left: 4,
+                            right: 4,
+                            top: 3,
+                            bottom: 0,
+                        }),
+                )
+                .show(ui, |ui| self.tab_bar(ui, &mut actions));
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.central(ui, &mut actions));
+        let central = egui::CentralPanel::no_frame()
+            .show(ui, |ui| self.central(ui, &mut actions))
+            .response
+            .rect;
+
+        // An unpinned Session Manager slides over the terminal.
+        if self.show_manager && !self.settings.sidebar_pinned && self.sidebar_open {
+            let area = egui::Area::new(self.overlay_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(central.left_top())
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(ui.visuals().panel_fill)
+                        .stroke(ui.visuals().window_stroke)
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(250.0);
+                            ui.set_height(central.height() - 14.0);
+                            self.manager_title(ui);
+                            self.manager(ui, &mut actions);
+                        });
+                });
+            // A click outside, or Escape, folds it away again.
+            let outside = ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !area.response.rect.contains(p))
+            });
+            let rail_click = ctx.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| p.x < central.left())
+            });
+            if self.dialog.is_none()
+                && ((outside && !rail_click) || ctx.input(|i| i.key_pressed(Key::Escape)))
+            {
+                self.sidebar_open = false;
+            }
+            if actions
+                .iter()
+                .any(|a| matches!(a, Action::Connect(_) | Action::Files(_)))
+            {
+                self.sidebar_open = false;
+            }
+        }
 
         for action in actions {
             self.run(action, &ctx);

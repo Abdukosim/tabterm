@@ -12,6 +12,9 @@ Sessions are kept in a folder tree on the left, connections open in tabs.
   right-click for "Group Selected"
 - Two pane SFTP window in the style of WinSCP
 - Passwords saved in a KeePass database, entered automatically
+- Session Manager can be pinned (default) or folded to the left edge
+- *Options > SSH Options*: connect to old SSH servers (old key exchange,
+  CBC/3DES ciphers, ssh-rsa/ssh-dss) for all sessions, or per session
 - Monospace font and size, colour schemes (Desert, Dark, Light, Solarized,
   Dracula, Nord, Green on Black)
 - Optional master password that encrypts the sessions file

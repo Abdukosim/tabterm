@@ -13,6 +13,54 @@ fn check(what: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Old algorithms that servers of 2000-2015 still need:
+/// (option, `ssh -Q` kind, algorithms).
+const LEGACY: [(&str, &str, &str); 5] = [
+    (
+        "KexAlgorithms",
+        "kex",
+        "diffie-hellman-group-exchange-sha1,diffie-hellman-group14-sha1,diffie-hellman-group1-sha1",
+    ),
+    ("HostKeyAlgorithms", "key", "ssh-rsa,ssh-dss"),
+    ("PubkeyAcceptedAlgorithms", "key", "ssh-rsa,ssh-dss"),
+    (
+        "Ciphers",
+        "cipher",
+        "aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc",
+    ),
+    ("MACs", "mac", "hmac-sha1,hmac-md5"),
+];
+
+/// Newer OpenSSH versions dropped some of them; naming one that the local
+/// `ssh` lacks would make it refuse to start, so only the known ones are used.
+fn supported(kind: &str, wanted: &str) -> String {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<String>>>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+    let known = cache.entry(kind.to_string()).or_insert_with(|| {
+        let mut command = std::process::Command::new("ssh");
+        command.args(["-Q", kind]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().ok().filter(|o| o.status.success())?;
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .collect(),
+        )
+    });
+    wanted
+        .split(',')
+        .filter(|n| known.as_ref().is_none_or(|k| k.iter().any(|x| x == n)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub fn args(session: &Session) -> Result<Vec<String>> {
     if session.host.is_empty() {
         bail!("host name is empty");
@@ -33,13 +81,11 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
     }
     if session.legacy_algorithms {
         // `+` appends to the defaults, modern algorithms stay preferred.
-        for option in [
-            "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1",
-            "HostKeyAlgorithms=+ssh-rsa",
-            "PubkeyAcceptedAlgorithms=+ssh-rsa",
-            "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc",
-        ] {
-            args.extend(["-o".into(), option.into()]);
+        for (option, kind, names) in LEGACY {
+            let names = supported(kind, names);
+            if !names.is_empty() {
+                args.extend(["-o".into(), format!("{option}=+{names}")]);
+            }
         }
     }
     args.extend(["--".into(), session.host.clone()]);
