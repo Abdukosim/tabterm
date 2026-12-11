@@ -3,7 +3,7 @@
 A tabbed SSH session manager for Windows and Linux, written in Rust.
 Sessions are kept in a folder tree on the left, connections open in tabs.
 
-**Status: early version (0.3).**
+**Status: early version (0.3.1).**
 
 ## Features
 
