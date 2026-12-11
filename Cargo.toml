@@ -1,6 +1,6 @@
 [package]
 name = "tabterm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"
@@ -9,6 +9,9 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 alacritty_terminal = "0.26"
 anyhow = "1"
+argon2 = "0.6.0"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
 directories = "6"
 eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
@@ -17,9 +20,14 @@ eframe = { version = "0.38", default-features = false, features = [
     "wgpu",
     "x11",
 ] }
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+fontdb = "0.24.0"
+getrandom = "0.4.4"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+skrifa = "0.49.0"
+zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
@@ -27,3 +35,9 @@ winreg = "0.55"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Password hashing is far too slow without optimisation.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

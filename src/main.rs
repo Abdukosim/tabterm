@@ -1,14 +1,30 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod askpass;
 mod config;
+mod dialogs;
+mod fonts;
 mod keys;
+mod manager;
 mod putty;
+mod settings;
+mod sftp;
+mod sftp_view;
 mod ssh;
 mod terminal;
+mod theme;
+mod transfer;
+mod vault;
 mod view;
 
 fn main() -> eframe::Result {
+    if std::env::var_os(transfer::ASKPASS_ENV).is_some() {
+        let prompt = std::env::args()
+            .nth(1)
+            .unwrap_or_else(|| "Password:".into());
+        std::process::exit(askpass::run(prompt));
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("tabterm")

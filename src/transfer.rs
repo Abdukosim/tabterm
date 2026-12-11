@@ -1,0 +1,288 @@
+//! Runs one SFTP connection on its own thread.
+
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow};
+use eframe::egui;
+
+use crate::config::Session;
+use crate::sftp::{self, Client, Entry, Progress};
+use crate::ssh;
+
+/// Tells the `tabterm` binary to act as the password prompt of `ssh`.
+pub const ASKPASS_ENV: &str = "TABTERM_ASKPASS";
+
+#[derive(Clone)]
+pub enum Request {
+    /// `None` opens the home folder.
+    List(Option<String>),
+    Download {
+        /// (remote path, name)
+        items: Vec<(String, String)>,
+        to: PathBuf,
+        overwrite: bool,
+    },
+    Upload {
+        files: Vec<PathBuf>,
+        to: String,
+        overwrite: bool,
+    },
+    Mkdir(String),
+    Rename(String, String),
+    /// (path, is a folder)
+    Delete(Vec<(String, bool)>),
+}
+
+pub enum Reply {
+    Listing(String, Vec<Entry>),
+    Progress(String, u64, u64),
+    /// These targets exist; send the request again to overwrite them.
+    Exists(Vec<String>, Request),
+    Finished(String),
+    Failed(String),
+    Disconnected(String),
+}
+
+pub struct Connection {
+    requests: Sender<Request>,
+    pub replies: Receiver<Reply>,
+    pub cancel: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+fn command(session: &Session) -> Result<Command> {
+    let mut command = Command::new("ssh");
+    command
+        .args(ssh::sftp_args(session)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // There is no terminal, so passwords are asked in a window.
+    if let Ok(exe) = std::env::current_exe() {
+        command
+            .env("SSH_ASKPASS", exe)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env(ASKPASS_ENV, "1");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(command)
+}
+
+type Sftp = Client<ChildStdout, ChildStdin>;
+
+impl Connection {
+    pub fn open(session: &Session, ctx: egui::Context) -> Result<Self> {
+        let mut child = command(session)?.spawn().context("cannot start `ssh`")?;
+        let stdin = child.stdin.take().context("no stdin")?;
+        let stdout = child.stdout.take().context("no stdout")?;
+        let mut stderr = child.stderr.take().context("no stderr")?;
+
+        let errors = Arc::new(Mutex::new(String::new()));
+        let collected = errors.clone();
+        let log = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buffer = [0u8; 1024];
+            while let Ok(n @ 1..) = stderr.read(&mut buffer) {
+                let mut text = collected.lock().unwrap_or_else(|e| e.into_inner());
+                text.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                // Keep only the end.
+                while text.len() > 2000 {
+                    text.remove(0);
+                }
+            }
+        });
+
+        let (requests, queue) = channel::<Request>();
+        let (sender, replies) = channel::<Reply>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(Some(child)));
+
+        let flag = cancel.clone();
+        let process = child.clone();
+        std::thread::spawn(move || {
+            let send = |reply: Reply| {
+                let _ = sender.send(reply);
+                ctx.request_repaint();
+            };
+            let result = Client::new(stdout, stdin).and_then(|mut client| {
+                for request in queue {
+                    flag.store(false, Ordering::Relaxed);
+                    match handle(&mut client, request, &flag, &send) {
+                        Ok(()) => {}
+                        // Replies may be half read: the connection is unusable.
+                        Err(e) if flag.load(Ordering::Relaxed) => return Err(e),
+                        Err(e) => send(Reply::Failed(format!("{e:#}"))),
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                if let Some(mut child) = process.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = log.join();
+                let ssh = errors.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                send(Reply::Disconnected(format!("{e:#}\n{}", ssh.trim())));
+            }
+        });
+
+        let connection = Self {
+            requests,
+            replies,
+            cancel,
+            child,
+        };
+        connection.send(Request::List(None))?;
+        Ok(connection)
+    }
+
+    pub fn send(&self, request: Request) -> Result<()> {
+        self.requests
+            .send(request)
+            .map_err(|_| anyhow!("not connected"))
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn handle(
+    client: &mut Sftp,
+    request: Request,
+    cancel: &AtomicBool,
+    send: &dyn Fn(Reply),
+) -> Result<()> {
+    let mut last = Instant::now();
+    let mut report = |name: &str, done: u64, total: u64| {
+        if last.elapsed() > Duration::from_millis(100) {
+            last = Instant::now();
+            send(Reply::Progress(name.to_string(), done, total));
+        }
+    };
+    let mut progress = Progress {
+        cancel,
+        report: &mut report,
+    };
+    let summary = |what: &str, count: usize, skipped: usize| {
+        let mut text = format!("{what} {count} item(s)");
+        if skipped > 0 {
+            text += &format!(", skipped {skipped} link(s) or unsafe name(s)");
+        }
+        Reply::Finished(text)
+    };
+
+    match request {
+        Request::List(path) => {
+            let path = client.real_path(path.as_deref().unwrap_or("."))?;
+            let mut entries = client.list(&path)?;
+            // Show a link to a folder as a folder.
+            for entry in &mut entries {
+                if entry.attributes.is_link()
+                    && let Ok(Some(target)) = client.stat(&sftp::join(&path, &entry.name))
+                {
+                    entry.attributes = target;
+                }
+            }
+            entries.sort_by_key(|e| (!e.attributes.is_dir(), e.name.to_lowercase()));
+            send(Reply::Listing(path, entries));
+        }
+        Request::Download {
+            items,
+            to,
+            overwrite,
+        } => {
+            let existing: Vec<String> = items
+                .iter()
+                .filter(|(_, name)| sftp::safe_local_name(name) && to.join(name).exists())
+                .map(|(_, name)| name.clone())
+                .collect();
+            if !overwrite && !existing.is_empty() {
+                let again = Request::Download {
+                    items,
+                    to,
+                    overwrite: true,
+                };
+                send(Reply::Exists(existing, again));
+                return Ok(());
+            }
+            let mut skipped = 0;
+            for (path, name) in &items {
+                skipped += client.download(path, name, &to, &mut progress)?;
+            }
+            send(summary("Downloaded", items.len(), skipped));
+        }
+        Request::Upload {
+            files,
+            to,
+            overwrite,
+        } => {
+            let mut targets = Vec::new();
+            for file in &files {
+                let name = file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .context("file name is not valid text")?;
+                targets.push((file.clone(), name.to_string(), sftp::join(&to, name)));
+            }
+            if !overwrite {
+                let mut existing = Vec::new();
+                for (_, name, target) in &targets {
+                    if client.exists(target)? {
+                        existing.push(name.clone());
+                    }
+                }
+                if !existing.is_empty() {
+                    let again = Request::Upload {
+                        files,
+                        to,
+                        overwrite: true,
+                    };
+                    send(Reply::Exists(existing, again));
+                    return Ok(());
+                }
+            }
+            let mut skipped = 0;
+            for (file, _, target) in &targets {
+                skipped += client.upload(file, target, &mut progress)?;
+            }
+            send(summary("Uploaded", targets.len(), skipped));
+        }
+        Request::Mkdir(path) => {
+            client.mkdir(&path)?;
+            send(Reply::Finished("Folder created".into()));
+        }
+        Request::Rename(from, to) => {
+            client.rename(&from, &to)?;
+            send(Reply::Finished("Renamed".into()));
+        }
+        Request::Delete(items) => {
+            for (path, is_dir) in &items {
+                if *is_dir {
+                    client.remove_dir(path).context("folder is not empty?")?;
+                } else {
+                    client.remove_file(path)?;
+                }
+            }
+            send(summary("Deleted", items.len(), 0));
+        }
+    }
+    Ok(())
+}

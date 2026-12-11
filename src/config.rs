@@ -1,10 +1,13 @@
 //! Saved sessions. Passwords are never stored.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::vault::{Envelope, Vault};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -42,6 +45,24 @@ pub struct Store {
     /// Folders are listed so that empty ones survive a restart.
     pub folders: Vec<String>,
     pub sessions: Vec<Session>,
+    /// Folder path to icon character.
+    pub icons: BTreeMap<String, String>,
+}
+
+/// The sessions file as found on disk.
+pub enum Loaded {
+    Plain(Store),
+    Locked(Envelope),
+}
+
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Trims each part of a folder path and drops empty parts.
@@ -63,24 +84,40 @@ impl Store {
             .unwrap_or_else(|| "tabterm-sessions.json".into())
     }
 
-    pub fn load(path: &Path) -> Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text)
-                .with_context(|| format!("cannot parse {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    pub fn load(path: &Path) -> Result<Loaded> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Loaded::Plain(Self::default()));
+            }
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        let context = || format!("cannot parse {}", path.display());
+        let value: serde_json::Value = serde_json::from_str(&text).with_context(context)?;
+        if value.get("tabterm_encrypted").is_some() {
+            let envelope = serde_json::from_value(value).with_context(context)?;
+            Ok(Loaded::Locked(envelope))
+        } else {
+            let store = serde_json::from_value(value).with_context(context)?;
+            Ok(Loaded::Plain(store))
         }
     }
 
+    pub fn unlock(envelope: &Envelope, password: &str) -> Result<(Self, Vault)> {
+        let (vault, plain) = Vault::open(envelope, password)?;
+        Ok((serde_json::from_slice(&plain)?, vault))
+    }
+
     /// Writes to a temporary file first so a crash cannot truncate the list.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        fs::rename(&tmp, path)?;
-        Ok(())
+    /// With a vault the file is encrypted.
+    pub fn save(&self, path: &Path, vault: Option<&Vault>) -> Result<()> {
+        let text = match vault {
+            Some(vault) => {
+                serde_json::to_string_pretty(&vault.encrypt(&serde_json::to_vec(self)?)?)?
+            }
+            None => serde_json::to_string_pretty(self)?,
+        };
+        write_atomic(path, &text)
     }
 
     /// Every folder that exists, including parents of nested ones.
@@ -125,8 +162,25 @@ impl Store {
                 session.folder = new;
             }
         }
+        self.icons = std::mem::take(&mut self.icons)
+            .into_iter()
+            .map(|(path, icon)| (moved(&path).unwrap_or(path), icon))
+            .collect();
         self.folders.sort();
         self.folders.dedup();
+    }
+
+    /// Moves sessions into a folder (`""` is the root). Folders left empty stay.
+    pub fn move_sessions(&mut self, indices: &[usize], folder: &str) {
+        for &i in indices {
+            let Some(session) = self.sessions.get_mut(i) else {
+                continue;
+            };
+            let old = std::mem::replace(&mut session.folder, folder.to_string());
+            if !old.is_empty() && !self.folders.contains(&old) {
+                self.folders.push(old);
+            }
+        }
     }
 
     pub fn folder_is_empty(&self, folder: &str) -> bool {
@@ -141,6 +195,8 @@ impl Store {
         let prefix = format!("{folder}/");
         self.folders
             .retain(|f| f != folder && !f.starts_with(&prefix));
+        self.icons
+            .retain(|f, _| f != folder && !f.starts_with(&prefix));
     }
 }
 
@@ -160,35 +216,66 @@ mod tests {
         let mut store = Store {
             folders: vec!["a".into(), "a/b".into(), "ab".into()],
             sessions: vec![session("a/b"), session("ab")],
+            icons: [("a/b".to_string(), "x".to_string())].into(),
         };
         store.rename_folder("a", "z");
         assert_eq!(store.folders, ["ab", "z", "z/b"]);
         assert_eq!(store.sessions[0].folder, "z/b");
         assert_eq!(store.sessions[1].folder, "ab");
+        assert!(store.icons.contains_key("z/b"));
     }
 
     #[test]
     fn parents_are_listed() {
         let store = Store {
-            folders: vec![],
             sessions: vec![session("x/y/z")],
+            ..Default::default()
         };
         assert_eq!(store.all_folders(), ["x", "x/y", "x/y/z"]);
     }
 
+    fn plain(loaded: Loaded) -> Store {
+        match loaded {
+            Loaded::Plain(store) => store,
+            Loaded::Locked(_) => panic!("encrypted"),
+        }
+    }
+
     #[test]
-    fn save_and_load() {
+    fn save_and_load_plain_and_encrypted() {
         let dir = std::env::temp_dir().join(format!("tabterm-test-{}", std::process::id()));
         let path = dir.join("sessions.json");
         let store = Store {
             folders: vec!["f".into()],
-            sessions: vec![session("f")],
+            sessions: vec![session("secret-folder")],
+            ..Default::default()
         };
-        store.save(&path).unwrap();
-        store.save(&path).unwrap();
-        assert_eq!(Store::load(&path).unwrap().sessions, store.sessions);
+        store.save(&path, None).unwrap();
+        assert_eq!(plain(Store::load(&path).unwrap()).sessions, store.sessions);
+
+        let vault = Vault::create("pw").unwrap();
+        store.save(&path, Some(&vault)).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("secret-folder"));
+        let Loaded::Locked(envelope) = Store::load(&path).unwrap() else {
+            panic!("not encrypted");
+        };
+        assert_eq!(
+            Store::unlock(&envelope, "pw").unwrap().0.sessions,
+            store.sessions
+        );
+
         fs::write(&path, "not json").unwrap();
         assert!(Store::load(&path).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moving_keeps_emptied_folders() {
+        let mut store = Store {
+            sessions: vec![session("old")],
+            ..Default::default()
+        };
+        store.move_sessions(&[0, 9], "new");
+        assert_eq!(store.all_folders(), ["new", "old"]);
     }
 }

@@ -46,6 +46,24 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// Arguments that start the SFTP subsystem instead of a shell.
+pub fn sftp_args(session: &Session) -> Result<Vec<String>> {
+    let mut args = args(session)?;
+    let host = args.split_off(args.len() - 2);
+    for option in [
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ClearAllForwardings=yes",
+        "PermitLocalCommand=no",
+    ] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    args.push("-s".into());
+    args.extend(host);
+    args.push("sftp".into());
+    Ok(args)
+}
+
 /// Parses `[user@]host[:port]`, with `[addr]:port` for IPv6.
 pub fn parse_target(text: &str) -> Option<Session> {
     let text = text.trim();

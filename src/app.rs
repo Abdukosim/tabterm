@@ -1,174 +1,257 @@
-//! Main window: menu, toolbar, session manager, tabs and dialogs.
+//! Main window: state, menu, toolbar, tabs and the unlock screen.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, Key, Modifiers, Sense, ViewportCommand};
+use zeroize::Zeroizing;
 
-use crate::config::{Session, Store, normalize_folder};
+use crate::config::{Loaded, Session, Store};
+use crate::dialogs::Dialog;
+use crate::fonts::SystemFonts;
+use crate::settings::Settings;
+use crate::sftp_view::SftpView;
 use crate::terminal::Terminal;
+use crate::theme;
+use crate::vault::{Envelope, Vault};
 use crate::view::{self, ViewState};
 use crate::{putty, ssh};
 
-struct Tab {
-    id: u64,
-    session: Session,
-    terminal: Result<Terminal, String>,
-    view: ViewState,
+pub enum Content {
+    Shell {
+        terminal: Result<Terminal, String>,
+        view: ViewState,
+    },
+    Files(Box<SftpView>),
 }
+
+pub struct Tab {
+    pub id: u64,
+    pub session: Session,
+    pub content: Content,
+}
+
+const GREEN: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
+const RED: Color32 = Color32::from_rgb(0xe0, 0x4b, 0x4b);
 
 impl Tab {
-    fn is_running(&self) -> bool {
-        self.terminal.as_ref().is_ok_and(Terminal::is_running)
-    }
-
-    fn status_color(&self) -> Color32 {
-        match &self.terminal {
-            Ok(t) => match t.exit_code() {
-                None => Color32::from_rgb(0x3f, 0xb9, 0x50),
-                Some(0) => Color32::GRAY,
-                Some(_) => Color32::from_rgb(0xe0, 0x4b, 0x4b),
-            },
-            Err(_) => Color32::from_rgb(0xe0, 0x4b, 0x4b),
+    /// Closing it would interrupt something.
+    pub fn is_running(&self) -> bool {
+        match &self.content {
+            Content::Shell { terminal, .. } => terminal.as_ref().is_ok_and(Terminal::is_running),
+            Content::Files(files) => files.is_transferring(),
         }
     }
 
-    fn status_text(&self) -> String {
-        match &self.terminal {
-            Ok(t) => match t.exit_code() {
-                // `ssh` is running; it may still be asking for a password.
-                None => "Running".into(),
-                Some(code) => format!("Disconnected (exit code {code})"),
+    fn is_dropped(&self) -> bool {
+        match &self.content {
+            Content::Shell { .. } => !self.is_running(),
+            Content::Files(files) => !files.is_alive(),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self.content {
+            Content::Shell { .. } => self.session.name.clone(),
+            Content::Files(_) => format!("SFTP: {}", self.session.name),
+        }
+    }
+
+    fn status(&self) -> (Color32, String) {
+        match &self.content {
+            Content::Shell { terminal, .. } => match terminal {
+                Ok(t) => match t.exit_code() {
+                    // `ssh` is running; it may still be asking for a password.
+                    None => (GREEN, "Running".into()),
+                    Some(0) => (Color32::GRAY, "Disconnected".into()),
+                    Some(code) => (RED, format!("Disconnected (exit code {code})")),
+                },
+                Err(_) => (RED, "Failed".into()),
             },
-            Err(_) => "Failed".into(),
+            Content::Files(files) => {
+                if !files.is_alive() {
+                    (RED, "Disconnected".into())
+                } else if files.is_connected() {
+                    (GREEN, "SFTP connected".into())
+                } else {
+                    (Color32::GRAY, "SFTP connecting…".into())
+                }
+            }
         }
     }
 }
 
-enum Dialog {
-    Edit {
-        /// `None` for a new session.
-        index: Option<usize>,
-        draft: Session,
-        port: String,
-        error: String,
-    },
-    Folder {
-        /// `None` for a new folder.
-        old: Option<String>,
-        name: String,
-    },
-    QuickConnect {
-        target: String,
-        error: bool,
-    },
-    DeleteSession(usize),
-    CloseTab(u64),
-    Paste {
-        tab: u64,
-        text: String,
-    },
-    Quit,
-    Message(String),
-    About,
-}
-
-enum Action {
-    Connect(Session),
+pub enum Action {
+    Connect(Vec<Session>),
+    Files(Session),
     New(String),
     Edit(usize),
     Duplicate(usize),
-    Delete(usize),
-    NewFolder(String),
-    RenameFolder(String),
+    Delete(Vec<usize>),
+    /// Sessions to move into the folder `String` (`""` is the root).
+    Move(Vec<usize>, String),
+    /// New folder under a parent, optionally taking sessions with it.
+    NewFolder(String, Vec<usize>),
+    EditFolder(String),
     DeleteFolder(String),
     QuickConnect,
     Import,
     CloseTab(u64),
     Reconnect,
     Disconnect,
+    Appearance,
+    MasterPassword,
     About,
     Quit,
 }
 
+struct Locked {
+    envelope: Envelope,
+    password: Zeroizing<String>,
+    error: String,
+}
+
 pub struct App {
-    store: Store,
-    path: PathBuf,
+    pub store: Store,
+    pub path: PathBuf,
+    /// Set when a master password is in use.
+    pub vault: Option<Vault>,
+    locked: Option<Locked>,
     /// Saving is disabled if the file exists but could not be read.
     read_only: bool,
-    tabs: Vec<Tab>,
-    active: usize,
+    pub settings: Settings,
+    pub settings_path: PathBuf,
+    pub fonts: Option<SystemFonts>,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
     next_id: u64,
-    selected: Option<usize>,
-    filter: String,
+    pub selected: BTreeSet<usize>,
+    /// Start of a Shift+click range.
+    pub anchor: Option<usize>,
+    /// Sessions in the order they are shown in the tree.
+    pub order: Vec<usize>,
+    pub filter: String,
     show_manager: bool,
-    font_size: f32,
-    dialog: Option<Dialog>,
-    focus_terminal: bool,
-    quit_confirmed: bool,
+    pub dialog: Option<Dialog>,
+    pub focus_terminal: bool,
+    pub quit_confirmed: bool,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_theme(egui::ThemePreference::Light);
         // Ctrl+Minus and friends belong to the remote shell.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let path = Store::default_path();
-        let mut dialog = None;
-        let mut read_only = false;
-        let store = Store::load(&path).unwrap_or_else(|e| {
-            read_only = true;
-            dialog = Some(Dialog::Message(format!(
-                "{e:#}\n\nChanges will not be saved until the file is fixed."
-            )));
-            Store::default()
-        });
-        Self {
-            store,
-            path,
-            read_only,
+        let settings_path = Settings::path_for(&path);
+        let mut app = Self {
+            store: Store::default(),
+            vault: None,
+            locked: None,
+            read_only: false,
+            settings: Settings::load(&settings_path),
+            settings_path,
+            fonts: None,
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
-            selected: None,
+            selected: BTreeSet::new(),
+            anchor: None,
+            order: Vec::new(),
             filter: String::new(),
             show_manager: true,
-            font_size: 14.0,
-            dialog,
+            dialog: None,
             focus_terminal: false,
             quit_confirmed: false,
+            path,
+        };
+        match Store::load(&app.path) {
+            Ok(Loaded::Plain(store)) => app.store = store,
+            Ok(Loaded::Locked(envelope)) => {
+                app.locked = Some(Locked {
+                    envelope,
+                    password: Zeroizing::default(),
+                    error: String::new(),
+                });
+            }
+            Err(e) => {
+                app.read_only = true;
+                app.dialog = Some(Dialog::Message(format!(
+                    "{e:#}\n\nChanges will not be saved until the file is fixed."
+                )));
+            }
         }
+        app.apply_theme(&cc.egui_ctx);
+        if !app.settings.font.is_empty() {
+            app.apply_font(&cc.egui_ctx);
+        }
+        app
     }
 
-    fn save(&mut self) {
+    pub fn apply_theme(&self, ctx: &egui::Context) {
+        ctx.set_theme(if self.settings.dark_interface {
+            egui::ThemePreference::Dark
+        } else {
+            egui::ThemePreference::Light
+        });
+    }
+
+    pub fn apply_font(&mut self, ctx: &egui::Context) {
+        self.fonts
+            .get_or_insert_with(SystemFonts::load)
+            .apply(ctx, &self.settings.font);
+    }
+
+    pub fn save(&mut self) {
         if self.read_only {
             return;
         }
-        if let Err(e) = self.store.save(&self.path) {
+        if let Err(e) = self.store.save(&self.path, self.vault.as_ref()) {
             self.dialog = Some(Dialog::Message(format!("Cannot save: {e:#}")));
         }
     }
 
-    fn start(session: &Session, ctx: &egui::Context) -> Result<Terminal, String> {
-        ssh::args(session)
-            .and_then(|args| Terminal::spawn("ssh", &args, ctx.clone()))
-            .map_err(|e| format!("{e:#}"))
+    pub fn can_save(&self) -> bool {
+        !self.read_only
     }
 
-    fn connect(&mut self, session: Session, ctx: &egui::Context) {
-        let terminal = Self::start(&session, ctx);
+    pub fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save(&self.settings_path) {
+            self.dialog = Some(Dialog::Message(format!("Cannot save settings: {e:#}")));
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
+    fn shell(session: &Session, ctx: &egui::Context) -> Content {
+        let terminal = ssh::args(session)
+            .and_then(|args| Terminal::spawn("ssh", &args, ctx.clone()))
+            .map_err(|e| format!("{e:#}"));
+        Content::Shell {
+            terminal,
+            view: ViewState::default(),
+        }
+    }
+
+    fn add_tab(&mut self, session: Session, content: Content) {
         self.next_id += 1;
         self.tabs.push(Tab {
             id: self.next_id,
             session,
-            terminal,
-            view: ViewState::default(),
+            content,
         });
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
     }
 
-    fn close_tab(&mut self, id: u64) {
+    pub fn connect(&mut self, session: Session, ctx: &egui::Context) {
+        let content = Self::shell(&session, ctx);
+        self.add_tab(session, content);
+    }
+
+    pub fn close_tab(&mut self, id: u64) {
         if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
             self.tabs.remove(i);
             if self.active > i || self.active >= self.tabs.len() {
@@ -178,50 +261,60 @@ impl App {
         }
     }
 
-    fn edit_dialog(index: Option<usize>, draft: Session) -> Dialog {
-        Dialog::Edit {
-            index,
-            port: draft.port.to_string(),
-            draft,
-            error: String::new(),
-        }
-    }
-
     fn run(&mut self, action: Action, ctx: &egui::Context) {
         match action {
-            Action::Connect(session) => self.connect(session, ctx),
+            Action::Connect(sessions) => {
+                for session in sessions {
+                    self.connect(session, ctx);
+                }
+            }
+            Action::Files(session) => {
+                let files = Content::Files(Box::new(SftpView::open(&session, ctx)));
+                self.add_tab(session, files);
+            }
             Action::New(folder) => {
                 let draft = Session {
                     folder,
                     ..Default::default()
                 };
-                self.dialog = Some(Self::edit_dialog(None, draft));
+                self.dialog = Some(Dialog::edit(None, draft));
             }
             Action::Edit(i) => {
                 if let Some(s) = self.store.sessions.get(i) {
-                    self.dialog = Some(Self::edit_dialog(Some(i), s.clone()));
+                    self.dialog = Some(Dialog::edit(Some(i), s.clone()));
                 }
             }
             Action::Duplicate(i) => {
                 if let Some(s) = self.store.sessions.get(i) {
                     let mut copy = s.clone();
                     copy.name.push_str(" (copy)");
-                    self.dialog = Some(Self::edit_dialog(None, copy));
+                    self.dialog = Some(Dialog::edit(None, copy));
                 }
             }
-            Action::Delete(i) => self.dialog = Some(Dialog::DeleteSession(i)),
-            Action::NewFolder(parent) => {
+            Action::Delete(indices) => self.dialog = Some(Dialog::DeleteSessions(indices)),
+            Action::Move(indices, folder) => {
+                self.store.move_sessions(&indices, &folder);
+                self.save();
+            }
+            Action::NewFolder(parent, members) => {
                 let name = if parent.is_empty() {
                     parent
                 } else {
                     format!("{parent}/")
                 };
-                self.dialog = Some(Dialog::Folder { old: None, name });
-            }
-            Action::RenameFolder(folder) => {
                 self.dialog = Some(Dialog::Folder {
-                    old: Some(folder.clone()),
-                    name: folder,
+                    old: None,
+                    name,
+                    icon: String::new(),
+                    members,
+                });
+            }
+            Action::EditFolder(folder) => {
+                self.dialog = Some(Dialog::Folder {
+                    icon: self.store.icons.get(&folder).cloned().unwrap_or_default(),
+                    name: folder.clone(),
+                    old: Some(folder),
+                    members: Vec::new(),
                 });
             }
             Action::DeleteFolder(folder) => {
@@ -243,6 +336,7 @@ impl App {
             Action::Import => {
                 let message = match putty::import(&mut self.store) {
                     Ok(r) => {
+                        self.clear_selection();
                         self.save();
                         let mut text = format!(
                             "Imported {} PuTTY session(s), skipped {}.",
@@ -270,18 +364,27 @@ impl App {
             }
             Action::Reconnect => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.terminal = Self::start(&tab.session, ctx);
-                    tab.view = ViewState::default();
+                    tab.content = match tab.content {
+                        Content::Shell { .. } => Self::shell(&tab.session, ctx),
+                        Content::Files(_) => {
+                            Content::Files(Box::new(SftpView::open(&tab.session, ctx)))
+                        }
+                    };
                     self.focus_terminal = true;
                 }
             }
-            Action::Disconnect => {
-                if let Some(tab) = self.tabs.get_mut(self.active)
-                    && let Ok(t) = &mut tab.terminal
-                {
-                    t.kill();
-                }
+            Action::Disconnect => match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
+                Some(Content::Shell {
+                    terminal: Ok(t), ..
+                }) => t.kill(),
+                Some(Content::Files(files)) => files.disconnect(),
+                _ => {}
+            },
+            Action::Appearance => {
+                self.fonts.get_or_insert_with(SystemFonts::load);
+                self.dialog = Some(Dialog::Appearance);
             }
+            Action::MasterPassword => self.dialog = Some(Dialog::password()),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
@@ -296,8 +399,8 @@ impl App {
                 if ui.button("New Session…").clicked() {
                     actions.push(Action::New(String::new()));
                 }
-                if ui.button("New Folder…").clicked() {
-                    actions.push(Action::NewFolder(String::new()));
+                if ui.button("New Group…").clicked() {
+                    actions.push(Action::NewFolder(String::new(), Vec::new()));
                 }
                 ui.separator();
                 if ui.button("Import PuTTY Sessions").clicked() {
@@ -311,11 +414,24 @@ impl App {
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.show_manager, "Session Manager");
                 ui.separator();
+                let mut step = 0.0;
                 if ui.button("Larger Font").clicked() {
-                    self.font_size = (self.font_size + 1.0).min(28.0);
+                    step = 1.0;
                 }
                 if ui.button("Smaller Font").clicked() {
-                    self.font_size = (self.font_size - 1.0).max(8.0);
+                    step = -1.0;
+                }
+                if step != 0.0 {
+                    self.settings.font_size = (self.settings.font_size + step).clamp(8.0, 32.0);
+                    self.save_settings();
+                }
+            });
+            ui.menu_button("Options", |ui| {
+                if ui.button("Font and Colors…").clicked() {
+                    actions.push(Action::Appearance);
+                }
+                if ui.button("Master Password…").clicked() {
+                    actions.push(Action::MasterPassword);
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -331,157 +447,45 @@ impl App {
             if ui.button("Quick Connect").clicked() {
                 actions.push(Action::QuickConnect);
             }
-            let selected = self.selected.and_then(|i| self.store.sessions.get(i));
+            let selected: Vec<Session> = self
+                .selected
+                .iter()
+                .filter_map(|&i| self.store.sessions.get(i).cloned())
+                .collect();
             if ui
-                .add_enabled(selected.is_some(), egui::Button::new("Connect"))
+                .add_enabled(!selected.is_empty(), egui::Button::new("Connect"))
                 .clicked()
-                && let Some(s) = selected
             {
-                actions.push(Action::Connect(s.clone()));
+                actions.push(Action::Connect(selected.clone()));
             }
             let tab = self.tabs.get(self.active);
             // Only for a dropped session, so a live one is not killed by accident.
-            let dropped = tab.is_some_and(|t| !t.is_running());
+            let dropped = tab.is_some_and(Tab::is_dropped);
             if ui
                 .add_enabled(dropped, egui::Button::new("Reconnect"))
                 .clicked()
             {
                 actions.push(Action::Reconnect);
             }
-            let running = tab.is_some_and(Tab::is_running);
+            let alive = tab.is_some_and(|t| !t.is_dropped());
             if ui
-                .add_enabled(running, egui::Button::new("Disconnect"))
+                .add_enabled(alive, egui::Button::new("Disconnect"))
                 .clicked()
             {
                 actions.push(Action::Disconnect);
             }
+            // The active tab wins over the selection in the tree.
+            let target = tab
+                .map(|t| t.session.clone())
+                .or_else(|| selected.into_iter().next());
+            if ui
+                .add_enabled(target.is_some(), egui::Button::new("SFTP"))
+                .clicked()
+                && let Some(session) = target
+            {
+                actions.push(Action::Files(session));
+            }
         });
-    }
-
-    fn manager(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.strong("Session Manager");
-        ui.horizontal(|ui| {
-            if ui.button("+ Session").clicked() {
-                actions.push(Action::New(String::new()));
-            }
-            if ui.button("+ Folder").clicked() {
-                actions.push(Action::NewFolder(String::new()));
-            }
-        });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("Filter…")
-                .desired_width(f32::INFINITY),
-        );
-        ui.separator();
-
-        let filter = self.filter.trim().to_lowercase();
-        let visible: HashSet<usize> = self
-            .store
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| {
-                filter.is_empty()
-                    || [&s.name, &s.host, &s.folder]
-                        .iter()
-                        .any(|v| v.to_lowercase().contains(&filter))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let folders = self.store.all_folders();
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                self.tree(ui, "", &folders, &visible, !filter.is_empty(), actions);
-                if self.store.sessions.is_empty() && folders.is_empty() {
-                    ui.weak("No sessions yet.");
-                    if ui.button("Import PuTTY Sessions").clicked() {
-                        actions.push(Action::Import);
-                    }
-                }
-            });
-    }
-
-    fn tree(
-        &mut self,
-        ui: &mut egui::Ui,
-        parent: &str,
-        folders: &[String],
-        visible: &HashSet<usize>,
-        filtering: bool,
-        actions: &mut Vec<Action>,
-    ) {
-        let children = folders.iter().filter(|f| match f.rsplit_once('/') {
-            Some((head, _)) => head == parent,
-            None => parent.is_empty(),
-        });
-        for folder in children {
-            let prefix = format!("{folder}/");
-            let has_match = visible.iter().any(|&i| {
-                let f = &self.store.sessions[i].folder;
-                f == folder || f.starts_with(&prefix)
-            });
-            if filtering && !has_match {
-                continue;
-            }
-            let label = folder.rsplit('/').next().unwrap_or(folder);
-            let header = egui::CollapsingHeader::new(label)
-                .id_salt(folder)
-                .default_open(true)
-                .open(filtering.then_some(true))
-                .show(ui, |ui| {
-                    self.tree(ui, folder, folders, visible, filtering, actions)
-                });
-            header.header_response.context_menu(|ui| {
-                if ui.button("New Session…").clicked() {
-                    actions.push(Action::New(folder.clone()));
-                }
-                if ui.button("New Subfolder…").clicked() {
-                    actions.push(Action::NewFolder(folder.clone()));
-                }
-                if ui.button("Rename or Move…").clicked() {
-                    actions.push(Action::RenameFolder(folder.clone()));
-                }
-                if ui.button("Delete Folder").clicked() {
-                    actions.push(Action::DeleteFolder(folder.clone()));
-                }
-            });
-        }
-
-        let mut here: Vec<usize> = visible
-            .iter()
-            .copied()
-            .filter(|&i| self.store.sessions[i].folder == parent)
-            .collect();
-        here.sort_by_key(|&i| (self.store.sessions[i].name.to_lowercase(), i));
-        for i in here {
-            let session = &self.store.sessions[i];
-            let response = ui
-                .selectable_label(self.selected == Some(i), &session.name)
-                .on_hover_text(format!("{}:{}", session.host, session.port));
-            if response.clicked() || response.secondary_clicked() {
-                self.selected = Some(i);
-            }
-            if response.double_clicked() {
-                actions.push(Action::Connect(session.clone()));
-            }
-            response.context_menu(|ui| {
-                if ui.button("Connect").clicked() {
-                    actions.push(Action::Connect(session.clone()));
-                }
-                if ui.button("Properties…").clicked() {
-                    actions.push(Action::Edit(i));
-                }
-                if ui.button("Duplicate…").clicked() {
-                    actions.push(Action::Duplicate(i));
-                }
-                if ui.button("Delete…").clicked() {
-                    actions.push(Action::Delete(i));
-                }
-            });
-        }
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -501,9 +505,9 @@ impl App {
                             let (dot, _) =
                                 ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
                             ui.painter()
-                                .circle_filled(dot.center(), 4.0, tab.status_color());
+                                .circle_filled(dot.center(), 4.0, tab.status().0);
                             let title = ui.add(
-                                egui::Label::new(&tab.session.name)
+                                egui::Label::new(tab.title())
                                     .selectable(false)
                                     .sense(Sense::click()),
                             );
@@ -531,12 +535,15 @@ impl App {
                 ui.label("Ready");
                 return;
             };
-            ui.label(tab.status_text());
+            ui.label(tab.status().1);
             ui.separator();
             let s = &tab.session;
             let at = if s.user.is_empty() { "" } else { "@" };
             ui.label(format!("{}{at}{}:{}", s.user, s.host, s.port));
-            if let Ok(t) = &tab.terminal {
+            if let Content::Shell {
+                terminal: Ok(t), ..
+            } = &tab.content
+            {
                 let size = t.size();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("xterm-256color");
@@ -550,271 +557,93 @@ impl App {
     fn central(&mut self, ui: &mut egui::Ui) {
         let blocked = self.dialog.is_some();
         let grab = !blocked && std::mem::take(&mut self.focus_terminal);
+        let scheme = theme::find(&self.settings.scheme);
+        let font_size = self.settings.font_size;
+        // Everything except a terminal sits on the ordinary panel colour.
+        let shell = matches!(
+            self.tabs.get(self.active).map(|t| &t.content),
+            Some(Content::Shell {
+                terminal: Ok(_),
+                ..
+            })
+        );
+        if !shell {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+        }
         let Some(tab) = self.tabs.get_mut(self.active) else {
             ui.centered_and_justified(|ui| {
                 ui.weak("Double-click a session, or use Quick Connect.");
             });
             return;
         };
-        match &mut tab.terminal {
-            Ok(terminal) => {
+        let id = tab.id;
+        match &mut tab.content {
+            Content::Shell {
+                terminal: Ok(terminal),
+                view: state,
+            } => {
                 // Separate widget ids keep keyboard focus per tab.
                 let output = ui
-                    .push_id(tab.id, |ui| {
-                        view::show(ui, terminal, &mut tab.view, self.font_size, grab, blocked)
+                    .push_id(id, |ui| {
+                        view::show(ui, terminal, state, font_size, scheme, grab, blocked)
                     })
                     .inner;
                 if let Some(text) = output.confirm_paste {
-                    self.dialog = Some(Dialog::Paste { tab: tab.id, text });
+                    self.dialog = Some(Dialog::Paste { tab: id, text });
                 }
             }
-            Err(error) => {
+            Content::Shell {
+                terminal: Err(error),
+                ..
+            } => {
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                 ui.label("tabterm uses the system OpenSSH client (`ssh`).");
+            }
+            Content::Files(files) => {
+                ui.push_id(id, |ui| files.show(ui, !blocked));
             }
         }
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.dialog.take() else {
+    fn unlock_screen(&mut self, ui: &mut egui::Ui) {
+        let Some(locked) = &mut self.locked else {
             return;
         };
-        let mut keep = true;
-        let mut quit = false;
-        let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            match &mut dialog {
-                Dialog::Edit {
-                    index,
-                    draft,
-                    port,
-                    error,
-                } => {
-                    ui.heading(if index.is_some() {
-                        "Session Properties"
-                    } else {
-                        "New Session"
-                    });
-                    egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
-                        for (label, value, hint) in [
-                            ("Name", &mut draft.name, "same as host"),
-                            ("Folder", &mut draft.folder, "e.g. Office/Linux"),
-                            ("Host", &mut draft.host, ""),
-                            ("Port", &mut *port, "22"),
-                            ("User", &mut draft.user, ""),
-                            ("Key file", &mut draft.identity_file, "OpenSSH private key"),
-                            ("Jump host", &mut draft.jump_host, "user@bastion:22"),
-                        ] {
-                            ui.label(label);
-                            ui.add(
-                                egui::TextEdit::singleline(value)
-                                    .hint_text(hint)
-                                    .desired_width(270.0),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                    ui.checkbox(
-                        &mut draft.legacy_algorithms,
-                        "Allow legacy algorithms (old switches, less secure)",
-                    );
-                    if !error.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            let mut s = draft.clone();
-                            s.host = s.host.trim().into();
-                            s.user = s.user.trim().into();
-                            s.jump_host = s.jump_host.trim().into();
-                            s.folder = normalize_folder(&s.folder);
-                            s.name = s.name.trim().into();
-                            if s.name.is_empty() {
-                                s.name = s.host.clone();
-                            }
-                            match port.trim().parse::<u16>() {
-                                Ok(p) if p > 0 => {
-                                    s.port = p;
-                                    match ssh::args(&s) {
-                                        Ok(_) => {
-                                            match *index {
-                                                Some(i) if i < self.store.sessions.len() => {
-                                                    self.store.sessions[i] = s
-                                                }
-                                                _ => self.store.sessions.push(s),
-                                            }
-                                            self.save();
-                                            keep = false;
-                                        }
-                                        Err(e) => *error = e.to_string(),
-                                    }
-                                }
-                                _ => *error = "Port must be 1-65535".into(),
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
+        let mut unlocked = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() / 3.0);
+                ui.heading("tabterm is locked");
+                ui.label("Enter the master password.");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut *locked.password)
+                        .password(true)
+                        .desired_width(260.0),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.memory(|m| m.focused().is_none()) && !enter {
+                    field.request_focus();
                 }
-                Dialog::Folder { old, name } => {
-                    ui.heading(if old.is_some() {
-                        "Rename or Move Folder"
-                    } else {
-                        "New Folder"
-                    });
-                    ui.label("Use / for subfolders.");
-                    let field = ui.text_edit_singleline(name);
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if field.gained_focus() || ui.memory(|m| m.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() || enter {
-                            let new = normalize_folder(name);
-                            if !new.is_empty() {
-                                match old {
-                                    Some(old) => self.store.rename_folder(old, &new),
-                                    None => self.store.folders.push(new),
-                                }
-                                self.save();
-                                keep = false;
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
+                if !locked.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &locked.error);
                 }
-                Dialog::QuickConnect { target, error } => {
-                    ui.heading("Quick Connect");
-                    let field = ui.add(
-                        egui::TextEdit::singleline(target)
-                            .hint_text("user@host:port")
-                            .desired_width(f32::INFINITY),
-                    );
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.memory(|m| m.focused().is_none()) && !enter {
-                        field.request_focus();
-                    }
-                    if *error {
-                        ui.colored_label(ui.visuals().error_fg_color, "Invalid address");
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Connect").clicked() || enter {
-                            match ssh::parse_target(target).filter(|s| ssh::args(s).is_ok()) {
-                                Some(s) => {
-                                    self.connect(s, ui.ctx());
-                                    keep = false;
-                                }
-                                None => *error = true,
-                            }
+                if ui.button("Unlock").clicked() || enter {
+                    match Store::unlock(&locked.envelope, &locked.password) {
+                        Ok(result) => unlocked = Some(result),
+                        Err(e) => {
+                            locked.error = format!("{e}");
+                            locked.password = Zeroizing::default();
                         }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::DeleteSession(i) => {
-                    let name = self.store.sessions.get(*i).map(|s| s.name.clone());
-                    ui.label(format!("Delete session \"{}\"?", name.unwrap_or_default()));
-                    ui.horizontal(|ui| {
-                        if ui.button("Delete").clicked() {
-                            if *i < self.store.sessions.len() {
-                                // Keep the folder even if it is now empty.
-                                let folder = self.store.sessions.remove(*i).folder;
-                                if !folder.is_empty() && !self.store.folders.contains(&folder) {
-                                    self.store.folders.push(folder);
-                                }
-                                self.selected = None;
-                                self.save();
-                            }
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::CloseTab(id) => {
-                    ui.label("The session is still connected. Close the tab?");
-                    ui.horizontal(|ui| {
-                        if ui.button("Close Tab").clicked() {
-                            self.close_tab(*id);
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Paste { tab, text } => {
-                    ui.heading(format!("Paste {} lines?", text.trim_end().lines().count()));
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .show(ui, |ui| ui.monospace(text.as_str()));
-                    ui.horizontal(|ui| {
-                        if ui.button("Paste").clicked() {
-                            if let Some(Tab {
-                                terminal: Ok(t), ..
-                            }) = self.tabs.iter().find(|t| t.id == *tab)
-                            {
-                                view::paste(t, text);
-                            }
-                            self.focus_terminal = true;
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.focus_terminal = true;
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Quit => {
-                    let n = self.tabs.iter().filter(|t| t.is_running()).count();
-                    ui.label(format!("{n} session(s) still connected. Exit anyway?"));
-                    ui.horizontal(|ui| {
-                        if ui.button("Exit").clicked() {
-                            quit = true;
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Message(text) => {
-                    ui.label(text.as_str());
-                    if ui.button("OK").clicked() {
-                        keep = false;
                     }
                 }
-                Dialog::About => {
-                    ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));
-                    ui.label("Tabbed SSH session manager. MIT OR Apache-2.0.");
-                    ui.label("No telemetry. Passwords are never stored.");
-                    ui.label(format!("Sessions file: {}", self.path.display()));
-                    if ui.button("OK").clicked() {
-                        keep = false;
-                    }
-                }
-            }
+            });
         });
-        if modal.should_close() {
-            keep = false;
-        }
-        if quit {
-            self.quit_confirmed = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-        // A button may have opened another dialog (for example a save error).
-        if keep && self.dialog.is_none() {
-            self.dialog = Some(dialog);
-        }
-        if self.dialog.is_none() {
-            // Give the keyboard back to the terminal.
-            self.focus_terminal = true;
-            ctx.request_repaint();
+        if let Some((store, vault)) = unlocked {
+            self.store = store;
+            self.vault = Some(vault);
+            self.locked = None;
+            ui.ctx().request_repaint();
         }
     }
 
@@ -846,8 +675,18 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.locked.is_some() {
+            self.unlock_screen(ui);
+            return;
+        }
         let mut actions = Vec::new();
 
+        // Background tabs must keep receiving transfer results.
+        for tab in &mut self.tabs {
+            if let Content::Files(files) = &mut tab.content {
+                files.poll();
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed
             && self.tabs.iter().any(Tab::is_running)

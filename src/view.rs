@@ -13,36 +13,11 @@ use eframe::egui::{
 
 use crate::keys;
 use crate::terminal::{Size, Terminal};
+use crate::theme::Scheme;
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x10, 0x12, 0x16);
-const FOREGROUND: Color32 = Color32::from_rgb(0xd0, 0xd4, 0xda);
-const SELECTION: Color32 = Color32::from_rgb(0x2d, 0x4f, 0x7c);
-
-const ANSI: [(u8, u8, u8); 16] = [
-    (0x1c, 0x1f, 0x26),
-    (0xcd, 0x4a, 0x4a),
-    (0x4e, 0xb0, 0x5c),
-    (0xc7, 0xa2, 0x3a),
-    (0x4a, 0x7f, 0xd6),
-    (0xa8, 0x62, 0xc4),
-    (0x3a, 0xa7, 0xb5),
-    (0xc4, 0xc8, 0xd0),
-    (0x68, 0x6f, 0x7d),
-    (0xf0, 0x6c, 0x6c),
-    (0x71, 0xd4, 0x7f),
-    (0xec, 0xc8, 0x5a),
-    (0x6f, 0xa3, 0xf5),
-    (0xcb, 0x85, 0xe6),
-    (0x5c, 0xcb, 0xda),
-    (0xf4, 0xf6, 0xfa),
-];
-
-fn indexed(index: u8) -> Color32 {
+fn indexed(scheme: &Scheme, index: u8) -> Color32 {
     match index {
-        0..=15 => {
-            let (r, g, b) = ANSI[index as usize];
-            Color32::from_rgb(r, g, b)
-        }
+        0..=15 => scheme.ansi(index as usize),
         16..=231 => {
             let i = index - 16;
             let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
@@ -52,23 +27,24 @@ fn indexed(index: u8) -> Color32 {
     }
 }
 
-fn color(color: Color) -> Color32 {
+fn color(scheme: &Scheme, color: Color) -> Color32 {
+    let dim = |c: Color32| c.lerp_to_gamma(scheme.background, 0.35);
     match color {
         Color::Spec(rgb) => Color32::from_rgb(rgb.r, rgb.g, rgb.b),
-        Color::Indexed(i) => indexed(i),
+        Color::Indexed(i) => indexed(scheme, i),
         Color::Named(name) => match name {
-            NamedColor::Background => BACKGROUND,
-            NamedColor::Foreground | NamedColor::BrightForeground => FOREGROUND,
-            NamedColor::DimForeground => FOREGROUND.gamma_multiply(0.65),
-            NamedColor::Cursor => FOREGROUND,
+            NamedColor::Background => scheme.background,
+            NamedColor::Foreground | NamedColor::BrightForeground => scheme.foreground,
+            NamedColor::DimForeground => dim(scheme.foreground),
+            NamedColor::Cursor => scheme.cursor,
             other => {
                 let i = other as usize;
                 if i < 16 {
-                    indexed(i as u8)
+                    scheme.ansi(i)
                 } else {
                     // The dim variants.
                     let base = i.saturating_sub(NamedColor::DimBlack as usize);
-                    indexed(base.min(7) as u8).gamma_multiply(0.65)
+                    dim(scheme.ansi(base.min(7)))
                 }
             }
         },
@@ -99,11 +75,13 @@ pub fn paste(terminal: &Terminal, text: &str) {
     terminal.screen().scroll_display(Scroll::Bottom);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     terminal: &mut Terminal,
     state: &mut ViewState,
     font_size: f32,
+    scheme: &Scheme,
     grab_focus: bool,
     blocked: bool,
 ) -> Output {
@@ -285,13 +263,15 @@ pub fn show(
         }
     }
 
-    draw(ui, terminal, inner, rect, cell, &font, focused);
+    draw(ui, terminal, scheme, inner, rect, cell, &font, focused);
     output
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     ui: &egui::Ui,
     terminal: &Terminal,
+    scheme: &Scheme,
     inner: Rect,
     outer: Rect,
     cell: Vec2,
@@ -299,7 +279,7 @@ fn draw(
     focused: bool,
 ) {
     let painter = ui.painter_at(outer);
-    painter.rect_filled(outer, 0.0, BACKGROUND);
+    painter.rect_filled(outer, 0.0, scheme.background);
 
     let term = terminal.screen();
     let content = term.renderable_content();
@@ -315,7 +295,7 @@ fn draw(
     // Neighbouring cells with the same colour are drawn in one call.
     let mut run = String::new();
     let mut run_pos = Pos2::ZERO;
-    let mut run_color = FOREGROUND;
+    let mut run_color = scheme.foreground;
     let mut run_end = Pos2::ZERO;
     let flush = |run: &mut String, pos: Pos2, color: Color32| {
         if !run.trim().is_empty() {
@@ -351,20 +331,20 @@ fn draw(
                 other => other,
             };
         }
-        let mut fg = color(fg_source);
-        let mut bg = color(data.bg);
+        let mut fg = color(scheme, fg_source);
+        let mut bg = color(scheme, data.bg);
         if data.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
         if data.flags.contains(Flags::DIM) {
-            fg = fg.gamma_multiply(0.65);
+            fg = fg.lerp_to_gamma(scheme.background, 0.35);
         }
         if content.selection.is_some_and(|s| s.contains(point)) {
-            bg = SELECTION;
+            bg = scheme.selection;
         }
 
         let cell_rect = Rect::from_min_size(pos, Vec2::new(cell.x * width, cell.y));
-        if bg != BACKGROUND {
+        if bg != scheme.background {
             painter.rect_filled(cell_rect.expand2(Vec2::new(0.5, 0.0)), 0.0, bg);
         }
         if data.flags.intersects(Flags::ALL_UNDERLINES) {
@@ -406,17 +386,22 @@ fn draw(
     {
         let rect = Rect::from_min_size(pos, cell);
         if !focused {
-            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, FOREGROUND), StrokeKind::Inside);
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, scheme.cursor),
+                StrokeKind::Inside,
+            );
         } else {
             match cursor.shape {
                 CursorShape::Beam => {
-                    painter.vline(rect.left() + 1.0, rect.y_range(), (2.0, FOREGROUND));
+                    painter.vline(rect.left() + 1.0, rect.y_range(), (2.0, scheme.cursor));
                 }
                 CursorShape::Underline => {
-                    painter.hline(rect.x_range(), rect.bottom() - 1.0, (2.0, FOREGROUND));
+                    painter.hline(rect.x_range(), rect.bottom() - 1.0, (2.0, scheme.cursor));
                 }
                 _ => {
-                    painter.rect_filled(rect, 0.0, FOREGROUND.gamma_multiply(0.6));
+                    painter.rect_filled(rect, 0.0, scheme.cursor.gamma_multiply(0.6));
                 }
             }
         }
