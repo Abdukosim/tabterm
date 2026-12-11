@@ -9,8 +9,10 @@ use zeroize::Zeroizing;
 use crate::config::{Loaded, Session, Store};
 use crate::dialogs::Dialog;
 use crate::fonts::SystemFonts;
+use crate::keystore::KeePass;
+use crate::offer::Offer;
 use crate::settings::Settings;
-use crate::sftp_view::SftpView;
+use crate::sftp_view::{SftpView, ViewEvent};
 use crate::terminal::Terminal;
 use crate::theme;
 use crate::vault::{Envelope, Vault};
@@ -21,6 +23,8 @@ pub enum Content {
     Shell {
         terminal: Result<Terminal, String>,
         view: ViewState,
+        /// The saved password, while `ssh` may still ask for it.
+        _offer: Option<Offer>,
     },
     Files(Box<SftpView>),
 }
@@ -101,6 +105,8 @@ pub enum Action {
     Disconnect,
     Appearance,
     MasterPassword,
+    KeePassSettings,
+    LockKeePass,
     About,
     Quit,
 }
@@ -117,6 +123,8 @@ pub struct App {
     /// Set when a master password is in use.
     pub vault: Option<Vault>,
     locked: Option<Locked>,
+    /// The password database, while unlocked.
+    pub keepass: Option<KeePass>,
     /// Saving is disabled if the file exists but could not be read.
     read_only: bool,
     pub settings: Settings,
@@ -147,6 +155,7 @@ impl App {
             store: Store::default(),
             vault: None,
             locked: None,
+            keepass: None,
             read_only: false,
             settings: Settings::load(&settings_path),
             settings_path,
@@ -225,14 +234,47 @@ impl App {
         self.anchor = None;
     }
 
-    fn shell(session: &Session, ctx: &egui::Context) -> Content {
+    /// The saved password of a session, ready for `ssh` to collect.
+    fn offer(&mut self, session: &Session) -> Option<Offer> {
+        if session.keepass_entry.is_empty() {
+            return None;
+        }
+        let keepass = self.keepass.as_mut()?;
+        // Pick up a password changed in KeePassXC; else use what we have.
+        let _ = keepass.refresh();
+        let Some(password) = keepass.password(&session.keepass_entry) else {
+            self.dialog = Some(Dialog::Message(format!(
+                "The KeePass entry of \"{}\" no longer exists. Choose another \
+                 one in the session properties.",
+                session.name
+            )));
+            return None;
+        };
+        Offer::new(session, password).ok()
+    }
+
+    fn needs_unlock<'a>(&self, mut sessions: impl Iterator<Item = &'a Session>) -> bool {
+        self.keepass.is_none()
+            && !self.settings.keepass_database.is_empty()
+            && sessions.any(|s| !s.keepass_entry.is_empty())
+    }
+
+    fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
+        let offer = self.offer(session);
+        let envs = offer.as_ref().map_or(&[][..], Offer::envs);
         let terminal = ssh::args(session)
-            .and_then(|args| Terminal::spawn("ssh", &args, ctx.clone()))
+            .and_then(|args| Terminal::spawn("ssh", &args, envs, ctx.clone()))
             .map_err(|e| format!("{e:#}"));
         Content::Shell {
             terminal,
             view: ViewState::default(),
+            _offer: offer,
         }
+    }
+
+    fn files(&mut self, session: &Session, ctx: &egui::Context) -> Content {
+        let offer = self.offer(session);
+        Content::Files(Box::new(SftpView::open(session, offer, ctx)))
     }
 
     fn add_tab(&mut self, session: Session, content: Content) {
@@ -247,7 +289,7 @@ impl App {
     }
 
     pub fn connect(&mut self, session: Session, ctx: &egui::Context) {
-        let content = Self::shell(&session, ctx);
+        let content = self.shell(&session, ctx);
         self.add_tab(session, content);
     }
 
@@ -261,7 +303,24 @@ impl App {
         }
     }
 
+    /// Runs an action, first asking for the password database if it needs it.
     fn run(&mut self, action: Action, ctx: &egui::Context) {
+        let locked = match &action {
+            Action::Connect(sessions) => self.needs_unlock(sessions.iter()),
+            Action::Files(session) => self.needs_unlock(std::iter::once(session)),
+            Action::Reconnect => {
+                self.needs_unlock(self.tabs.get(self.active).map(|t| &t.session).into_iter())
+            }
+            _ => false,
+        };
+        if locked {
+            self.dialog = Some(Dialog::unlock(action));
+        } else {
+            self.run_now(action, ctx);
+        }
+    }
+
+    pub fn run_now(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::Connect(sessions) => {
                 for session in sessions {
@@ -269,7 +328,7 @@ impl App {
                 }
             }
             Action::Files(session) => {
-                let files = Content::Files(Box::new(SftpView::open(&session, ctx)));
+                let files = self.files(&session, ctx);
                 self.add_tab(session, files);
             }
             Action::New(folder) => {
@@ -288,6 +347,9 @@ impl App {
                 if let Some(s) = self.store.sessions.get(i) {
                     let mut copy = s.clone();
                     copy.name.push_str(" (copy)");
+                    // A copy is usually edited into another server, which
+                    // must not receive this one's password by accident.
+                    copy.keepass_entry.clear();
                     self.dialog = Some(Dialog::edit(None, copy));
                 }
             }
@@ -363,13 +425,16 @@ impl App {
                 }
             }
             Action::Reconnect => {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.content = match tab.content {
-                        Content::Shell { .. } => Self::shell(&tab.session, ctx),
-                        Content::Files(_) => {
-                            Content::Files(Box::new(SftpView::open(&tab.session, ctx)))
-                        }
-                    };
+                let Some(tab) = self.tabs.get(self.active) else {
+                    return;
+                };
+                let (id, session) = (tab.id, tab.session.clone());
+                let content = match tab.content {
+                    Content::Shell { .. } => self.shell(&session, ctx),
+                    Content::Files(_) => self.files(&session, ctx),
+                };
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.content = content;
                     self.focus_terminal = true;
                 }
             }
@@ -385,6 +450,10 @@ impl App {
                 self.dialog = Some(Dialog::Appearance);
             }
             Action::MasterPassword => self.dialog = Some(Dialog::password()),
+            Action::KeePassSettings => {
+                self.dialog = Some(Dialog::keepass(self));
+            }
+            Action::LockKeePass => self.keepass = None,
             Action::About => self.dialog = Some(Dialog::About),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
@@ -432,6 +501,17 @@ impl App {
                 }
                 if ui.button("Master Password…").clicked() {
                     actions.push(Action::MasterPassword);
+                }
+                ui.separator();
+                if ui.button("KeePass Database…").clicked() {
+                    actions.push(Action::KeePassSettings);
+                }
+                let unlocked = self.keepass.is_some();
+                if ui
+                    .add_enabled(unlocked, egui::Button::new("Lock KeePass"))
+                    .clicked()
+                {
+                    actions.push(Action::LockKeePass);
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -554,7 +634,7 @@ impl App {
         });
     }
 
-    fn central(&mut self, ui: &mut egui::Ui) {
+    fn central(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let blocked = self.dialog.is_some();
         let grab = !blocked && std::mem::take(&mut self.focus_terminal);
         let scheme = theme::find(&self.settings.scheme);
@@ -582,6 +662,7 @@ impl App {
             Content::Shell {
                 terminal: Ok(terminal),
                 view: state,
+                ..
             } => {
                 // Separate widget ids keep keyboard focus per tab.
                 let output = ui
@@ -601,7 +682,10 @@ impl App {
                 ui.label("tabterm uses the system OpenSSH client (`ssh`).");
             }
             Content::Files(files) => {
-                ui.push_id(id, |ui| files.show(ui, !blocked));
+                let event = ui.push_id(id, |ui| files.show(ui, !blocked)).inner;
+                if let Some(ViewEvent::Terminal) = event {
+                    actions.push(Action::Connect(vec![tab.session.clone()]));
+                }
             }
         }
     }
@@ -712,7 +796,7 @@ impl eframe::App for App {
         if !self.tabs.is_empty() {
             egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui, &mut actions));
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.central(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.central(ui, &mut actions));
 
         for action in actions {
             self.run(action, &ctx);

@@ -15,6 +15,7 @@ const CLOSE: u8 = 4;
 const READ: u8 = 5;
 const WRITE: u8 = 6;
 const LSTAT: u8 = 7;
+const SETSTAT: u8 = 9;
 const OPENDIR: u8 = 11;
 const READDIR: u8 = 12;
 const REMOVE: u8 = 13;
@@ -377,6 +378,39 @@ impl<R: Read, W: Write> Client<R, W> {
         self.expect_ok(RMDIR, Packet::default().str(path))
     }
 
+    pub fn set_permissions(&mut self, path: &str, mode: u32) -> Result<()> {
+        // Flag 4: only the permissions follow.
+        self.expect_ok(SETSTAT, Packet::default().str(path).u32(0x4).u32(mode))
+    }
+
+    /// Deletes a file, a link or a folder with everything in it.
+    /// Links are removed themselves, never what they point to.
+    pub fn remove_all(&mut self, path: &str, progress: &mut Progress) -> Result<()> {
+        self.remove_at(path, progress, 0)
+    }
+
+    fn remove_at(&mut self, path: &str, progress: &mut Progress, depth: usize) -> Result<()> {
+        progress.check()?;
+        (progress.report)(path, 0, 0);
+        let attributes = self
+            .attributes(LSTAT, path)?
+            .context("file no longer exists")?;
+        if !attributes.is_dir() {
+            return self.remove_file(path);
+        }
+        if depth > MAX_DEPTH {
+            bail!("folders are nested too deeply: {path}");
+        }
+        for entry in self.list(path)? {
+            // A name with a slash would lead out of this folder.
+            if entry.name.contains('/') {
+                bail!("unexpected file name from the server");
+            }
+            self.remove_at(&join(path, &entry.name), progress, depth + 1)?;
+        }
+        self.remove_dir(path)
+    }
+
     fn download_file(&mut self, remote: &str, local: &Path, progress: &mut Progress) -> Result<()> {
         let total = self.stat(remote)?.map_or(0, |a| a.size);
         let handle =
@@ -665,6 +699,21 @@ mod tests {
             .collect();
         assert_eq!(names, ["tree"]);
         assert!(client.list(&join(base, "missing")).is_err());
+
+        let file = join(base, "tree/big.bin");
+        client.set_permissions(&file, 0o600).unwrap();
+        let mode = client.stat(&file).unwrap().unwrap().permissions;
+        assert_eq!(mode & 0o7777, 0o600);
+
+        // Deleting a folder takes its contents but not the targets of links.
+        std::fs::create_dir_all(remote.join("doomed/sub")).unwrap();
+        std::fs::write(remote.join("doomed/sub/f"), b"x").unwrap();
+        std::os::unix::fs::symlink(remote.join("tree"), remote.join("doomed/link")).unwrap();
+        client
+            .remove_all(&join(base, "doomed"), &mut progress)
+            .unwrap();
+        assert!(!remote.join("doomed").exists());
+        assert_eq!(std::fs::read(remote.join("tree/big.bin")).unwrap(), big);
 
         // A transfer that fails half way must not break the session.
         if Path::new("/dev/full").exists() {

@@ -1,5 +1,5 @@
-//! Appearance settings. Kept apart from the sessions so that they apply
-//! before the master password is entered.
+//! Program settings, without secrets. Kept apart from the sessions so that
+//! they apply before the master password is entered.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,9 @@ pub struct Settings {
     pub font_size: f32,
     pub scheme: String,
     pub dark_interface: bool,
+    /// Path of the KeePass database with the passwords, empty for none.
+    pub keepass_database: String,
+    pub keepass_key_file: String,
 }
 
 impl Default for Settings {
@@ -22,6 +25,8 @@ impl Default for Settings {
             font_size: 14.0,
             scheme: "Dark".into(),
             dark_interface: false,
+            keepass_database: String::new(),
+            keepass_key_file: String::new(),
         }
     }
 }

@@ -6,7 +6,9 @@ mod config;
 mod dialogs;
 mod fonts;
 mod keys;
+mod keystore;
 mod manager;
+mod offer;
 mod putty;
 mod settings;
 mod sftp;
@@ -19,10 +21,16 @@ mod vault;
 mod view;
 
 fn main() -> eframe::Result {
-    if std::env::var_os(transfer::ASKPASS_ENV).is_some() {
+    if std::env::var_os(offer::ASKPASS_ENV).is_some() {
         let prompt = std::env::args()
             .nth(1)
             .unwrap_or_else(|| "Password:".into());
+        // A saved password answers its own prompt without a window.
+        if let Some(password) = offer::fetch(&prompt) {
+            use std::io::Write;
+            let written = writeln!(std::io::stdout(), "{}", password.as_str());
+            std::process::exit(i32::from(written.is_err()));
+        }
         std::process::exit(askpass::run(prompt));
     }
     let options = eframe::NativeOptions {

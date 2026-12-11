@@ -11,11 +11,9 @@ use anyhow::{Context, Result, anyhow};
 use eframe::egui;
 
 use crate::config::Session;
+use crate::offer::{self, Offer};
 use crate::sftp::{self, Client, Entry, Progress};
 use crate::ssh;
-
-/// Tells the `tabterm` binary to act as the password prompt of `ssh`.
-pub const ASKPASS_ENV: &str = "TABTERM_ASKPASS";
 
 #[derive(Clone)]
 pub enum Request {
@@ -34,8 +32,9 @@ pub enum Request {
     },
     Mkdir(String),
     Rename(String, String),
-    /// (path, is a folder)
-    Delete(Vec<(String, bool)>),
+    /// Folders go with everything in them.
+    Delete(Vec<String>),
+    Chmod(Vec<String>, u32),
 }
 
 pub enum Reply {
@@ -53,9 +52,10 @@ pub struct Connection {
     pub replies: Receiver<Reply>,
     pub cancel: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    _offer: Option<Offer>,
 }
 
-fn command(session: &Session) -> Result<Command> {
+fn command(session: &Session, offer: Option<&Offer>) -> Result<Command> {
     let mut command = Command::new("ssh");
     command
         .args(ssh::sftp_args(session)?)
@@ -63,12 +63,10 @@ fn command(session: &Session) -> Result<Command> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // There is no terminal, so passwords are asked in a window.
-    if let Ok(exe) = std::env::current_exe() {
-        command
-            .env("SSH_ASKPASS", exe)
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env(ASKPASS_ENV, "1");
-    }
+    match offer {
+        Some(offer) => command.envs(offer.envs().iter().cloned()),
+        None => command.envs(offer::window_prompts()),
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -81,8 +79,10 @@ fn command(session: &Session) -> Result<Command> {
 type Sftp = Client<ChildStdout, ChildStdin>;
 
 impl Connection {
-    pub fn open(session: &Session, ctx: egui::Context) -> Result<Self> {
-        let mut child = command(session)?.spawn().context("cannot start `ssh`")?;
+    pub fn open(session: &Session, offer: Option<Offer>, ctx: egui::Context) -> Result<Self> {
+        let mut child = command(session, offer.as_ref())?
+            .spawn()
+            .context("cannot start `ssh`")?;
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let mut stderr = child.stderr.take().context("no stderr")?;
@@ -142,6 +142,7 @@ impl Connection {
             replies,
             cancel,
             child,
+            _offer: offer,
         };
         connection.send(Request::List(None))?;
         Ok(connection)
@@ -274,14 +275,16 @@ fn handle(
             send(Reply::Finished("Renamed".into()));
         }
         Request::Delete(items) => {
-            for (path, is_dir) in &items {
-                if *is_dir {
-                    client.remove_dir(path).context("folder is not empty?")?;
-                } else {
-                    client.remove_file(path)?;
-                }
+            for path in &items {
+                client.remove_all(path, &mut progress)?;
             }
             send(summary("Deleted", items.len(), 0));
+        }
+        Request::Chmod(paths, mode) => {
+            for path in &paths {
+                client.set_permissions(path, mode)?;
+            }
+            send(summary("Changed permissions of", paths.len(), 0));
         }
     }
     Ok(())

@@ -3,15 +3,15 @@
 A tabbed SSH session manager for Windows and Linux, written in Rust.
 Sessions are kept in a folder tree on the left, connections open in tabs.
 
-**Status: early version (0.2).**
+**Status: early version (0.3).**
 
 ## Features
 
 - Session Manager with nested groups, a choice of group icons and a filter
 - Ctrl/Shift+click to select several sessions, drag them onto a group, or
   right-click for "Group Selected"
-- SFTP file window: upload, download (files and folders), new folder, rename,
-  delete; files can be dragged from the desktop
+- Two pane SFTP window in the style of WinSCP
+- Passwords saved in a KeePass database, entered automatically
 - Monospace font and size, colour schemes (Desert, Dark, Light, Solarized,
   Dracula, Nord, Green on Black)
 - Optional master password that encrypts the sessions file
@@ -21,7 +21,7 @@ Sessions are kept in a folder tree on the left, connections open in tabs.
 - Imports saved PuTTY sessions (host, port, user, OpenSSH key path)
 - Select to copy, right-click to paste, confirmation for multi-line pastes
 - Optional legacy algorithms per session for old network devices
-- No telemetry. Server passwords are never stored.
+- No telemetry. Passwords are kept only in your KeePass database.
 
 ## Requirements
 
@@ -49,10 +49,49 @@ On Debian or Ubuntu the window system libraries are needed at run time
 
 ## SFTP
 
+Menus (Local, Mark, Files, Commands, Remote), sortable Name / Size / Changed /
+Rights columns, right-click menu, and drag and drop between the panes or from
+the desktop.
+
+| Keys | Action |
+|---|---|
+| Tab | Other pane |
+| Up / Down, Shift to extend | Move the selection |
+| Enter / Backspace | Open folder / parent folder |
+| F5 | Upload or download |
+| F2 / F7 | Rename / new folder |
+| F8 or Delete | Delete |
+| F9 | Permissions (server) |
+| Ctrl+A / Ctrl+R / Ctrl+T | Select all / refresh / terminal |
+
+Deleting on the server removes folders with their contents and cannot be
+undone. Deleting on this computer moves to the recycle bin. Cancelling a
+transfer closes the connection; use Reconnect. There is no built-in editor or
+folder synchronisation yet.
+
 SFTP runs over the same `ssh` client. When it needs a password, passphrase or
 host key confirmation, tabterm shows a small window (`SSH_ASKPASS`, which needs
-OpenSSH 8.4 or newer). Only empty folders can be deleted. Cancelling a transfer
-closes the connection; use Reconnect.
+OpenSSH 8.4 or newer).
+
+## Passwords and KeePass
+
+1. *Options > KeePass Database*: unlock an existing `.kdbx`, or create one.
+2. In *Session Properties*, type a password to save it, or pick an entry that
+   is already in the database.
+3. When connecting, tabterm asks for the database password once and then logs
+   in by itself, for shells and SFTP.
+
+New entries go into the group `tabterm`. The password reaches `ssh` through a
+one time local connection, and only for the password prompt of that session's
+own user and host. Jump hosts, key passphrases and one time codes are asked as
+usual. If a saved password is wrong, you are asked for it.
+
+Before writing, tabterm re-reads the file, checks the new version, and keeps
+the previous one as `<name>.kdbx.bak` (it contains the old passwords). Only
+KDBX 4 can be written; KDBX 3 is read only. Writing uses the
+[`keepass`](https://crates.io/crates/keepass) library, whose authors call it
+experimental, so **keep your own backup** of an important database. Close
+unsaved edits in KeePassXC before saving a password from tabterm.
 
 ## Master password
 

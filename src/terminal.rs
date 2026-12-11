@@ -69,12 +69,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Terminal {
-    pub fn spawn(program: &str, args: &[String], ctx: egui::Context) -> Result<Self> {
+    pub fn spawn(
+        program: &str,
+        args: &[String],
+        envs: &[(String, String)],
+        ctx: egui::Context,
+    ) -> Result<Self> {
         let size = Size { cols: 80, rows: 24 };
         let pair = native_pty_system().openpty(size.pty())?;
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.env("TERM", "xterm-256color");
+        for (name, value) in envs {
+            command.env(name, value);
+        }
         let mut child = pair
             .slave
             .spawn_command(command)

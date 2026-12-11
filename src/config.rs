@@ -1,4 +1,4 @@
-//! Saved sessions. Passwords are never stored.
+//! Saved sessions. Passwords are not kept here: see `keystore`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,6 +22,8 @@ pub struct Session {
     pub jump_host: String,
     /// Allow old algorithms for old switches and appliances.
     pub legacy_algorithms: bool,
+    /// Id of the KeePass entry that holds the password, empty for none.
+    pub keepass_entry: String,
 }
 
 impl Default for Session {
@@ -35,6 +37,7 @@ impl Default for Session {
             identity_file: String::new(),
             jump_host: String::new(),
             legacy_algorithms: false,
+            keepass_entry: String::new(),
         }
     }
 }

@@ -46,8 +46,20 @@ impl eframe::App for Prompt {
     }
 }
 
+/// In a shell tab stderr is the terminal itself: warnings from the graphics
+/// libraries must not appear in the middle of the session.
+fn silence_stderr() {
+    #[cfg(unix)]
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both descriptors are open; `dup2` only repoints stderr.
+        unsafe { libc::dup2(null.as_raw_fd(), libc::STDERR_FILENO) };
+    }
+}
+
 /// Returns the process exit code: 0 with the answer on stdout, 1 if cancelled.
 pub fn run(text: String) -> i32 {
+    silence_stderr();
     let answer: Answer = Arc::default();
     let result = answer.clone();
     // Host key questions expect a visible "yes" or a fingerprint.

@@ -1,44 +1,230 @@
-//! The two pane file window: this computer on the left, the server on the right.
+//! The two pane file window in the style of WinSCP: this computer on the
+//! left, the server on the right, with menus, function keys and drag and drop.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, Key};
+use eframe::egui::{self, Key, Modifiers, Sense};
+use egui_extras::{Column, TableBuilder};
 
 use crate::config::Session;
+use crate::offer::Offer;
 use crate::sftp::{self, Entry};
 use crate::transfer::{Connection, Reply, Request};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+enum Side {
+    Local,
+    Remote,
+}
+
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Local => Self::Remote,
+            Self::Remote => Self::Local,
+        }
+    }
+}
 
 struct Item {
     name: String,
     is_dir: bool,
     size: u64,
+    /// Seconds since 1970.
+    modified: i64,
+    /// Unix permission bits, only known for the server.
+    mode: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortBy {
+    Name,
+    Size,
+    Changed,
+    Rights,
+}
+
 struct Pane {
     /// Editable path field.
     path: String,
+    /// The folder that is actually shown.
+    shown: String,
     items: Vec<Item>,
-    selected: BTreeSet<usize>,
-    anchor: Option<usize>,
+    selected: BTreeSet<String>,
+    /// Start of a Shift range.
+    anchor: Option<String>,
+    /// The row that the arrow keys move.
+    cursor: Option<String>,
+    sort: (SortBy, bool),
+    scroll: bool,
 }
 
-enum Event {
-    Up,
-    Open(String),
-    /// The path field was submitted.
-    Go(String),
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            shown: String::new(),
+            items: Vec::new(),
+            selected: BTreeSet::new(),
+            anchor: None,
+            cursor: None,
+            sort: (SortBy::Name, false),
+            scroll: false,
+        }
+    }
+}
+
+impl Pane {
+    fn set(&mut self, path: String, items: Vec<Item>) {
+        // A refresh keeps the selection, another folder drops it.
+        if path == self.shown {
+            let names: BTreeSet<&str> = items.iter().map(|i| i.name.as_str()).collect();
+            self.selected.retain(|n| names.contains(n.as_str()));
+        } else {
+            self.selected.clear();
+            self.anchor = None;
+            self.cursor = None;
+        }
+        self.path.clone_from(&path);
+        self.shown = path;
+        self.items = items;
+    }
+
+    /// Indices of the rows in display order. Folders always come first.
+    fn order(&self, hidden: bool) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.items.len())
+            .filter(|&i| hidden || !self.items[i].name.starts_with('.'))
+            .collect();
+        let (by, descending) = self.sort;
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&self.items[a], &self.items[b]);
+            let key = match by {
+                SortBy::Name => std::cmp::Ordering::Equal,
+                SortBy::Size => a.size.cmp(&b.size),
+                SortBy::Changed => a.modified.cmp(&b.modified),
+                SortBy::Rights => a.mode.cmp(&b.mode),
+            };
+            let key = key.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then(if descending { key.reverse() } else { key })
+        });
+        order
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = &Item> {
+        self.items
+            .iter()
+            .filter(|i| self.selected.contains(&i.name))
+    }
+
+    fn select(&mut self, order: &[usize], row: usize, modifiers: Modifiers) {
+        let name = self.items[order[row]].name.clone();
+        let anchor = self
+            .anchor
+            .as_ref()
+            .and_then(|a| order.iter().position(|&i| &self.items[i].name == a));
+        match anchor {
+            Some(a) if modifiers.shift => {
+                self.selected = order[a.min(row)..=a.max(row)]
+                    .iter()
+                    .map(|&i| self.items[i].name.clone())
+                    .collect();
+            }
+            _ if modifiers.command => {
+                if !self.selected.remove(&name) {
+                    self.selected.insert(name.clone());
+                }
+                self.anchor = Some(name.clone());
+            }
+            _ => {
+                self.selected = [name.clone()].into();
+                self.anchor = Some(name.clone());
+            }
+        }
+        self.cursor = Some(name);
+    }
+
+    fn step(&mut self, order: &[usize], down: bool, modifiers: Modifiers) {
+        if order.is_empty() {
+            return;
+        }
+        let at = self
+            .cursor
+            .as_ref()
+            .and_then(|c| order.iter().position(|&i| &self.items[i].name == c));
+        let row = match at {
+            Some(row) if down => (row + 1).min(order.len() - 1),
+            Some(row) => row.saturating_sub(1),
+            None => 0,
+        };
+        let shift = Modifiers {
+            shift: modifiers.shift,
+            ..Default::default()
+        };
+        self.select(order, row, shift);
+        self.scroll = true;
+    }
+
+    fn summary(&self) -> String {
+        let selected: Vec<&Item> = self.chosen().collect();
+        if selected.is_empty() {
+            return format!("{} item(s)", self.items.len());
+        }
+        let bytes = selected.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
+        format!(
+            "{} of {} selected, {}",
+            selected.len(),
+            self.items.len(),
+            size_text(bytes)
+        )
+    }
+}
+
+enum Command {
+    /// To the other side.
+    Copy,
+    Rename,
+    NewFolder,
+    Delete,
+    Properties,
     Refresh,
+    Parent,
+    Home,
+    Open(String),
+    Go(String),
+    SelectAll,
+    Invert,
+    Clear,
+    Sort(SortBy),
+}
+
+/// Something only the application can do.
+pub enum ViewEvent {
+    /// Open a shell to the same server.
+    Terminal,
 }
 
 enum Prompt {
-    NewFolder(String),
-    Rename { from: String, name: String },
-    Delete(Vec<(String, bool)>),
+    NewFolder(Side, String),
+    Rename {
+        side: Side,
+        from: String,
+        name: String,
+    },
+    Delete(Side, Vec<String>),
     Overwrite(Vec<String>, Request),
+    Properties {
+        paths: Vec<String>,
+        mode: u32,
+        octal: String,
+    },
 }
+
+/// What was dragged from a pane.
+struct Dragged(Side);
 
 pub struct SftpView {
     connection: Option<Connection>,
@@ -46,6 +232,8 @@ pub struct SftpView {
     local: Pane,
     remote_dir: String,
     remote: Pane,
+    active: Side,
+    hidden: bool,
     /// Requests that have not been answered yet.
     pending: usize,
     progress: Option<(String, u64, u64)>,
@@ -69,96 +257,66 @@ fn size_text(size: u64) -> String {
     }
 }
 
-impl Pane {
-    fn set(&mut self, path: String, items: Vec<Item>) {
-        self.path = path;
-        self.items = items;
-        self.selected.clear();
-        self.anchor = None;
+fn date_text(seconds: i64) -> String {
+    if seconds == 0 {
+        return String::new();
     }
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
 
-    fn show(&mut self, ui: &mut egui::Ui, title: &str) -> Option<Event> {
-        let mut event = None;
-        ui.strong(title);
-        ui.horizontal(|ui| {
-            if ui.button("⬆").on_hover_text("Parent folder").clicked() {
-                event = Some(Event::Up);
+fn rights_text(mode: u32) -> String {
+    (0..9)
+        .map(|i| {
+            if mode & (0o400 >> i) != 0 {
+                ['r', 'w', 'x'][i % 3]
+            } else {
+                '-'
             }
-            if ui.button("⟳").on_hover_text("Refresh").clicked() {
-                event = Some(Event::Refresh);
-            }
-            let field =
-                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(f32::INFINITY));
-            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                event = Some(Event::Go(self.path.clone()));
-            }
-        });
-        let height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical()
-            .id_salt(title)
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - 40.0).max(60.0))
-            .show_rows(ui, height, self.items.len(), |ui, rows| {
-                for i in rows {
-                    let item = &self.items[i];
-                    let icon = if item.is_dir { "📁" } else { "📄" };
-                    ui.horizontal(|ui| {
-                        let response = ui.add(egui::Button::selectable(
-                            self.selected.contains(&i),
-                            format!("{icon} {}", item.name),
-                        ));
-                        if !item.is_dir {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| ui.weak(size_text(item.size)),
-                            );
-                        }
-                        if response.double_clicked() && item.is_dir {
-                            event = Some(Event::Open(item.name.clone()));
-                        } else if response.clicked() {
-                            let modifiers = ui.input(|input| input.modifiers);
-                            match self.anchor {
-                                Some(a) if modifiers.shift => {
-                                    self.selected = (a.min(i)..=a.max(i)).collect();
-                                }
-                                _ if modifiers.command => {
-                                    if !self.selected.remove(&i) {
-                                        self.selected.insert(i);
-                                    }
-                                    self.anchor = Some(i);
-                                }
-                                _ => {
-                                    self.selected = [i].into();
-                                    self.anchor = Some(i);
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-        event
-    }
+        })
+        .collect()
+}
 
-    fn chosen(&self) -> impl Iterator<Item = &Item> {
-        self.selected.iter().filter_map(|&i| self.items.get(i))
-    }
+/// A name typed by the user, which must stay inside the folder.
+fn plain_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !(cfg!(windows) && name.contains('\\'))
+}
+
+fn home() -> PathBuf {
+    directories::UserDirs::new()
+        .map(|d| d.home_dir().to_path_buf())
+        .unwrap_or_else(|| ".".into())
+}
+
+fn item(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
+    let button = egui::Button::new(text).shortcut_text(shortcut);
+    ui.add_enabled(enabled, button).clicked()
 }
 
 impl SftpView {
-    pub fn open(session: &Session, ctx: &egui::Context) -> Self {
+    pub fn open(session: &Session, offer: Option<Offer>, ctx: &egui::Context) -> Self {
         let local_dir = directories::UserDirs::new()
-            .map(|d| {
-                d.download_dir()
-                    .unwrap_or_else(|| d.home_dir())
-                    .to_path_buf()
-            })
-            .unwrap_or_else(|| ".".into());
+            .and_then(|d| d.download_dir().map(|p| p.to_path_buf()))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(home);
         let mut view = Self {
             connection: None,
             local_dir: local_dir.clone(),
             local: Pane::default(),
             remote_dir: String::new(),
             remote: Pane::default(),
+            active: Side::Local,
+            hidden: true,
             pending: 0,
             progress: None,
             message: "Connecting…".into(),
@@ -166,7 +324,7 @@ impl SftpView {
             prompt: None,
         };
         view.read_local(local_dir);
-        match Connection::open(session, ctx.clone()) {
+        match Connection::open(session, offer, ctx.clone()) {
             Ok(connection) => {
                 view.connection = Some(connection);
                 view.pending = 1;
@@ -206,22 +364,27 @@ impl SftpView {
             Ok(entries) => entries,
             Err(e) => {
                 self.fail(format!("{}: {e}", dir.display()));
-                self.local.path = self.local_dir.display().to_string();
+                self.local.path.clone_from(&self.local.shown);
                 return;
             }
         };
-        let mut items: Vec<Item> = entries
+        let items = entries
             .filter_map(|e| e.ok())
             .map(|e| {
                 let meta = std::fs::metadata(e.path()).ok();
+                let modified = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
                 Item {
                     name: e.file_name().to_string_lossy().into_owned(),
                     is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
                     size: meta.map_or(0, |m| m.len()),
+                    modified: modified.map_or(0, |d| d.as_secs() as i64),
+                    mode: 0,
                 }
             })
             .collect();
-        items.sort_by_key(|i| (!i.is_dir, i.name.to_lowercase()));
         self.local.set(dir.display().to_string(), items);
         self.local_dir = dir;
     }
@@ -230,7 +393,10 @@ impl SftpView {
         let Some(connection) = &self.connection else {
             return;
         };
-        if matches!(request, Request::Download { .. } | Request::Upload { .. }) {
+        if matches!(
+            request,
+            Request::Download { .. } | Request::Upload { .. } | Request::Delete(_)
+        ) {
             self.progress = Some(("Starting…".into(), 0, 0));
         }
         match connection.send(request) {
@@ -271,6 +437,8 @@ impl SftpView {
                             name: e.name.clone(),
                             is_dir: e.attributes.is_dir(),
                             size: e.attributes.size,
+                            modified: e.attributes.modified.into(),
+                            mode: e.attributes.permissions & 0o7777,
                         })
                         .collect();
                     self.remote.set(path.clone(), items);
@@ -290,8 +458,11 @@ impl SftpView {
                     self.message = message;
                 }
                 Reply::Failed(message) => {
-                    self.progress = None;
-                    self.remote.path = self.remote_dir.clone();
+                    // Part of a transfer or deletion may have happened.
+                    if self.progress.take().is_some() {
+                        self.refresh();
+                    }
+                    self.remote.path.clone_from(&self.remote_dir);
                     self.fail(message);
                 }
                 Reply::Disconnected(message) => {
@@ -302,8 +473,27 @@ impl SftpView {
         }
     }
 
+    /// The server can take a new request.
+    fn ready(&self) -> bool {
+        self.connection.is_some() && self.pending == 0 && self.is_connected()
+    }
+
+    fn pane(&self, side: Side) -> &Pane {
+        match side {
+            Side::Local => &self.local,
+            Side::Remote => &self.remote,
+        }
+    }
+
+    fn pane_mut(&mut self, side: Side) -> &mut Pane {
+        match side {
+            Side::Local => &mut self.local,
+            Side::Remote => &mut self.remote,
+        }
+    }
+
     fn upload(&mut self, files: Vec<PathBuf>) {
-        if !files.is_empty() && self.is_connected() {
+        if !files.is_empty() && self.ready() {
             self.send(Request::Upload {
                 files,
                 to: self.remote_dir.clone(),
@@ -312,7 +502,548 @@ impl SftpView {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, enabled: bool) {
+    /// Full paths of the selected items.
+    fn chosen_paths(&self, side: Side) -> Vec<String> {
+        self.pane(side)
+            .chosen()
+            .map(|i| match side {
+                Side::Local => self.local_dir.join(&i.name).display().to_string(),
+                Side::Remote => sftp::join(&self.remote_dir, &i.name),
+            })
+            .collect()
+    }
+
+    fn copy(&mut self, from: Side) {
+        if !self.ready() {
+            return;
+        }
+        match from {
+            Side::Local => {
+                let files = self
+                    .local
+                    .chosen()
+                    .map(|i| self.local_dir.join(&i.name))
+                    .collect();
+                self.upload(files);
+            }
+            Side::Remote => {
+                let items: Vec<(String, String)> = self
+                    .remote
+                    .chosen()
+                    .map(|i| (sftp::join(&self.remote_dir, &i.name), i.name.clone()))
+                    .collect();
+                if !items.is_empty() {
+                    self.send(Request::Download {
+                        items,
+                        to: self.local_dir.clone(),
+                        overwrite: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, side: Side, command: Command) {
+        // The server side waits until the previous request has finished.
+        let usable = side == Side::Local || self.ready();
+        match command {
+            Command::Copy => self.copy(side),
+            Command::Rename if usable => {
+                let pane = self.pane(side);
+                let one = pane.selected.len() == 1;
+                let name = pane.chosen().next().map(|i| i.name.clone());
+                let from = self.chosen_paths(side).pop();
+                if let (true, Some(name), Some(from)) = (one, name, from) {
+                    self.prompt = Some(Prompt::Rename { side, from, name });
+                }
+            }
+            Command::NewFolder if usable => {
+                self.prompt = Some(Prompt::NewFolder(side, String::new()));
+            }
+            Command::Delete if usable => {
+                let paths = self.chosen_paths(side);
+                if !paths.is_empty() {
+                    self.prompt = Some(Prompt::Delete(side, paths));
+                }
+            }
+            Command::Properties if side == Side::Remote && usable => {
+                let paths = self.chosen_paths(side);
+                let first = self.remote.chosen().next().map(|i| i.mode);
+                if let Some(mode) = first {
+                    self.prompt = Some(Prompt::Properties {
+                        paths,
+                        mode,
+                        octal: format!("{mode:04o}"),
+                    });
+                }
+            }
+            Command::Refresh if usable => match side {
+                Side::Local => self.read_local(self.local_dir.clone()),
+                Side::Remote => self.list(self.remote_dir.clone()),
+            },
+            Command::Parent if usable => match side {
+                Side::Local => {
+                    if let Some(parent) = self.local_dir.parent() {
+                        self.read_local(parent.to_path_buf());
+                    }
+                }
+                Side::Remote => self.list(sftp::parent(&self.remote_dir)),
+            },
+            Command::Home if usable => match side {
+                Side::Local => self.read_local(home()),
+                Side::Remote => self.send(Request::List(None)),
+            },
+            Command::Open(name) if usable => match side {
+                Side::Local => self.read_local(self.local_dir.join(name)),
+                Side::Remote => self.list(sftp::join(&self.remote_dir, &name)),
+            },
+            Command::Go(path) if usable => match side {
+                Side::Local => self.read_local(path.into()),
+                Side::Remote => self.list(path),
+            },
+            Command::SelectAll | Command::Invert => {
+                let invert = matches!(command, Command::Invert);
+                let hidden = self.hidden;
+                let pane = self.pane_mut(side);
+                pane.selected = pane
+                    .order(hidden)
+                    .into_iter()
+                    .map(|i| pane.items[i].name.clone())
+                    .filter(|n| !(invert && pane.selected.contains(n)))
+                    .collect();
+            }
+            Command::Clear => self.pane_mut(side).selected.clear(),
+            Command::Sort(by) => {
+                let sort = &mut self.pane_mut(side).sort;
+                *sort = (by, sort.0 == by && !sort.1);
+            }
+            _ => {}
+        }
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui, out: &mut Vec<(Side, Command)>) -> Option<ViewEvent> {
+        let mut event = None;
+        let active = self.active;
+        let ready = self.ready();
+        let usable = active == Side::Local || ready;
+        let selected = self.pane(active).selected.len();
+        let side_menu = |ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>| {
+            let usable = side == Side::Local || ready;
+            if item(ui, "Parent Folder", "Backspace", usable) {
+                out.push((side, Command::Parent));
+            }
+            if item(ui, "Home Folder", "", usable) {
+                out.push((side, Command::Home));
+            }
+            if item(ui, "Refresh", "Ctrl+R", usable) {
+                out.push((side, Command::Refresh));
+            }
+            ui.separator();
+            for (text, by) in [
+                ("Sort by Name", SortBy::Name),
+                ("Sort by Size", SortBy::Size),
+                ("Sort by Date", SortBy::Changed),
+            ] {
+                if ui.button(text).clicked() {
+                    out.push((side, Command::Sort(by)));
+                }
+            }
+        };
+
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Local", |ui| {
+                side_menu(ui, Side::Local, out);
+                #[cfg(windows)]
+                {
+                    ui.separator();
+                    ui.menu_button("Drive", |ui| {
+                        for letter in 'C'..='Z' {
+                            let root = format!("{letter}:\\");
+                            if std::path::Path::new(&root).is_dir() && ui.button(&root).clicked() {
+                                out.push((Side::Local, Command::Go(root)));
+                            }
+                        }
+                    });
+                }
+            });
+            ui.menu_button("Mark", |ui| {
+                if item(ui, "Select All", "Ctrl+A", true) {
+                    out.push((active, Command::SelectAll));
+                }
+                if item(ui, "Invert Selection", "", true) {
+                    out.push((active, Command::Invert));
+                }
+                if item(ui, "Clear Selection", "", selected > 0) {
+                    out.push((active, Command::Clear));
+                }
+            });
+            ui.menu_button("Files", |ui| {
+                let copy = if active == Side::Local {
+                    "Upload"
+                } else {
+                    "Download"
+                };
+                if item(ui, copy, "F5", ready && selected > 0) {
+                    out.push((active, Command::Copy));
+                }
+                if item(ui, "Rename", "F2", usable && selected == 1) {
+                    out.push((active, Command::Rename));
+                }
+                if item(ui, "New Folder", "F7", usable) {
+                    out.push((active, Command::NewFolder));
+                }
+                if item(ui, "Delete", "F8", usable && selected > 0) {
+                    out.push((active, Command::Delete));
+                }
+                let remote = active == Side::Remote;
+                if item(ui, "Properties", "F9", remote && ready && selected > 0) {
+                    out.push((active, Command::Properties));
+                }
+            });
+            ui.menu_button("Commands", |ui| {
+                if item(ui, "Open Terminal", "Ctrl+T", true) {
+                    event = Some(ViewEvent::Terminal);
+                }
+                ui.checkbox(&mut self.hidden, "Show Hidden Files");
+                if item(ui, "Disconnect", "", self.connection.is_some()) {
+                    self.disconnect();
+                }
+            });
+            ui.menu_button("Remote", |ui| side_menu(ui, Side::Remote, out));
+        });
+
+        ui.horizontal(|ui| {
+            let local = ready && !self.local.selected.is_empty();
+            let remote = ready && !self.remote.selected.is_empty();
+            if ui
+                .add_enabled(local, egui::Button::new("Upload ➡"))
+                .clicked()
+            {
+                out.push((Side::Local, Command::Copy));
+            }
+            if ui
+                .add_enabled(remote, egui::Button::new("⬅ Download"))
+                .clicked()
+            {
+                out.push((Side::Remote, Command::Copy));
+            }
+            ui.separator();
+            let mut button = |ui: &mut egui::Ui, text: &str, enabled: bool, command: Command| {
+                if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+                    out.push((active, command));
+                }
+            };
+            button(ui, "Rename", usable && selected == 1, Command::Rename);
+            button(ui, "New Folder", usable, Command::NewFolder);
+            button(ui, "Delete", usable && selected > 0, Command::Delete);
+            let remote = active == Side::Remote;
+            button(
+                ui,
+                "Properties",
+                remote && ready && selected > 0,
+                Command::Properties,
+            );
+            ui.separator();
+            if ui.button("Terminal").clicked() {
+                event = Some(ViewEvent::Terminal);
+            }
+        });
+        event
+    }
+
+    fn show_pane(&mut self, ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>) {
+        let hidden = self.hidden;
+        let ready = self.ready();
+        let usable = side == Side::Local || ready;
+        let active = self.active == side;
+        let whole = ui.available_rect_before_wrap();
+        let pane = self.pane_mut(side);
+
+        let title = match side {
+            Side::Local => "This computer",
+            Side::Remote => "Server",
+        };
+        let mut title = egui::RichText::new(title).strong();
+        if active {
+            title = title.background_color(ui.visuals().selection.bg_fill);
+        }
+        ui.label(title);
+        ui.horizontal(|ui| {
+            if ui.button("⬆").on_hover_text("Parent folder").clicked() {
+                out.push((side, Command::Parent));
+            }
+            if ui.button("🏠").on_hover_text("Home folder").clicked() {
+                out.push((side, Command::Home));
+            }
+            if ui.button("⟳").on_hover_text("Refresh").clicked() {
+                out.push((side, Command::Refresh));
+            }
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut pane.path).desired_width(f32::INFINITY));
+            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                out.push((side, Command::Go(pane.path.clone())));
+            }
+        });
+
+        let order = pane.order(hidden);
+        // Row 0 is "..", so item rows are shifted by one.
+        let scroll_to = std::mem::take(&mut pane.scroll)
+            .then(|| {
+                let cursor = pane.cursor.as_ref()?;
+                order.iter().position(|&i| &pane.items[i].name == cursor)
+            })
+            .flatten()
+            .map(|row| row + 1);
+        let height = ui.spacing().interact_size.y;
+        let table_height = (ui.available_height() - 48.0).max(60.0);
+        let remote = side == Side::Remote;
+
+        let mut table = TableBuilder::new(ui)
+            .id_salt(side)
+            .striped(true)
+            .sense(Sense::click_and_drag())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::remainder().at_least(110.0).clip(true))
+            .column(Column::initial(64.0).clip(true).resizable(true))
+            .column(Column::initial(112.0).clip(true).resizable(true))
+            .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
+            .max_scroll_height(table_height);
+        if remote {
+            table = table.column(Column::initial(70.0).clip(true));
+        }
+        if let Some(row) = scroll_to {
+            table = table.scroll_to_row(row, None);
+        }
+
+        let (sort, descending) = pane.sort;
+        let mut clicked = None;
+        let mut menu = None;
+        table
+            .header(height, |mut header| {
+                let columns = [
+                    ("Name", SortBy::Name),
+                    ("Size", SortBy::Size),
+                    ("Changed", SortBy::Changed),
+                    ("Rights", SortBy::Rights),
+                ];
+                for (text, by) in columns.into_iter().take(if remote { 4 } else { 3 }) {
+                    header.col(|ui| {
+                        let arrow = match (sort == by, descending) {
+                            (false, _) => "",
+                            (true, false) => " ⏶",
+                            (true, true) => " ⏷",
+                        };
+                        let text = egui::RichText::new(format!("{text}{arrow}")).strong();
+                        if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                            out.push((side, Command::Sort(by)));
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(height, order.len() + 1, |mut row| {
+                    let cell = |ui: &mut egui::Ui, text: String| {
+                        ui.add(egui::Label::new(text).selectable(false).truncate());
+                    };
+                    let Some(n) = row.index().checked_sub(1) else {
+                        row.col(|ui| cell(ui, "⬆ ..".into()));
+                        for _ in 0..if remote { 3 } else { 2 } {
+                            row.col(|_| {});
+                        }
+                        if row.response().double_clicked() {
+                            out.push((side, Command::Parent));
+                        }
+                        return;
+                    };
+                    let entry = &pane.items[order[n]];
+                    row.set_selected(pane.selected.contains(&entry.name));
+                    let icon = if entry.is_dir { "📁" } else { "📄" };
+                    row.col(|ui| cell(ui, format!("{icon} {}", entry.name)));
+                    row.col(|ui| {
+                        if !entry.is_dir {
+                            cell(ui, size_text(entry.size));
+                        }
+                    });
+                    row.col(|ui| cell(ui, date_text(entry.modified)));
+                    if remote {
+                        row.col(|ui| cell(ui, rights_text(entry.mode)));
+                    }
+                    let response = row.response();
+                    if response.double_clicked() && entry.is_dir {
+                        out.push((side, Command::Open(entry.name.clone())));
+                    } else if response.clicked() {
+                        clicked = Some((n, response.ctx.input(|i| i.modifiers)));
+                    }
+                    if response.secondary_clicked() || response.drag_started() {
+                        // Acting on an unselected row selects just that one.
+                        if !pane.selected.contains(&entry.name) {
+                            clicked = Some((n, Modifiers::NONE));
+                        }
+                    }
+                    if response.drag_started() {
+                        response.dnd_set_drag_payload(Dragged(side));
+                    }
+                    let one = pane.selected.len() <= 1;
+                    let is_dir = entry.is_dir;
+                    let name = entry.name.clone();
+                    response.context_menu(|ui| {
+                        if is_dir && item(ui, "Open", "Enter", usable) {
+                            menu = Some(Command::Open(name));
+                        }
+                        let copy = if remote { "Download" } else { "Upload" };
+                        if item(ui, copy, "F5", ready) {
+                            menu = Some(Command::Copy);
+                        }
+                        ui.separator();
+                        if item(ui, "Rename", "F2", usable && one) {
+                            menu = Some(Command::Rename);
+                        }
+                        if item(ui, "Delete", "F8", usable) {
+                            menu = Some(Command::Delete);
+                        }
+                        if item(ui, "New Folder", "F7", usable) {
+                            menu = Some(Command::NewFolder);
+                        }
+                        if remote && item(ui, "Properties", "F9", ready) {
+                            menu = Some(Command::Properties);
+                        }
+                    });
+                });
+            });
+
+        if let Some((row, modifiers)) = clicked {
+            pane.select(&order, row, modifiers);
+        }
+        let summary = pane.summary();
+        ui.weak(summary);
+        if let Some(command) = menu {
+            out.push((side, command));
+        }
+
+        let area = ui.interact(whole, ui.scope_id().with((side, "drop")), Sense::hover());
+        if area.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+            self.active = side;
+        }
+        if area
+            .dnd_hover_payload::<Dragged>()
+            .is_some_and(|d| d.0 != side)
+        {
+            let stroke = ui.visuals().selection.stroke;
+            ui.painter()
+                .rect_stroke(whole, 4.0, stroke, egui::StrokeKind::Inside);
+        }
+        if let Some(from) = area.dnd_release_payload::<Dragged>()
+            && from.0 == side.other()
+        {
+            out.push((from.0, Command::Copy));
+        }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context, out: &mut Vec<(Side, Command)>) -> Option<ViewEvent> {
+        // Typing a path or an open menu keeps the keys.
+        if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+            return None;
+        }
+        // Otherwise Enter would also press whichever button has the focus.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let mut event = None;
+        let side = self.active;
+        let hidden = self.hidden;
+        ctx.input_mut(|i| {
+            let plain = Modifiers::NONE;
+            for (modifiers, key, command) in [
+                (plain, Key::F2, Command::Rename),
+                (plain, Key::F5, Command::Copy),
+                (plain, Key::F7, Command::NewFolder),
+                (plain, Key::F8, Command::Delete),
+                (plain, Key::Delete, Command::Delete),
+                (plain, Key::F9, Command::Properties),
+                (plain, Key::Backspace, Command::Parent),
+                (Modifiers::COMMAND, Key::A, Command::SelectAll),
+                (Modifiers::COMMAND, Key::R, Command::Refresh),
+            ] {
+                if i.consume_key(modifiers, key) {
+                    out.push((side, command));
+                }
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::T) {
+                event = Some(ViewEvent::Terminal);
+            }
+            if i.consume_key(plain, Key::Tab) {
+                self.active = side.other();
+            }
+            let pane = match side {
+                Side::Local => &mut self.local,
+                Side::Remote => &mut self.remote,
+            };
+            for (key, down) in [(Key::ArrowDown, true), (Key::ArrowUp, false)] {
+                // Shift first: egui ignores extra Shift when matching.
+                for modifiers in [Modifiers::SHIFT, plain] {
+                    if i.consume_key(modifiers, key) {
+                        pane.step(&pane.order(hidden), down, modifiers);
+                    }
+                }
+            }
+            if i.consume_key(plain, Key::Enter)
+                && let Some(item) = pane
+                    .cursor
+                    .as_ref()
+                    .and_then(|c| pane.items.iter().find(|i| &i.name == c))
+                && item.is_dir
+            {
+                out.push((side, Command::Open(item.name.clone())));
+            }
+        });
+        event
+    }
+
+    fn status(&mut self, ui: &mut egui::Ui, out: &mut Vec<(Side, Command)>) {
+        if let Some((name, done, total)) = &self.progress {
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked()
+                    && let Some(c) = &self.connection
+                {
+                    // Cancelling closes the connection; Reconnect restores it.
+                    c.cancel.store(true, Ordering::Relaxed);
+                }
+                let bar = if *total == 0 {
+                    egui::ProgressBar::new(0.0).text(name.as_str())
+                } else {
+                    egui::ProgressBar::new(*done as f32 / *total as f32).text(format!(
+                        "{name}  {} / {}",
+                        size_text(*done),
+                        size_text(*total)
+                    ))
+                };
+                ui.add(bar);
+            });
+        } else if self.failed {
+            ui.colored_label(ui.visuals().error_fg_color, &self.message);
+        } else {
+            ui.label(&self.message);
+        }
+        ui.horizontal(|ui| {
+            for (text, command) in [
+                ("F2 Rename", Command::Rename),
+                ("F5 Copy", Command::Copy),
+                ("F7 New Folder", Command::NewFolder),
+                ("F8 Delete", Command::Delete),
+                ("F9 Properties", Command::Properties),
+            ] {
+                if ui.button(text).clicked() {
+                    out.push((self.active, command));
+                }
+            }
+            ui.weak("Tab switches sides");
+        });
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, enabled: bool) -> Option<ViewEvent> {
         self.poll();
         // Files dragged from the desktop are uploaded.
         let dropped: Vec<PathBuf> = ui.input(|i| {
@@ -323,126 +1054,99 @@ impl SftpView {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
-        let idle = self.connection.is_some() && self.pending == 0 && self.prompt.is_none();
-        if idle && enabled {
+        let mut commands = Vec::new();
+        let mut event = None;
+        if enabled && self.prompt.is_none() {
             self.upload(dropped);
+            event = self.keys(ui.ctx(), &mut commands);
         }
 
-        egui::Frame::new().inner_margin(8).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let ready = idle && self.is_connected();
-                let local = ready && !self.local.selected.is_empty();
-                let remote = ready && !self.remote.selected.is_empty();
-                if ui
-                    .add_enabled(local, egui::Button::new("Upload ➡"))
-                    .clicked()
-                {
-                    let files = self
-                        .local
-                        .chosen()
-                        .map(|i| self.local_dir.join(&i.name))
-                        .collect();
-                    self.upload(files);
-                }
-                if ui
-                    .add_enabled(remote, egui::Button::new("⬅ Download"))
-                    .clicked()
-                {
-                    let items = self
-                        .remote
-                        .chosen()
-                        .map(|i| (sftp::join(&self.remote_dir, &i.name), i.name.clone()))
-                        .collect();
-                    self.send(Request::Download {
-                        items,
-                        to: self.local_dir.clone(),
-                        overwrite: false,
-                    });
-                }
-                ui.separator();
-                ui.label("Server:");
-                if ui
-                    .add_enabled(ready, egui::Button::new("New Folder"))
-                    .clicked()
-                {
-                    self.prompt = Some(Prompt::NewFolder(String::new()));
-                }
-                let one = remote && self.remote.selected.len() == 1;
-                if ui.add_enabled(one, egui::Button::new("Rename")).clicked()
-                    && let Some(item) = self.remote.chosen().next()
-                {
-                    self.prompt = Some(Prompt::Rename {
-                        from: sftp::join(&self.remote_dir, &item.name),
-                        name: item.name.clone(),
-                    });
-                }
-                if ui
-                    .add_enabled(remote, egui::Button::new("Delete"))
-                    .clicked()
-                {
-                    let items = self
-                        .remote
-                        .chosen()
-                        .map(|i| (sftp::join(&self.remote_dir, &i.name), i.is_dir))
-                        .collect();
-                    self.prompt = Some(Prompt::Delete(items));
-                }
-            });
-            ui.separator();
-
-            // Leave room for the message line below the panes.
-            let height = (ui.available_height() - 50.0).max(120.0);
-            let mut events = (None, None);
-            ui.columns(2, |columns| {
-                columns[0].set_max_height(height);
-                columns[1].set_max_height(height);
-                events.0 = self.local.show(&mut columns[0], "This computer");
-                events.1 = self.remote.show(&mut columns[1], "Server");
-            });
-            match events.0 {
-                Some(Event::Up) => {
-                    if let Some(parent) = self.local_dir.parent() {
-                        self.read_local(parent.to_path_buf());
-                    }
-                }
-                Some(Event::Open(name)) => self.read_local(self.local_dir.join(name)),
-                Some(Event::Go(path)) => self.read_local(path.into()),
-                Some(Event::Refresh) => self.read_local(self.local_dir.clone()),
-                None => {}
-            }
-            if idle && self.is_connected() {
-                match events.1 {
-                    Some(Event::Up) => self.list(sftp::parent(&self.remote_dir)),
-                    Some(Event::Open(name)) => self.list(sftp::join(&self.remote_dir, &name)),
-                    Some(Event::Go(path)) => self.list(path),
-                    Some(Event::Refresh) => self.list(self.remote_dir.clone()),
-                    None => {}
-                }
-            }
-
-            ui.separator();
-            if let Some((name, done, total)) = &self.progress {
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked()
-                        && let Some(c) = &self.connection
-                    {
-                        // Cancelling closes the connection; Reconnect restores it.
-                        c.cancel.store(true, Ordering::Relaxed);
-                    }
-                    let fraction = *done as f32 / (*total).max(1) as f32;
-                    ui.add(egui::ProgressBar::new(fraction).text(format!(
-                        "{name}  {} / {}",
-                        size_text(*done),
-                        size_text(*total)
-                    )));
-                });
-            } else if self.failed {
-                ui.colored_label(ui.visuals().error_fg_color, &self.message);
-            } else {
-                ui.label(&self.message);
-            }
+        egui::Panel::top("sftp menu").show(ui, |ui| {
+            event = self.menus(ui, &mut commands).or(event.take());
+            ui.add_space(2.0);
         });
-        self.show_prompt(ui.ctx());
+        egui::Panel::bottom("sftp status").show(ui, |ui| self.status(ui, &mut commands));
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.columns(2, |columns| {
+                self.show_pane(&mut columns[0], Side::Local, &mut commands);
+                self.show_pane(&mut columns[1], Side::Remote, &mut commands);
+            });
+        });
+
+        if self.prompt.is_none() {
+            for (side, command) in commands {
+                self.run(side, command);
+            }
+        }
+        if enabled {
+            self.show_prompt(ui.ctx());
+        }
+        event
+    }
+
+    fn rename_local(&mut self, from: &str, name: &str) -> std::io::Result<()> {
+        let to = self.local_dir.join(name);
+        // `rename` would silently replace another file.
+        let same = std::fs::canonicalize(&to).ok() == std::fs::canonicalize(from).ok();
+        if to.symlink_metadata().is_ok() && !same {
+            return Err(std::io::Error::other("that name is already used"));
+        }
+        std::fs::rename(from, to)
+    }
+
+    /// Carries out the confirmed prompt. `false` keeps it open.
+    fn confirm(&mut self, prompt: &Prompt) -> bool {
+        let local = match prompt {
+            Prompt::NewFolder(side, name) => {
+                if !plain_name(name) {
+                    return false;
+                }
+                match side {
+                    Side::Local => std::fs::create_dir(self.local_dir.join(name.trim()))
+                        .map_err(|e| e.to_string()),
+                    Side::Remote => {
+                        let path = sftp::join(&self.remote_dir, name.trim());
+                        self.send(Request::Mkdir(path));
+                        return true;
+                    }
+                }
+            }
+            Prompt::Rename { side, from, name } => {
+                if !plain_name(name) {
+                    return false;
+                }
+                match side {
+                    Side::Local => self
+                        .rename_local(from, name.trim())
+                        .map_err(|e| e.to_string()),
+                    Side::Remote => {
+                        let to = sftp::join(&sftp::parent(from), name.trim());
+                        self.send(Request::Rename(from.clone(), to));
+                        return true;
+                    }
+                }
+            }
+            Prompt::Delete(Side::Local, paths) => {
+                trash::delete_all(paths).map_err(|e| e.to_string())
+            }
+            Prompt::Delete(Side::Remote, paths) => {
+                self.send(Request::Delete(paths.clone()));
+                return true;
+            }
+            Prompt::Overwrite(_, again) => {
+                self.send(again.clone());
+                return true;
+            }
+            Prompt::Properties { paths, mode, .. } => {
+                self.send(Request::Chmod(paths.clone(), *mode));
+                return true;
+            }
+        };
+        self.read_local(self.local_dir.clone());
+        if let Err(e) = local {
+            self.fail(e);
+        }
+        true
     }
 
     fn show_prompt(&mut self, ctx: &egui::Context) {
@@ -450,71 +1154,171 @@ impl SftpView {
             return;
         };
         let mut keep = true;
-        let mut request = None;
+        let mut accepted = false;
         let modal = egui::Modal::new(egui::Id::unique("sftp prompt")).show(ctx, |ui| {
             ui.set_width(340.0);
+            let names = |ui: &mut egui::Ui, names: &[String]| {
+                egui::ScrollArea::vertical()
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for name in names {
+                            ui.monospace(name);
+                        }
+                    });
+            };
+            let mut typed = false;
             let ok_label = match &mut prompt {
-                Prompt::NewFolder(name) => {
-                    ui.label("Name of the new folder on the server");
+                Prompt::NewFolder(side, name) => {
+                    ui.label(match side {
+                        Side::Local => "Name of the new folder on this computer",
+                        Side::Remote => "Name of the new folder on the server",
+                    });
                     ui.text_edit_singleline(name).request_focus();
+                    typed = true;
                     "Create"
                 }
                 Prompt::Rename { name, .. } => {
                     ui.label("New name");
                     ui.text_edit_singleline(name).request_focus();
+                    typed = true;
                     "Rename"
                 }
-                Prompt::Delete(items) => {
-                    ui.label(format!("Delete {} item(s) on the server?", items.len()));
-                    egui::ScrollArea::vertical()
-                        .max_height(150.0)
-                        .show(ui, |ui| {
-                            for (path, _) in items.iter() {
-                                ui.monospace(path);
-                            }
-                        });
+                Prompt::Delete(Side::Local, paths) => {
+                    ui.label(format!("Move {} item(s) to the recycle bin?", paths.len()));
+                    names(ui, paths);
+                    "Move to Recycle Bin"
+                }
+                Prompt::Delete(Side::Remote, paths) => {
+                    ui.label(format!(
+                        "Delete {} item(s) on the server? Folders go with everything \
+                         in them. This cannot be undone.",
+                        paths.len()
+                    ));
+                    names(ui, paths);
                     "Delete"
                 }
-                Prompt::Overwrite(names, _) => {
+                Prompt::Overwrite(existing, _) => {
                     ui.label("These already exist and will be overwritten:");
-                    egui::ScrollArea::vertical()
-                        .max_height(150.0)
-                        .show(ui, |ui| {
-                            for name in names.iter() {
-                                ui.monospace(name);
-                            }
-                        });
+                    names(ui, existing);
                     "Overwrite"
+                }
+                Prompt::Properties { paths, mode, octal } => {
+                    ui.label(format!("Permissions of {} item(s)", paths.len()));
+                    names(ui, paths);
+                    let before = *mode;
+                    egui::Grid::new("rights").num_columns(4).show(ui, |ui| {
+                        for (who, shift) in [("Owner", 6), ("Group", 3), ("Others", 0)] {
+                            ui.label(who);
+                            for (what, bit) in [("Read", 4), ("Write", 2), ("Execute", 1)] {
+                                let bit = bit << shift;
+                                let mut on = *mode & bit != 0;
+                                if ui.checkbox(&mut on, what).changed() {
+                                    *mode ^= bit;
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if *mode != before {
+                        *octal = format!("{mode:04o}");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Octal");
+                        let field = egui::TextEdit::singleline(octal).desired_width(60.0);
+                        if ui.add(field).changed()
+                            && let Ok(value) = u32::from_str_radix(octal, 8)
+                            && value <= 0o7777
+                        {
+                            *mode = value;
+                        }
+                    });
+                    ui.weak("The contents of folders are not changed.");
+                    "Apply"
                 }
             };
             ui.horizontal(|ui| {
-                let enter = ui.input(|i| i.key_pressed(Key::Enter))
-                    && matches!(prompt, Prompt::NewFolder(_) | Prompt::Rename { .. });
-                if ui.button(ok_label).clicked() || enter {
-                    let valid = |n: &str| !n.trim().is_empty() && !n.contains('/');
-                    request = match &prompt {
-                        Prompt::NewFolder(name) if valid(name) => {
-                            Some(Request::Mkdir(sftp::join(&self.remote_dir, name.trim())))
-                        }
-                        Prompt::Rename { from, name } if valid(name) => Some(Request::Rename(
-                            from.clone(),
-                            sftp::join(&sftp::parent(from), name.trim()),
-                        )),
-                        Prompt::Delete(items) => Some(Request::Delete(items.clone())),
-                        Prompt::Overwrite(_, again) => Some(again.clone()),
-                        _ => None,
-                    };
-                    keep = request.is_none();
-                }
+                // Enter never confirms a deletion or an overwrite.
+                let enter = typed && ui.input(|i| i.key_pressed(Key::Enter));
+                accepted = ui.button(ok_label).clicked() || enter;
                 if ui.button("Cancel").clicked() {
                     keep = false;
                 }
             });
         });
-        if let Some(request) = request {
-            self.send(request);
-        } else if keep && !modal.should_close() {
+        if accepted && self.confirm(&prompt) {
+            return;
+        }
+        // `confirm` may have failed; Escape and Cancel close the prompt.
+        if keep && !modal.should_close() {
             self.prompt = Some(prompt);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, is_dir: bool, size: u64) -> Item {
+        Item {
+            name: name.into(),
+            is_dir,
+            size,
+            modified: 0,
+            mode: 0,
+        }
+    }
+
+    fn names(pane: &Pane, hidden: bool) -> Vec<&str> {
+        pane.order(hidden)
+            .into_iter()
+            .map(|i| pane.items[i].name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn sorting_keeps_folders_first() {
+        let mut pane = Pane::default();
+        pane.set(
+            "/".into(),
+            vec![
+                entry("b", false, 1),
+                entry("A", false, 9),
+                entry(".z", false, 5),
+                entry("dir", true, 0),
+            ],
+        );
+        assert_eq!(names(&pane, true), ["dir", ".z", "A", "b"]);
+        assert_eq!(names(&pane, false), ["dir", "A", "b"]);
+        pane.sort = (SortBy::Size, true);
+        assert_eq!(names(&pane, false), ["dir", "A", "b"]);
+        pane.sort = (SortBy::Name, true);
+        assert_eq!(names(&pane, false), ["dir", "b", "A"]);
+    }
+
+    #[test]
+    fn selection_follows_names_through_refresh() {
+        let mut pane = Pane::default();
+        pane.set("/".into(), vec![entry("a", false, 1), entry("b", false, 2)]);
+        let order = pane.order(true);
+        pane.select(&order, 0, Modifiers::NONE);
+        pane.select(&order, 1, Modifiers::SHIFT);
+        assert_eq!(pane.selected.len(), 2);
+        pane.set("/".into(), vec![entry("b", false, 2)]);
+        assert_eq!(
+            pane.chosen().map(|i| &i.name[..]).collect::<Vec<_>>(),
+            ["b"]
+        );
+        pane.set("/other".into(), vec![entry("b", false, 2)]);
+        assert!(pane.selected.is_empty());
+    }
+
+    #[test]
+    fn texts() {
+        assert_eq!(rights_text(0o754), "rwxr-xr--");
+        assert_eq!(size_text(1536), "1.5 KB");
+        assert!(!plain_name(".."));
+        assert!(!plain_name("a/b"));
+        assert!(plain_name("new folder"));
     }
 }

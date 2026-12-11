@@ -3,8 +3,9 @@
 use eframe::egui::{self, Key, ViewportCommand};
 use zeroize::Zeroizing;
 
-use crate::app::{App, Content};
+use crate::app::{Action, App, Content};
 use crate::config::{Session, normalize_folder};
+use crate::keystore::KeePass;
 use crate::manager::ICONS;
 use crate::vault::Vault;
 use crate::{ssh, theme, view};
@@ -15,6 +16,23 @@ pub enum Dialog {
         index: Option<usize>,
         draft: Session,
         port: String,
+        error: String,
+        /// A password to save into KeePass.
+        new_password: Zeroizing<String>,
+        database_password: Zeroizing<String>,
+        search: String,
+    },
+    /// Asks for the database before connecting.
+    Unlock {
+        password: Zeroizing<String>,
+        error: String,
+        then: Option<Box<Action>>,
+    },
+    KeePass {
+        database: String,
+        key_file: String,
+        password: Zeroizing<String>,
+        repeat: Zeroizing<String>,
         error: String,
     },
     Folder {
@@ -53,6 +71,32 @@ impl Dialog {
             index,
             port: draft.port.to_string(),
             draft,
+            error: String::new(),
+            new_password: Zeroizing::default(),
+            database_password: Zeroizing::default(),
+            search: String::new(),
+        }
+    }
+
+    pub fn unlock(then: Action) -> Self {
+        Self::Unlock {
+            password: Zeroizing::default(),
+            error: String::new(),
+            then: Some(Box::new(then)),
+        }
+    }
+
+    pub fn keepass(app: &App) -> Self {
+        let mut database = app.settings.keepass_database.clone();
+        if database.is_empty() {
+            let suggested = app.path.with_file_name("passwords.kdbx");
+            database = suggested.display().to_string();
+        }
+        Self::KeePass {
+            database,
+            key_file: app.settings.keepass_key_file.clone(),
+            password: Zeroizing::default(),
+            repeat: Zeroizing::default(),
             error: String::new(),
         }
     }
@@ -94,6 +138,9 @@ impl App {
                     draft,
                     port,
                     error,
+                    new_password,
+                    database_password,
+                    search,
                 } => {
                     ui.heading(if index.is_some() {
                         "Session Properties"
@@ -123,6 +170,16 @@ impl App {
                         &mut draft.legacy_algorithms,
                         "Allow legacy algorithms (old switches, less secure)",
                     );
+                    ui.separator();
+                    self.password_section(
+                        ui,
+                        draft,
+                        new_password,
+                        database_password,
+                        search,
+                        error,
+                    );
+                    ui.separator();
                     if !error.is_empty() {
                         ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                     }
@@ -140,8 +197,11 @@ impl App {
                             match port.trim().parse::<u16>() {
                                 Ok(p) if p > 0 => {
                                     s.port = p;
-                                    match ssh::args(&s) {
-                                        Ok(_) => {
+                                    let checked = ssh::args(&s)
+                                        .and_then(|_| self.save_password(&mut s, new_password));
+                                    match checked {
+                                        Ok(()) => {
+                                            draft.keepass_entry.clone_from(&s.keepass_entry);
                                             match *index {
                                                 Some(i) if i < self.store.sessions.len() => {
                                                     self.store.sessions[i] = s
@@ -151,7 +211,7 @@ impl App {
                                             self.save();
                                             keep = false;
                                         }
-                                        Err(e) => *error = e.to_string(),
+                                        Err(e) => *error = format!("{e:#}"),
                                     }
                                 }
                                 _ => *error = "Port must be 1-65535".into(),
@@ -472,10 +532,159 @@ impl App {
                         keep = false;
                     }
                 }
+                Dialog::Unlock {
+                    password,
+                    error,
+                    then,
+                } => {
+                    ui.heading("Unlock KeePass");
+                    ui.label(self.settings.keepass_database.as_str());
+                    ui.label("Database password");
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut **password)
+                            .password(true)
+                            .desired_width(f32::INFINITY),
+                    );
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) && !enter {
+                        field.request_focus();
+                    }
+                    if !error.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                    }
+                    ui.horizontal(|ui| {
+                        let mut go = false;
+                        if ui.button("Unlock").clicked() || enter {
+                            let path = std::path::Path::new(&self.settings.keepass_database);
+                            let key_file = &self.settings.keepass_key_file;
+                            match KeePass::open(path, password, key_file) {
+                                Ok(keepass) => {
+                                    self.keepass = Some(keepass);
+                                    go = true;
+                                }
+                                Err(e) => {
+                                    *error = format!("{e:#}");
+                                    *password = Zeroizing::default();
+                                }
+                            }
+                        }
+                        if ui.button("Connect without it").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                        if go {
+                            keep = false;
+                            if let Some(action) = then.take() {
+                                self.run_now(*action, ui.ctx());
+                            }
+                        }
+                    });
+                }
+                Dialog::KeePass {
+                    database,
+                    key_file,
+                    password,
+                    repeat,
+                    error,
+                } => {
+                    ui.heading("KeePass Database");
+                    ui.label(
+                        "Saved server passwords are kept in this file. You can open \
+                         it with KeePass or KeePassXC. Drag a file here to choose it.",
+                    );
+                    // A dropped .kdbx is the database, anything else a key file.
+                    for file in ui.input(|i| i.raw.dropped_files.clone()) {
+                        let path = file.path().to_path_buf();
+                        if path.as_os_str().is_empty() {
+                            continue;
+                        }
+                        let is_database = path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("kdbx"));
+                        let target = if is_database {
+                            &mut *database
+                        } else {
+                            &mut *key_file
+                        };
+                        *target = path.display().to_string();
+                    }
+                    let file = std::path::PathBuf::from(database.trim());
+                    let exists = file.is_file();
+                    egui::Grid::new("keepass").num_columns(2).show(ui, |ui| {
+                        ui.label("Database");
+                        ui.add(egui::TextEdit::singleline(database).desired_width(270.0));
+                        ui.end_row();
+                        if exists {
+                            ui.label("Key file");
+                            ui.add(
+                                egui::TextEdit::singleline(key_file)
+                                    .hint_text("optional")
+                                    .desired_width(270.0),
+                            );
+                            ui.end_row();
+                        }
+                        secret(ui, "Password", password);
+                        if !exists {
+                            secret(ui, "Repeat", repeat);
+                        }
+                    });
+                    let open = self.keepass.as_ref().is_some_and(|k| k.path() == file);
+                    ui.weak(if open {
+                        "Unlocked."
+                    } else if exists {
+                        "Locked."
+                    } else {
+                        "This file does not exist yet: it will be created."
+                    });
+                    if !error.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                    }
+                    ui.horizontal(|ui| {
+                        let label = if exists { "Unlock" } else { "Create" };
+                        if ui.button(label).clicked() {
+                            let key_file = if exists { key_file.trim() } else { "" };
+                            let result = if file.as_os_str().is_empty() {
+                                Err(anyhow::anyhow!("Enter the file name."))
+                            } else if exists {
+                                KeePass::open(&file, password, key_file)
+                            } else if password.chars().count() < MIN_PASSWORD {
+                                Err(anyhow::anyhow!("Use at least {MIN_PASSWORD} characters."))
+                            } else if **password != **repeat {
+                                Err(anyhow::anyhow!("The passwords differ."))
+                            } else {
+                                KeePass::create(&file, password)
+                            };
+                            match result {
+                                Ok(keepass) => {
+                                    self.keepass = Some(keepass);
+                                    self.settings.keepass_database = file.display().to_string();
+                                    self.settings.keepass_key_file = key_file.to_string();
+                                    self.save_settings();
+                                    keep = false;
+                                }
+                                Err(e) => *error = format!("{e:#}"),
+                            }
+                        }
+                        let used = !self.settings.keepass_database.is_empty();
+                        if used && ui.button("Stop using").clicked() {
+                            // The file itself stays where it is.
+                            self.keepass = None;
+                            self.settings.keepass_database.clear();
+                            self.settings.keepass_key_file.clear();
+                            self.save_settings();
+                            keep = false;
+                        }
+                        if ui.button("Close").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
                 Dialog::About => {
                     ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));
                     ui.label("Tabbed SSH session manager. MIT OR Apache-2.0.");
-                    ui.label("No telemetry. Server passwords are never stored.");
+                    ui.label("No telemetry. Passwords are saved only in your KeePass database.");
                     ui.label(format!("Sessions file: {}", self.path.display()));
                     if ui.button("OK").clicked() {
                         keep = false;
@@ -501,6 +710,142 @@ impl App {
             // Give the keyboard back to the terminal.
             self.focus_terminal = true;
             ctx.request_repaint();
+        }
+    }
+
+    /// Saves a newly typed password and links the session to it.
+    fn save_password(&mut self, session: &mut Session, password: &str) -> anyhow::Result<()> {
+        if password.is_empty() {
+            return Ok(());
+        }
+        let keepass = self
+            .keepass
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Unlock the KeePass database first."))?;
+        let url = format!("ssh://{}:{}", session.host, session.port);
+        session.keepass_entry = keepass.store(
+            &session.keepass_entry,
+            &session.name,
+            &session.user,
+            &url,
+            password,
+        )?;
+        Ok(())
+    }
+
+    fn password_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut Session,
+        new_password: &mut Zeroizing<String>,
+        database_password: &mut Zeroizing<String>,
+        search: &mut String,
+        error: &mut String,
+    ) {
+        ui.strong("Password (KeePass)");
+        if self.settings.keepass_database.is_empty() {
+            ui.weak("To save passwords, choose a database in Options > KeePass Database.");
+            return;
+        }
+        let Some(keepass) = &self.keepass else {
+            if !draft.keepass_entry.is_empty() {
+                ui.label("A saved password is linked to this session.");
+            }
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut **database_password)
+                        .password(true)
+                        .hint_text("database password")
+                        .desired_width(200.0),
+                );
+                if ui.button("Unlock").clicked() {
+                    let path = std::path::Path::new(&self.settings.keepass_database);
+                    let key_file = &self.settings.keepass_key_file;
+                    match KeePass::open(path, database_password, key_file) {
+                        Ok(keepass) => {
+                            self.keepass = Some(keepass);
+                            error.clear();
+                        }
+                        Err(e) => *error = format!("{e:#}"),
+                    }
+                    *database_password = Zeroizing::default();
+                }
+            });
+            return;
+        };
+
+        let writable = keepass.writable();
+        let entries = keepass.entries();
+        let describe = |title: &str, user: &str, group: &str| {
+            let mut text = title.to_string();
+            if !user.is_empty() {
+                text += &format!(" ({user})");
+            }
+            if !group.is_empty() {
+                text += &format!("  [{group}]");
+            }
+            text
+        };
+        let current = if draft.keepass_entry.is_empty() {
+            "None".to_string()
+        } else {
+            entries
+                .iter()
+                .find(|e| e.id == draft.keepass_entry)
+                .map(|e| describe(&e.title, &e.user, &e.group))
+                .unwrap_or_else(|| "Missing entry".into())
+        };
+        egui::Grid::new("entry").num_columns(2).show(ui, |ui| {
+            ui.label("Find");
+            ui.add(
+                egui::TextEdit::singleline(search)
+                    .hint_text("narrows the list below")
+                    .desired_width(270.0),
+            );
+            ui.end_row();
+            ui.label("Entry");
+            egui::ComboBox::from_id_salt("keepass entry")
+                .width(270.0)
+                .truncate()
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.keepass_entry, String::new(), "None");
+                    let wanted = search.to_lowercase();
+                    for entry in &entries {
+                        let text = describe(&entry.title, &entry.user, &entry.group);
+                        if text.to_lowercase().contains(&wanted)
+                            && ui
+                                .selectable_value(&mut draft.keepass_entry, entry.id.clone(), text)
+                                .clicked()
+                            && draft.user.is_empty()
+                        {
+                            draft.user.clone_from(&entry.user);
+                        }
+                    }
+                });
+            ui.end_row();
+            ui.label("Password");
+            let hint = if !writable {
+                "read only database"
+            } else if draft.keepass_entry.is_empty() {
+                "type to save it"
+            } else {
+                "leave empty to keep it"
+            };
+            ui.add_enabled(
+                writable,
+                egui::TextEdit::singleline(&mut **new_password)
+                    .password(true)
+                    .hint_text(hint)
+                    .desired_width(270.0),
+            );
+            ui.end_row();
+        });
+        if !writable {
+            ui.weak("KDBX 3: entries can be used. To save here, change the format to KDBX 4.");
+        }
+        if !draft.keepass_entry.is_empty() && !new_password.is_empty() {
+            ui.weak("Replaces the password of that entry; the old one goes to its history.");
         }
     }
 }
