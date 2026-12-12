@@ -24,6 +24,47 @@ pub struct Found {
     pub user: String,
     /// Group path inside the database.
     pub group: String,
+    pub url: String,
+    pub tags: Vec<String>,
+}
+
+impl Found {
+    pub fn has_tag(&self, tag: &str) -> bool {
+        !tag.is_empty() && self.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
+    }
+
+    /// Host and port the entry stands for: its URL, else its title.
+    pub fn target(&self) -> Option<(String, u16)> {
+        let url = self.url.trim();
+        let text = if url.is_empty() {
+            self.title.trim()
+        } else {
+            url
+        };
+        let text = text.split_once("://").map_or(text, |(_, rest)| rest);
+        let text = text.split(['/', '?', '#']).next().unwrap_or("");
+        let text = text.rsplit_once('@').map_or(text, |(_, rest)| rest);
+        let (host, port) = if let Some(inner) = text.strip_prefix('[') {
+            let (host, tail) = inner.split_once(']')?;
+            (
+                host,
+                tail.strip_prefix(':')
+                    .map_or(Some(22), |p| p.parse().ok())?,
+            )
+        } else if text.matches(':').count() == 1 {
+            let (host, port) = text.split_once(':')?;
+            (host, port.parse().ok()?)
+        } else {
+            (text, 22)
+        };
+        let valid = !host.is_empty()
+            && port != 0
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+        valid.then(|| (host.to_string(), port))
+    }
 }
 
 /// An unlocked database.
@@ -154,6 +195,8 @@ impl KeePass {
                     title: entry.get_title().unwrap_or_default().to_string(),
                     user: entry.get_username().unwrap_or_default().to_string(),
                     group: path.to_string(),
+                    url: entry.get_url().unwrap_or_default().to_string(),
+                    tags: entry.tags.clone(),
                 });
             }
             for child in group.groups() {
@@ -188,16 +231,9 @@ impl KeePass {
         user: &str,
         url: &str,
         password: &str,
+        tag: &str,
     ) -> Result<String> {
-        // Never build on a stale copy: that would undo other changes.
-        let before = read(&self.path)?;
-        let mut db = parse(&before, &self.password, &self.key_file)?;
-        if !matches!(db.config.version, DatabaseVersion::KDB4(_)) {
-            bail!(
-                "tabterm can only write KDBX 4 databases. In KeePassXC: \
-                 Database > Database Settings > Security, choose KDBX 4."
-            );
-        }
+        let (before, mut db) = self.writable_copy()?;
 
         let found = id_of(existing).filter(|&id| db.entry(id).is_some());
         let id = match found {
@@ -224,10 +260,55 @@ impl KeePass {
                 entry.set_unprotected("UserName", user);
                 entry.set_unprotected("URL", url);
                 entry.set_protected("Password", password);
+                if !tag.is_empty() {
+                    entry.tags = vec![tag.to_string()];
+                }
                 entry.id()
             }
         };
+        self.commit(before, db, id, Some(password))
+    }
 
+    /// Adds or removes a tag on an entry, keeping its other tags.
+    pub fn set_tag(&mut self, id: &str, tag: &str, on: bool) -> Result<()> {
+        let (before, mut db) = self.writable_copy()?;
+        let entry_id = id_of(id)
+            .filter(|&i| db.entry(i).is_some())
+            .context("the entry no longer exists")?;
+        if let Some(mut entry) = db.entry_mut(entry_id) {
+            entry.edit_tracking(|e| {
+                e.tags
+                    .retain(|t| !t.eq_ignore_ascii_case(tag) && !t.is_empty());
+                if on {
+                    e.tags.push(tag.to_string());
+                }
+            });
+        }
+        self.commit(before, db, entry_id, None).map(|_| ())
+    }
+
+    /// The file as it is now, parsed. Never build on a stale copy: that would
+    /// undo other changes.
+    fn writable_copy(&self) -> Result<(Vec<u8>, Database)> {
+        let before = read(&self.path)?;
+        let db = parse(&before, &self.password, &self.key_file)?;
+        if !matches!(db.config.version, DatabaseVersion::KDB4(_)) {
+            bail!(
+                "tabterm can only write KDBX 4 databases. In KeePassXC: \
+                 Database > Database Settings > Security, choose KDBX 4."
+            );
+        }
+        Ok((before, db))
+    }
+
+    /// Verifies, backs up and replaces the file with `db`.
+    fn commit(
+        &mut self,
+        before: Vec<u8>,
+        db: Database,
+        id: EntryId,
+        password: Option<&str>,
+    ) -> Result<String> {
         let mut image = Vec::new();
         db.save(&mut image, key(&self.password, &self.key_file)?)?;
 
@@ -237,7 +318,10 @@ impl KeePass {
         let stored = check
             .entry(id)
             .and_then(|e| e.get_password().map(str::to_string));
-        if stored.map(Zeroizing::new).as_deref().map(String::as_str) != Some(password)
+        let password_differs = password.is_some_and(|password| {
+            stored.map(Zeroizing::new).as_deref().map(String::as_str) != Some(password)
+        });
+        if password_differs
             || check.num_entries() != db.num_entries()
             || check.num_groups() != db.num_groups()
             || check.num_attachments() != db.num_attachments()
@@ -302,6 +386,49 @@ mod tests {
     }
 
     #[test]
+    fn tags_are_set_kept_and_found() {
+        let dir = scratch("tags");
+        let path = dir.join("pw.kdbx");
+        let mut kp = KeePass::create(&path, "database pw").unwrap();
+        let a = kp
+            .store("", "web1", "root", "ssh://10.1.2.3:2200", "x", "tabterm")
+            .unwrap();
+        let b = kp.store("", "other", "u", "", "y", "").unwrap();
+        kp.set_tag(&b, "work", true).unwrap();
+        kp.set_tag(&b, "tabterm", true).unwrap();
+        kp.set_tag(&a, "tabterm", false).unwrap();
+        let again = KeePass::open(&path, "database pw", "").unwrap();
+        let found = again.entries();
+        let get = |t: &str| found.iter().find(|f| f.title == t).unwrap();
+        assert!(!get("web1").has_tag("tabterm"));
+        assert!(get("other").has_tag("TabTerm") && get("other").has_tag("work"));
+        assert_eq!(get("web1").target(), Some(("10.1.2.3".into(), 2200)));
+        assert_eq!(get("other").target(), Some(("other".into(), 22)));
+    }
+
+    #[test]
+    fn targets_of_entries() {
+        let entry = |title: &str, url: &str| Found {
+            id: String::new(),
+            title: title.into(),
+            user: String::new(),
+            group: String::new(),
+            url: url.into(),
+            tags: Vec::new(),
+        };
+        assert_eq!(
+            entry("x", "https://u@h.example:8022/path?q").target(),
+            Some(("h.example".into(), 8022))
+        );
+        assert_eq!(
+            entry("[fe80::1]:23", "").target(),
+            Some(("fe80::1".into(), 23))
+        );
+        assert_eq!(entry("my server", "").target(), None);
+        assert_eq!(entry("-oProxyCommand=x", "").target(), None);
+    }
+
+    #[test]
     fn create_store_update_and_reopen() {
         let dir = scratch("basic");
         let path = dir.join("pw.kdbx");
@@ -310,10 +437,10 @@ mod tests {
         assert!(KeePass::open(&path, "wrong", "").is_err());
 
         let id = kp
-            .store("", "web1", "admin", "ssh://web1:22", "one ü")
+            .store("", "web1", "admin", "ssh://web1:22", "one ü", "")
             .unwrap();
         assert_eq!(kp.password(&id).unwrap().as_str(), "one ü");
-        let same = kp.store(&id, "web1", "admin", "", "two").unwrap();
+        let same = kp.store(&id, "web1", "admin", "", "two", "").unwrap();
         assert_eq!(same, id);
 
         let again = KeePass::open(&path, "database pw", "").unwrap();
@@ -351,8 +478,8 @@ mod tests {
         let path = dir.join("pw.kdbx");
         let mut first = KeePass::create(&path, "pw").unwrap();
         let mut second = KeePass::open(&path, "pw", "").unwrap();
-        second.store("", "theirs", "", "", "a").unwrap();
-        first.store("", "ours", "", "", "b").unwrap();
+        second.store("", "theirs", "", "", "a", "").unwrap();
+        first.store("", "ours", "", "", "b", "").unwrap();
         let titles: Vec<String> = first.entries().into_iter().map(|f| f.title).collect();
         assert_eq!(titles, ["ours", "theirs"]);
         second.refresh().unwrap();
@@ -375,7 +502,7 @@ mod tests {
             let mut kp = KeePass::open(&path, "pw", keys).unwrap();
             assert!(!kp.writable());
             let before = fs::read(&path).unwrap();
-            assert!(kp.store("", "x", "", "", "y").is_err());
+            assert!(kp.store("", "x", "", "", "y", "").is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
         fs::remove_dir_all(dir).unwrap();
@@ -395,7 +522,7 @@ mod tests {
 
         let mut kp = KeePass::open(&path, "pw", keys).unwrap();
         assert!(kp.writable());
-        kp.store("", "ours", "u", "", "secret").unwrap();
+        kp.store("", "ours", "u", "", "secret", "").unwrap();
         if let Some(list) = keepassxc("pw", &["ls", "-q", "-R", "-k", keys, db]) {
             assert!(list.contains("ours"), "{list}");
         }
@@ -408,7 +535,7 @@ mod tests {
         let path = dir.join("pw.kdbx");
         let mut kp = KeePass::create(&path, "pw").unwrap();
         fs::write(&path, b"not a database").unwrap();
-        assert!(kp.store("", "x", "", "", "y").is_err());
+        assert!(kp.store("", "x", "", "", "y", "").is_err());
         assert_eq!(fs::read(&path).unwrap(), b"not a database");
         fs::remove_dir_all(dir).unwrap();
     }

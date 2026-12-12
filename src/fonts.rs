@@ -1,4 +1,5 @@
-//! Monospace fonts installed on the system.
+//! Fonts installed on the system: monospace ones for the terminal and a
+//! proportional one for the interface.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -65,6 +66,40 @@ impl SystemFonts {
         Some(data)
     }
 
+    /// The first of the usual desktop fonts that is installed.
+    fn interface_font(&self) -> Option<FontData> {
+        use fontdb::{Family, Query, Stretch, Weight};
+        const NAMES: [&str; 9] = [
+            "Segoe UI",
+            "Inter",
+            "Noto Sans",
+            "Cantarell",
+            "Ubuntu",
+            "Roboto",
+            "Open Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ];
+        NAMES.iter().find_map(|name| {
+            let query = Query {
+                families: &[Family::Name(name)],
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                style: Style::Normal,
+            };
+            let id = self.database.query(&query)?;
+            let (bytes, index) = self
+                .database
+                .with_face_data(id, |data, index| (data.to_vec(), index))?;
+            if !has_letters(&bytes, index) {
+                return None;
+            }
+            let mut data = FontData::from_owned(bytes);
+            data.index = index;
+            Some(data)
+        })
+    }
+
     /// Puts the chosen family in front of the built-in monospace fonts,
     /// which stay as fallback for missing characters.
     pub fn apply(&self, ctx: &Context, family: &str) {
@@ -76,6 +111,17 @@ impl SystemFonts {
                 .entry(FontFamily::Monospace)
                 .or_default()
                 .insert(0, "user".into());
+        }
+        // Menus, buttons and labels use the system's own look.
+        if let Some(data) = self.interface_font() {
+            definitions
+                .font_data
+                .insert("interface".into(), Arc::new(data));
+            definitions
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "interface".into());
         }
         ctx.set_fonts(definitions);
     }

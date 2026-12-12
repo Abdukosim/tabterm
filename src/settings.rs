@@ -5,6 +5,73 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    #[default]
+    Http,
+    Socks5,
+    Socks4,
+}
+
+impl ProxyKind {
+    pub const ALL: [Self; 3] = [Self::Http, Self::Socks5, Self::Socks4];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Http => "HTTP (CONNECT)",
+            Self::Socks5 => "SOCKS 5",
+            Self::Socks4 => "SOCKS 4/4a",
+        }
+    }
+
+    /// Word used on the helper's command line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Socks5 => "socks5",
+            Self::Socks4 => "socks4",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.word() == word)
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Http => 8080,
+            Self::Socks5 | Self::Socks4 => 1080,
+        }
+    }
+}
+
+/// A proxy server that sessions can go through.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Proxy {
+    pub name: String,
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// KeePass entry that holds the proxy password.
+    pub keepass_entry: String,
+}
+
+impl Default for Proxy {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: ProxyKind::Http,
+            host: String::new(),
+            port: 8080,
+            user: String::new(),
+            keepass_entry: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -20,6 +87,13 @@ pub struct Settings {
     pub sidebar_pinned: bool,
     /// Old key exchange, ciphers and host keys for every session.
     pub legacy_ssh: bool,
+    pub proxies: Vec<Proxy>,
+    /// Tag given to passwords saved by tabterm and searched by "Enter host".
+    pub keepass_tag: String,
+    /// Try the master password on the KeePass database too.
+    pub master_opens_keepass: bool,
+    /// Look for a new version on GitHub at start.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +107,10 @@ impl Default for Settings {
             keepass_key_file: String::new(),
             sidebar_pinned: true,
             legacy_ssh: false,
+            proxies: Vec::new(),
+            keepass_tag: "tabterm".into(),
+            master_opens_keepass: true,
+            check_updates: true,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Terminal colour schemes.
 
-use eframe::egui::Color32;
+use eframe::egui::{self, Color32};
 
 pub struct Scheme {
     pub name: &'static str,
@@ -126,4 +126,147 @@ pub fn find(name: &str) -> &'static Scheme {
         .iter()
         .find(|s| s.name == name)
         .unwrap_or(&SCHEMES[0])
+}
+
+/// The colour with some transparency, so it blends with what is below.
+fn tint(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+/// Colours of the interface (not of the terminal).
+struct Palette {
+    panel: Color32,
+    window: Color32,
+    sunken: Color32,
+    faint: Color32,
+    text: Color32,
+    weak_text: Color32,
+    line: Color32,
+    button: Color32,
+    button_hover: Color32,
+    accent: Color32,
+}
+
+fn palette(dark: bool) -> Palette {
+    let c = |r, g, b| Color32::from_rgb(r, g, b);
+    if dark {
+        Palette {
+            panel: c(0x1f, 0x22, 0x28),
+            window: c(0x26, 0x2a, 0x32),
+            sunken: c(0x16, 0x18, 0x1d),
+            faint: c(0x2a, 0x2f, 0x38),
+            text: c(0xdb, 0xdf, 0xe7),
+            weak_text: c(0x8f, 0x98, 0xa8),
+            line: c(0x38, 0x3e, 0x4a),
+            button: c(0x30, 0x35, 0x40),
+            button_hover: c(0x3a, 0x41, 0x4f),
+            accent: c(0x4f, 0x8f, 0xf7),
+        }
+    } else {
+        Palette {
+            panel: c(0xf4, 0xf5, 0xf8),
+            window: c(0xff, 0xff, 0xff),
+            sunken: c(0xe6, 0xe9, 0xef),
+            faint: c(0xec, 0xee, 0xf3),
+            text: c(0x1f, 0x24, 0x30),
+            weak_text: c(0x6a, 0x72, 0x82),
+            line: c(0xd3, 0xd8, 0xe1),
+            button: c(0xff, 0xff, 0xff),
+            button_hover: c(0xe8, 0xee, 0xfb),
+            accent: c(0x25, 0x63, 0xeb),
+        }
+    }
+}
+
+/// The look of tabterm: calm colours, round corners, room to breathe.
+pub fn style_interface(style: &mut egui::Style, dark: bool) {
+    use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
+    let p = palette(dark);
+
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 4.0);
+    style.spacing.interact_size.y = 26.0;
+    style.spacing.menu_margin = Margin::symmetric(6, 6);
+    style.spacing.window_margin = Margin::same(16);
+    style.spacing.indent = 16.0;
+    style.spacing.scroll.bar_width = 8.0;
+
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(20.0, FontFamily::Proportional),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(14.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(12.0, FontFamily::Proportional),
+    );
+
+    let v = &mut style.visuals;
+    v.panel_fill = p.panel;
+    v.window_fill = p.window;
+    v.extreme_bg_color = p.sunken;
+    v.faint_bg_color = p.faint;
+    v.hyperlink_color = p.accent;
+    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(if dark { 120 } else { 50 }),
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 0,
+        color: Color32::from_black_alpha(if dark { 110 } else { 40 }),
+    };
+    v.selection.bg_fill = p.accent;
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.text_cursor.stroke = Stroke::new(2.0, p.accent);
+
+    let radius = CornerRadius::same(6);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = p.panel;
+    w.noninteractive.weak_bg_fill = p.panel;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    // Also the rail of sliders and the box of check marks.
+    w.inactive.bg_fill = p.sunken;
+    w.inactive.weak_bg_fill = p.button;
+    w.inactive.bg_stroke = Stroke::new(1.0, p.line);
+    w.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    w.hovered.bg_fill = p.button_hover;
+    w.hovered.weak_bg_fill = p.button_hover;
+    w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+    w.hovered.fg_stroke = Stroke::new(1.5, p.text);
+    w.active.bg_fill = tint(p.accent, 80);
+    w.active.weak_bg_fill = tint(p.accent, 80);
+    w.active.bg_stroke = Stroke::new(1.0, p.accent);
+    w.active.fg_stroke = Stroke::new(1.5, p.text);
+    w.open.bg_fill = p.button_hover;
+    w.open.weak_bg_fill = p.button_hover;
+    w.open.bg_stroke = Stroke::new(1.0, p.line);
+    w.open.fg_stroke = Stroke::new(1.0, p.text);
+    for state in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        state.corner_radius = radius;
+        state.expansion = 0.0;
+    }
+    // Separators and group frames use the noninteractive stroke; keep them soft.
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    v.override_text_color = None;
+    v.weak_text_color = Some(p.weak_text);
 }

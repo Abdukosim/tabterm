@@ -77,7 +77,16 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
         args.extend(["-i".into(), session.identity_file.clone()]);
     }
     if !session.jump_host.is_empty() {
+        if !session.proxy_command.is_empty() {
+            bail!("a jump host and a proxy cannot be used together");
+        }
         args.extend(["-J".into(), session.jump_host.clone()]);
+    }
+    if !session.proxy_command.is_empty() {
+        args.extend([
+            "-o".into(),
+            format!("ProxyCommand={}", session.proxy_command),
+        ]);
     }
     if session.legacy_algorithms {
         // `+` appends to the defaults, modern algorithms stay preferred.

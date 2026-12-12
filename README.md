@@ -3,7 +3,7 @@
 A tabbed SSH session manager for Windows and Linux, written in Rust.
 Sessions are kept in a folder tree on the left, connections open in tabs.
 
-**Status: early version (0.3.1).**
+**Status: early version (0.4.0).**
 
 ## Features
 
@@ -13,7 +13,17 @@ Sessions are kept in a folder tree on the left, connections open in tabs.
 - Two pane SFTP window in the style of WinSCP
 - Passwords saved in a KeePass database, entered automatically
 - Session Manager can be pinned (default) or folded to the left edge
-- *Options > SSH Options*: connect to old SSH servers (old key exchange,
+- *Options > Global Options*: one window with a category tree (like
+  SecureCRT) for paths, master password, KeePass, export/import, appearance,
+  SSH options, proxies and updates
+- Proxies: HTTP (CONNECT), SOCKS 5 and SOCKS 4/4a, chosen per session
+- Hosts in KeePass can be tagged; type an IP or name in "Enter host" and the
+  tagged hosts are suggested in a drop-down list
+- The master password can also open the KeePass database
+- Export and import of sessions, groups, proxies and settings (optionally
+  encrypted)
+- A notice in the window when a new version has been released
+- *Global Options > SSH2 > Options*: connect to old SSH servers (old key exchange,
   CBC/3DES ciphers, ssh-rsa/ssh-dss) for all sessions, or per session
 - Monospace font and size, colour schemes (Desert, Dark, Light, Solarized,
   Dracula, Nord, Green on Black)
@@ -24,7 +34,9 @@ Sessions are kept in a folder tree on the left, connections open in tabs.
 - Imports saved PuTTY sessions (host, port, user, OpenSSH key path)
 - Select to copy, right-click to paste, confirmation for multi-line pastes
 - Optional legacy algorithms per session for old network devices
-- No telemetry. Passwords are kept only in your KeePass database.
+- No telemetry. The only network request of tabterm itself is the optional
+  check for a new version (see below). Passwords are kept only in your KeePass
+  database.
 
 ## Requirements
 
@@ -78,7 +90,7 @@ OpenSSH 8.4 or newer).
 
 ## Passwords and KeePass
 
-1. *Options > KeePass Database*: unlock an existing `.kdbx`, or create one.
+1. *Options > Global Options > Credentials (KeePass)*: unlock an existing `.kdbx`, or create one.
 2. In *Session Properties*, type a password to save it, or pick an entry that
    is already in the database.
 3. When connecting, tabterm asks for the database password once and then logs
@@ -96,11 +108,51 @@ KDBX 4 can be written; KDBX 3 is read only. Writing uses the
 experimental, so **keep your own backup** of an important database. Close
 unsaved edits in KeePassXC before saving a password from tabterm.
 
+### Tags and "Enter host"
+
+New entries saved by tabterm get the tag `tabterm` (changeable). In the
+Credentials page you can tick the tag for any entry of the database. When you
+type part of an IP address, host name or entry title in the "Enter host" box
+of the toolbar, the tagged entries that fit are listed; pick one with the
+mouse or the arrow keys and Enter, and tabterm connects with that entry's
+host, port, user and password. The host comes from the entry's URL (for
+example `ssh://10.0.0.5:2222`), or from its title if the URL is empty.
+
 ## Master password
 
-*Options > Master Password* encrypts `sessions.json` with Argon2id and
+*Global Options > Master Password* encrypts `sessions.json` with Argon2id and
 XChaCha20-Poly1305. **There is no recovery** if you forget it. Appearance
 settings (`settings.json`) are not encrypted.
+
+If the KeePass database has the same password, tabterm opens it right after
+the master password is entered (this can be switched off in the Credentials
+page). Using one password for both means that anyone who learns it gets both,
+so use a long one.
+
+## Proxies
+
+*Global Options > SSH2 > Proxies* holds named proxy servers (HTTP CONNECT,
+SOCKS 5, SOCKS 4/4a). Choose one in the *Session Properties*. tabterm starts
+itself as the `ProxyCommand` of `ssh`, so shells and SFTP both go through it.
+A proxy with a user name can take its password from a KeePass entry. A
+session cannot use a jump host and a proxy together. Free-form
+`ProxyCommand`s are deliberately not offered, so an imported file cannot make
+tabterm run a command.
+
+## Export and import
+
+*Global Options > Export / Import* writes sessions, groups, proxies and
+settings to one JSON file, optionally encrypted with its own password.
+Passwords are not included: they stay in KeePass. Import only adds what is
+missing and skips entries with unsafe host names; the location of the KeePass
+database on the new computer is kept.
+
+## Updates
+
+At start (switchable) tabterm asks the GitHub releases API for the latest
+version, using the system `curl`, and shows a notice if there is a newer one.
+It never downloads or installs anything by itself. *Global Options > Check for
+Updates* has a "Check now" button and the switch.
 
 ## Files
 

@@ -11,13 +11,15 @@ use crate::dialogs::Dialog;
 use crate::fonts::SystemFonts;
 use crate::keystore::KeePass;
 use crate::offer::Offer;
+use crate::options::{OptionsState, Page};
 use crate::settings::Settings;
 use crate::sftp_view::{SftpView, ViewEvent};
 use crate::terminal::Terminal;
 use crate::theme;
+use crate::update::Release;
 use crate::vault::{Envelope, Vault};
 use crate::view::{self, ViewState};
-use crate::{putty, ssh};
+use crate::{proxy, putty, ssh};
 
 pub enum Content {
     Shell {
@@ -103,10 +105,7 @@ pub enum Action {
     CloseTab(u64),
     Reconnect,
     Disconnect,
-    Appearance,
-    MasterPassword,
-    KeePassSettings,
-    SshOptions,
+    Options(Page),
     LockKeePass,
     About,
     Quit,
@@ -123,6 +122,10 @@ pub struct App {
     pub path: PathBuf,
     /// Set when a master password is in use.
     pub vault: Option<Vault>,
+    /// The master password, kept while the program runs so that it can also
+    /// open the KeePass database.
+    pub master: Option<Zeroizing<String>>,
+    master_tried: bool,
     locked: Option<Locked>,
     /// The password database, while unlocked.
     pub keepass: Option<KeePass>,
@@ -147,6 +150,17 @@ pub struct App {
     /// The "Enter host" box of the toolbar.
     quick_host: String,
     pub dialog: Option<Dialog>,
+    /// A running check for a newer version.
+    update_rx: Option<std::sync::mpsc::Receiver<Result<Option<Release>, String>>>,
+    update_manual: bool,
+    update_note: String,
+    pub update_available: Option<Release>,
+    update_hidden: bool,
+    /// Highlighted suggestion under "Enter host".
+    quick_sel: Option<usize>,
+    quick_rect: Option<egui::Rect>,
+    host_id: egui::Id,
+    suggest_id: egui::Id,
     pub focus_terminal: bool,
     pub quit_confirmed: bool,
 }
@@ -160,6 +174,8 @@ impl App {
         let mut app = Self {
             store: Store::default(),
             vault: None,
+            master: None,
+            master_tried: false,
             locked: None,
             keepass: None,
             read_only: false,
@@ -178,6 +194,15 @@ impl App {
             overlay_id: egui::Id::unique("sessions overlay"),
             quick_host: String::new(),
             dialog: None,
+            update_rx: None,
+            update_manual: false,
+            update_note: String::new(),
+            update_available: None,
+            update_hidden: false,
+            quick_sel: None,
+            quick_rect: None,
+            host_id: egui::Id::unique("enter host"),
+            suggest_id: egui::Id::unique("host suggestions"),
             focus_terminal: false,
             quit_confirmed: false,
             path,
@@ -198,10 +223,11 @@ impl App {
                 )));
             }
         }
-        app.apply_theme(&cc.egui_ctx);
-        if !app.settings.font.is_empty() {
-            app.apply_font(&cc.egui_ctx);
+        if app.settings.check_updates {
+            app.start_update_check(&cc.egui_ctx, false);
         }
+        app.apply_theme(&cc.egui_ctx);
+        app.apply_font(&cc.egui_ctx);
         app
     }
 
@@ -211,23 +237,9 @@ impl App {
         } else {
             egui::ThemePreference::Light
         });
-        // Flat, compact controls like a desktop application.
         ctx.all_styles_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-            style.spacing.button_padding = egui::vec2(6.0, 3.0);
-            style.spacing.menu_margin = egui::Margin::symmetric(4, 4);
-            let radius = egui::CornerRadius::same(2);
-            let widgets = &mut style.visuals.widgets;
-            for w in [
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-                &mut widgets.open,
-            ] {
-                w.corner_radius = radius;
-            }
-            style.visuals.menu_corner_radius = radius;
-            style.visuals.window_corner_radius = egui::CornerRadius::same(4);
+            let dark = style.visuals.dark_mode;
+            theme::style_interface(style, dark);
         });
     }
 
@@ -256,50 +268,193 @@ impl App {
         }
     }
 
+    /// A master password that is also the database password opens it quietly.
+    fn open_keepass_with_master(&mut self) {
+        if self.keepass.is_some()
+            || self.master_tried
+            || !self.settings.master_opens_keepass
+            || self.settings.keepass_database.is_empty()
+        {
+            return;
+        }
+        let Some(master) = &self.master else {
+            return;
+        };
+        self.master_tried = true;
+        let path = std::path::Path::new(&self.settings.keepass_database);
+        if path.is_file()
+            && let Ok(keepass) = KeePass::open(path, master, &self.settings.keepass_key_file)
+        {
+            self.keepass = Some(keepass);
+        }
+    }
+
+    pub fn update_busy(&self) -> bool {
+        self.update_rx.is_some()
+    }
+
+    /// What the last check found, for the options page.
+    pub fn update_status(&self) -> String {
+        match &self.update_available {
+            Some(r) => format!("Version {} is available.", r.version),
+            None => self.update_note.clone(),
+        }
+    }
+
+    pub fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_rx.is_none() {
+            self.update_rx = Some(crate::update::check(ctx.clone()));
+            self.update_manual = manual;
+            self.update_note.clear();
+        }
+    }
+
+    fn poll_update(&mut self) {
+        let Some(rx) = &self.update_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.update_rx = None;
+                match result {
+                    Ok(Some(release)) => {
+                        self.update_hidden = false;
+                        self.update_available = Some(release);
+                    }
+                    Ok(None) => {
+                        self.update_note = format!(
+                            "tabterm {} is the latest version.",
+                            env!("CARGO_PKG_VERSION")
+                        );
+                    }
+                    // A silent start-up check stays silent when it fails.
+                    Err(e) if self.update_manual => self.update_note = e,
+                    Err(_) => {}
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_rx = None,
+        }
+    }
+
+    /// A strip under the toolbar when a new version exists.
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(release) = self.update_available.clone() else {
+            return;
+        };
+        if self.update_hidden {
+            return;
+        }
+        let accent = ui.visuals().selection.bg_fill;
+        egui::Panel::top("update")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(
+                        accent.r(),
+                        accent.g(),
+                        accent.b(),
+                        45,
+                    ))
+                    .inner_margin(egui::Margin::symmetric(10, 5)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "A new version of tabterm is available: {} (you have {}).",
+                        release.version,
+                        env!("CARGO_PKG_VERSION")
+                    ));
+                    if ui.link("Open download page").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(release.url));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new("×").frame(false)).clicked() {
+                            self.update_hidden = true;
+                        }
+                    });
+                });
+            });
+    }
+
+    pub fn lock_keepass(&mut self) {
+        self.keepass = None;
+        // Locked on purpose: do not open it again by itself.
+        self.master_tried = true;
+    }
+
+    /// Takes the new master password (or none) for later use.
+    pub fn set_master(&mut self, password: Option<&str>) {
+        self.master = password.map(|p| Zeroizing::new(p.to_string()));
+        self.master_tried = false;
+    }
+
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;
     }
 
-    /// The saved password of a session, ready for `ssh` to collect.
+    /// The saved passwords of a session (and of its proxy), ready for the
+    /// helpers of `ssh` to collect.
     fn offer(&mut self, session: &Session) -> Option<Offer> {
-        if session.keepass_entry.is_empty() {
+        let proxy = proxy::find(&self.settings.proxies, session).ok().flatten();
+        let proxy_entry = proxy
+            .filter(|p| !p.user.is_empty())
+            .map(|p| p.keepass_entry.clone())
+            .unwrap_or_default();
+        if session.keepass_entry.is_empty() && proxy_entry.is_empty() {
             return None;
         }
         let keepass = self.keepass.as_mut()?;
         // Pick up a password changed in KeePassXC; else use what we have.
         let _ = keepass.refresh();
-        let Some(password) = keepass.password(&session.keepass_entry) else {
-            self.dialog = Some(Dialog::Message(format!(
-                "The KeePass entry of \"{}\" no longer exists. Choose another \
-                 one in the session properties.",
-                session.name
-            )));
-            return None;
+        let mut get = |id: &str, what: &str| -> Option<Zeroizing<String>> {
+            if id.is_empty() {
+                return None;
+            }
+            let found = keepass.password(id);
+            if found.is_none() {
+                self.dialog = Some(Dialog::Message(format!(
+                    "The KeePass entry of {what} no longer exists. Choose another one."
+                )));
+            }
+            found
         };
-        Offer::new(session, password).ok()
+        let password = get(&session.keepass_entry, &format!("\"{}\"", session.name));
+        let proxy_password = get(&proxy_entry, "the proxy");
+        Offer::new(session, password, proxy_password).ok()
     }
 
     fn needs_unlock<'a>(&self, mut sessions: impl Iterator<Item = &'a Session>) -> bool {
         self.keepass.is_none()
             && !self.settings.keepass_database.is_empty()
-            && sessions.any(|s| !s.keepass_entry.is_empty())
+            && sessions.any(|s| {
+                !s.keepass_entry.is_empty()
+                    || proxy::find(&self.settings.proxies, s)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|p| !p.user.is_empty() && !p.keepass_entry.is_empty())
+            })
     }
 
     /// The session as `ssh` should see it, with the program wide options.
-    fn effective(&self, session: &Session) -> Session {
+    fn effective(&self, session: &Session) -> Result<Session, String> {
         let mut session = session.clone();
         session.legacy_algorithms |= self.settings.legacy_ssh;
-        session
+        let proxy = proxy::find(&self.settings.proxies, &session).map_err(|e| format!("{e:#}"))?;
+        if let Some(proxy) = proxy {
+            session.proxy_command = proxy::command(proxy).map_err(|e| format!("{e:#}"))?;
+        }
+        Ok(session)
     }
 
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let offer = self.offer(session);
-        let session = &self.effective(session);
         let envs = offer.as_ref().map_or(&[][..], Offer::envs);
-        let terminal = ssh::args(session)
-            .and_then(|args| Terminal::spawn("ssh", &args, envs, ctx.clone()))
-            .map_err(|e| format!("{e:#}"));
+        let terminal = self.effective(session).and_then(|session| {
+            ssh::args(&session)
+                .and_then(|args| Terminal::spawn("ssh", &args, envs, ctx.clone()))
+                .map_err(|e| format!("{e:#}"))
+        });
         Content::Shell {
             terminal,
             view: ViewState::default(),
@@ -307,10 +462,17 @@ impl App {
         }
     }
 
-    fn files(&mut self, session: &Session, ctx: &egui::Context) -> Content {
+    fn files(&mut self, session: &Session, ctx: &egui::Context) -> Option<Content> {
         let offer = self.offer(session);
-        let session = self.effective(session);
-        Content::Files(Box::new(SftpView::open(&session, offer, ctx)))
+        match self.effective(session) {
+            Ok(session) => Some(Content::Files(Box::new(SftpView::open(
+                &session, offer, ctx,
+            )))),
+            Err(e) => {
+                self.dialog = Some(Dialog::Message(e));
+                None
+            }
+        }
     }
 
     fn add_tab(&mut self, session: Session, content: Content) {
@@ -341,6 +503,7 @@ impl App {
 
     /// Runs an action, first asking for the password database if it needs it.
     fn run(&mut self, action: Action, ctx: &egui::Context) {
+        self.open_keepass_with_master();
         let locked = match &action {
             Action::Connect(sessions) => self.needs_unlock(sessions.iter()),
             Action::Files(session) => self.needs_unlock(std::iter::once(session)),
@@ -364,8 +527,9 @@ impl App {
                 }
             }
             Action::Files(session) => {
-                let files = self.files(&session, ctx);
-                self.add_tab(session, files);
+                if let Some(files) = self.files(&session, ctx) {
+                    self.add_tab(session, files);
+                }
             }
             Action::New(folder) => {
                 let draft = Session {
@@ -466,10 +630,12 @@ impl App {
                 };
                 let (id, session) = (tab.id, tab.session.clone());
                 let content = match tab.content {
-                    Content::Shell { .. } => self.shell(&session, ctx),
+                    Content::Shell { .. } => Some(self.shell(&session, ctx)),
                     Content::Files(_) => self.files(&session, ctx),
                 };
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                if let Some(content) = content
+                    && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
+                {
                     tab.content = content;
                     self.focus_terminal = true;
                 }
@@ -481,16 +647,11 @@ impl App {
                 Some(Content::Files(files)) => files.disconnect(),
                 _ => {}
             },
-            Action::Appearance => {
-                self.fonts.get_or_insert_with(SystemFonts::load);
-                self.dialog = Some(Dialog::Appearance);
+            Action::Options(page) => {
+                let state = OptionsState::new(page, self);
+                self.dialog = Some(Dialog::Options(Box::new(state)));
             }
-            Action::MasterPassword => self.dialog = Some(Dialog::password()),
-            Action::KeePassSettings => {
-                self.dialog = Some(Dialog::keepass(self));
-            }
-            Action::LockKeePass => self.keepass = None,
-            Action::SshOptions => self.dialog = Some(Dialog::SshOptions),
+            Action::LockKeePass => self.lock_keepass(),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
@@ -540,18 +701,24 @@ impl App {
                 }
             });
             ui.menu_button("Options", |ui| {
-                if ui.button("Font and Colors…").clicked() {
-                    actions.push(Action::Appearance);
-                }
-                if ui.button("SSH Options…").clicked() {
-                    actions.push(Action::SshOptions);
-                }
-                if ui.button("Master Password…").clicked() {
-                    actions.push(Action::MasterPassword);
+                if ui.button("Global Options…").clicked() {
+                    actions.push(Action::Options(Page::Credentials));
                 }
                 ui.separator();
+                if ui.button("Font and Colors…").clicked() {
+                    actions.push(Action::Options(Page::Appearance));
+                }
+                if ui.button("SSH Options…").clicked() {
+                    actions.push(Action::Options(Page::SshOptions));
+                }
+                if ui.button("Proxies…").clicked() {
+                    actions.push(Action::Options(Page::Proxies));
+                }
+                if ui.button("Master Password…").clicked() {
+                    actions.push(Action::Options(Page::MasterPassword));
+                }
                 if ui.button("KeePass Database…").clicked() {
-                    actions.push(Action::KeePassSettings);
+                    actions.push(Action::Options(Page::Credentials));
                 }
                 let unlocked = self.keepass.is_some();
                 if ui
@@ -559,6 +726,10 @@ impl App {
                     .clicked()
                 {
                     actions.push(Action::LockKeePass);
+                }
+                ui.separator();
+                if ui.button("Export / Import Settings…").clicked() {
+                    actions.push(Action::Options(Page::Backup));
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -612,27 +783,170 @@ impl App {
             {
                 actions.push(Action::Files(session));
             }
-            if tool(ui, "🔧", "SSH Options", true) {
-                actions.push(Action::SshOptions);
-            }
-            if tool(ui, "⚙", "Font and Colors", true) {
-                actions.push(Action::Appearance);
+            if tool(ui, "⚙", "Global Options", true) {
+                actions.push(Action::Options(Page::Credentials));
             }
             ui.add_space(8.0);
-            let host = ui.add(
-                egui::TextEdit::singleline(&mut self.quick_host)
-                    .hint_text("Enter host: [user@]host[:port]")
-                    .desired_width(240.0),
-            );
-            if host.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.host_box(ui, actions);
+        });
+    }
+
+    /// Tagged KeePass entries that fit what was typed in "Enter host".
+    fn suggestions(&self) -> Vec<Session> {
+        let typed = self.quick_host.trim();
+        let Some(keepass) = &self.keepass else {
+            return Vec::new();
+        };
+        let tag = self.settings.keepass_tag.trim();
+        if typed.is_empty() || tag.is_empty() {
+            return Vec::new();
+        }
+        // "user@host:port" narrows by the host part.
+        let needle = typed.rsplit_once('@').map_or(typed, |(_, h)| h);
+        let needle = needle.split(':').next().unwrap_or(needle).to_lowercase();
+        let typed_user = typed.rsplit_once('@').map_or("", |(u, _)| u);
+        let mut out = Vec::new();
+        for entry in keepass.entries() {
+            if !entry.has_tag(tag) {
+                continue;
+            }
+            let Some((host, port)) = entry.target() else {
+                continue;
+            };
+            let hay = format!("{} {host} {}", entry.title, entry.user).to_lowercase();
+            if !needle.is_empty() && !hay.contains(&needle) {
+                continue;
+            }
+            out.push(Session {
+                name: if entry.title.is_empty() {
+                    host.clone()
+                } else {
+                    entry.title.clone()
+                },
+                host,
+                port,
+                user: if typed_user.is_empty() {
+                    entry.user.clone()
+                } else {
+                    typed_user.to_string()
+                },
+                keepass_entry: entry.id.clone(),
+                ..Default::default()
+            });
+            if out.len() >= 8 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The "Enter host" box with a list of tagged hosts below it.
+    fn host_box(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        let hovered_list = self
+            .quick_rect
+            .zip(ctx.pointer_interact_pos())
+            .is_some_and(|(r, p)| r.contains(p));
+        let matches = self.suggestions();
+        let had_focus = ui.memory(|m| m.has_focus(self.host_id));
+        let showing = (had_focus || hovered_list) && !matches.is_empty();
+        if showing && had_focus {
+            let count = matches.len();
+            let (down, up) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                )
+            });
+            if down {
+                self.quick_sel = Some(self.quick_sel.map_or(0, |i| (i + 1).min(count - 1)));
+            }
+            if up {
+                self.quick_sel = self.quick_sel.and_then(|i| i.checked_sub(1));
+            }
+        }
+        let host = ui.add(
+            egui::TextEdit::singleline(&mut self.quick_host)
+                .id(self.host_id)
+                .hint_text("Enter host: [user@]host[:port]")
+                .desired_width(250.0),
+        );
+        if host.changed() {
+            self.quick_sel = None;
+        }
+        let mut chosen = None;
+        if showing {
+            let area = egui::Area::new(self.suggest_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(host.rect.left_bottom() + egui::vec2(0.0, 2.0))
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(host.rect.width().max(300.0));
+                        ui.weak(format!("Tagged hosts ({})", self.settings.keepass_tag));
+                        for (i, session) in matches.iter().enumerate() {
+                            let user = if session.user.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{}@", session.user)
+                            };
+                            let port = if session.port == 22 {
+                                String::new()
+                            } else {
+                                format!(":{}", session.port)
+                            };
+                            let text = format!("{}    {user}{}{port}", session.name, session.host);
+                            let row = ui.selectable_label(self.quick_sel == Some(i), text);
+                            if row.clicked() {
+                                chosen = Some(i);
+                            }
+                        }
+                    });
+                });
+            self.quick_rect = Some(area.response.rect);
+        } else {
+            self.quick_rect = None;
+        }
+        if host.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(i) = self.quick_sel.filter(|&i| i < matches.len()) {
+                chosen = Some(i);
+            } else {
                 let text = std::mem::take(&mut self.quick_host);
                 match ssh::parse_target(&text).filter(|s| ssh::args(s).is_ok()) {
-                    Some(session) => actions.push(Action::Connect(vec![session])),
+                    Some(mut session) => {
+                        // A single tagged host that fits exactly is used as is.
+                        if let [only] = matches.as_slice()
+                            && only.host.eq_ignore_ascii_case(&session.host)
+                        {
+                            session.keepass_entry.clone_from(&only.keepass_entry);
+                            if session.user.is_empty() {
+                                session.user.clone_from(&only.user);
+                            }
+                            session.name.clone_from(&only.name);
+                        }
+                        actions.push(Action::Connect(vec![session]));
+                    }
                     None if text.trim().is_empty() => {}
                     None => self.dialog = Some(Dialog::Message(format!("Invalid host: {text}"))),
                 }
             }
-        });
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && had_focus {
+            self.quick_sel = None;
+        }
+        if let Some(i) = chosen
+            && let Some(session) = matches.into_iter().nth(i)
+        {
+            self.quick_host.clear();
+            self.quick_sel = None;
+            actions.push(Action::Connect(vec![session]));
+        }
+        if self.keepass.is_none()
+            && !self.settings.keepass_database.is_empty()
+            && !self.quick_host.trim().is_empty()
+            && had_focus
+        {
+            host.on_hover_text("Unlock KeePass (Options) to see tagged hosts here.");
+        }
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -895,6 +1209,8 @@ impl App {
             });
         });
         if let Some((store, vault)) = unlocked {
+            let password = std::mem::take(&mut self.locked.as_mut().unwrap().password);
+            self.set_master(Some(&password));
             self.store = store;
             self.vault = Some(vault);
             self.locked = None;
@@ -935,6 +1251,8 @@ impl eframe::App for App {
             return;
         }
         let mut actions = Vec::new();
+        self.open_keepass_with_master();
+        self.poll_update();
 
         // Background tabs must keep receiving transfer results.
         for tab in &mut self.tabs {
@@ -959,6 +1277,7 @@ impl eframe::App for App {
             self.toolbar(ui, &mut actions);
             ui.add_space(1.0);
         });
+        self.update_banner(ui);
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.show_manager && self.settings.sidebar_pinned {
             egui::Panel::left("sessions")

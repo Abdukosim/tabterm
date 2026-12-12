@@ -24,6 +24,11 @@ pub struct Session {
     pub legacy_algorithms: bool,
     /// Id of the KeePass entry that holds the password, empty for none.
     pub keepass_entry: String,
+    /// Name of a proxy from the settings, empty for a direct connection.
+    pub proxy: String,
+    /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
+    #[serde(skip)]
+    pub proxy_command: String,
 }
 
 impl Default for Session {
@@ -38,6 +43,8 @@ impl Default for Session {
             jump_host: String::new(),
             legacy_algorithms: false,
             keepass_entry: String::new(),
+            proxy: String::new(),
+            proxy_command: String::new(),
         }
     }
 }

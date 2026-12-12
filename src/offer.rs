@@ -24,6 +24,8 @@ const TOKEN_ENV: &str = "TABTERM_ASKPASS_TOKEN";
 /// How long `ssh` may take to reach the password prompt.
 const LIFETIME: Duration = Duration::from_secs(180);
 const LIMIT: u64 = 4096;
+/// What the proxy helper sends in place of an `ssh` prompt.
+const PROXY_PROMPT: &str = "\u{1}proxy password";
 
 /// Environment for an `ssh` whose prompts go to tabterm's own window.
 pub fn window_prompts() -> Vec<(String, String)> {
@@ -73,7 +75,12 @@ pub struct Offer {
 }
 
 impl Offer {
-    pub fn new(session: &Session, password: Zeroizing<String>) -> Result<Self> {
+    /// `password` is for the server, `proxy_password` for the proxy.
+    pub fn new(
+        session: &Session,
+        password: Option<Zeroizing<String>>,
+        proxy_password: Option<Zeroizing<String>>,
+    ) -> Result<Self> {
         let listener =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("cannot open a local port")?;
         listener.set_nonblocking(true)?;
@@ -88,14 +95,23 @@ impl Offer {
         let withdrawn = Arc::new(AtomicBool::new(false));
         let stop = withdrawn.clone();
         let (user, host) = (session.user.clone(), session.host.clone());
+        let (mut password, mut proxy_password) = (password, proxy_password);
         std::thread::spawn(move || {
             let started = Instant::now();
-            while !stop.load(Ordering::Relaxed) && started.elapsed() < LIFETIME {
+            while !stop.load(Ordering::Relaxed)
+                && started.elapsed() < LIFETIME
+                && (password.is_some() || proxy_password.is_some())
+            {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        if serve(stream, &token, &user, &host, &password).unwrap_or(false) {
-                            return;
-                        }
+                        let _ = serve(
+                            stream,
+                            &token,
+                            &user,
+                            &host,
+                            &mut password,
+                            &mut proxy_password,
+                        );
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
@@ -115,29 +131,40 @@ impl Drop for Offer {
     }
 }
 
-/// Returns true once the password has been handed out.
+/// Answers one request; a password that was given out is gone.
 fn serve(
     mut stream: TcpStream,
     token: &str,
     user: &str,
     host: &str,
-    password: &str,
-) -> std::io::Result<bool> {
+    password: &mut Option<Zeroizing<String>>,
+    proxy_password: &mut Option<Zeroizing<String>>,
+) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut request = String::new();
     Read::take(&mut stream, LIMIT).read_to_string(&mut request)?;
     let Some((given, prompt)) = request.split_once('\n') else {
-        return Ok(false);
+        return Ok(());
     };
-    if given != token || !is_password_prompt(prompt, user, host) {
-        stream.write_all(b"N")?;
-        return Ok(false);
+    let slot = if given != token {
+        None
+    } else if prompt == PROXY_PROMPT {
+        Some(proxy_password)
+    } else if is_password_prompt(prompt, user, host) {
+        Some(password)
+    } else {
+        None
+    };
+    match slot.and_then(Option::take) {
+        Some(secret) => {
+            stream.write_all(b"P")?;
+            stream.write_all(secret.as_bytes())?;
+        }
+        None => stream.write_all(b"N")?,
     }
-    stream.write_all(b"P")?;
-    stream.write_all(password.as_bytes())?;
-    Ok(true)
+    Ok(())
 }
 
 fn request(port: u16, token: &str, prompt: &str) -> Option<Zeroizing<String>> {
@@ -152,6 +179,11 @@ fn request(port: u16, token: &str, prompt: &str) -> Option<Zeroizing<String>> {
         .read_to_string(&mut reply)
         .ok()?;
     reply.strip_prefix('P').map(|p| Zeroizing::new(p.into()))
+}
+
+/// Used by the proxy helper: the saved password of the proxy.
+pub fn fetch_proxy_password() -> Option<Zeroizing<String>> {
+    fetch(PROXY_PROMPT)
 }
 
 /// Used by the helper process: the saved password, if this prompt gets one.
@@ -192,7 +224,12 @@ mod tests {
             user: "u".into(),
             ..Default::default()
         };
-        let offer = Offer::new(&session, Zeroizing::new("secret".into())).unwrap();
+        let offer = Offer::new(
+            &session,
+            Some(Zeroizing::new("secret".into())),
+            Some(Zeroizing::new("proxy secret".into())),
+        )
+        .unwrap();
         let var = |name: &str| {
             let (_, value) = offer.envs().iter().find(|(n, _)| n == name).unwrap();
             value.clone()
@@ -206,5 +243,10 @@ mod tests {
         assert_eq!(got.as_str(), "secret");
         // The second try is a retry after a wrong password: ask the user.
         assert!(request(port, &token, "u@h's password: ").is_none());
+        // The proxy password is separate, and does not answer ssh prompts.
+        assert!(request(port, "guess", PROXY_PROMPT).is_none());
+        let got = request(port, &token, PROXY_PROMPT).unwrap();
+        assert_eq!(got.as_str(), "proxy secret");
+        assert!(request(port, &token, PROXY_PROMPT).is_none());
     }
 }

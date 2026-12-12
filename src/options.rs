@@ -1,0 +1,1058 @@
+//! Global Options: a category tree on the left, the page on the right.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, Key, RichText};
+use zeroize::Zeroizing;
+
+use crate::app::App;
+use crate::backup;
+use crate::dialogs::{MIN_PASSWORD, secret};
+use crate::keystore::KeePass;
+use crate::settings::{Proxy, ProxyKind};
+use crate::theme;
+use crate::vault::Vault;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Paths,
+    MasterPassword,
+    Credentials,
+    Backup,
+    Appearance,
+    SshOptions,
+    Proxies,
+    Updates,
+}
+
+/// Groups and pages of the tree.
+const TREE: [(&str, &[(Page, &str)]); 4] = [
+    (
+        "General",
+        &[
+            (Page::Paths, "Configuration Paths"),
+            (Page::MasterPassword, "Master Password"),
+            (Page::Credentials, "Credentials (KeePass)"),
+            (Page::Backup, "Export / Import"),
+        ],
+    ),
+    ("Terminal", &[(Page::Appearance, "Appearance")]),
+    (
+        "SSH2",
+        &[(Page::SshOptions, "Options"), (Page::Proxies, "Proxies")],
+    ),
+    ("Updates", &[(Page::Updates, "Check for Updates")]),
+];
+
+#[derive(Default)]
+struct KeePassForm {
+    database: String,
+    key_file: String,
+    password: Zeroizing<String>,
+    repeat: Zeroizing<String>,
+    error: String,
+    filter: String,
+}
+
+#[derive(Default)]
+struct MasterForm {
+    current: Zeroizing<String>,
+    new: Zeroizing<String>,
+    repeat: Zeroizing<String>,
+    error: String,
+}
+
+#[derive(Default)]
+struct FileForm {
+    path: String,
+    password: Zeroizing<String>,
+    repeat: Zeroizing<String>,
+    with_settings: bool,
+    message: String,
+    failed: bool,
+}
+
+struct ProxyEdit {
+    /// `None` for a new proxy.
+    index: Option<usize>,
+    draft: Proxy,
+    port: String,
+    search: String,
+    error: String,
+}
+
+pub struct OptionsState {
+    page: Page,
+    keepass: KeePassForm,
+    master: MasterForm,
+    export: FileForm,
+    import: FileForm,
+    proxy: Option<ProxyEdit>,
+    proxy_selected: Option<usize>,
+}
+
+fn home_file(name: &str) -> String {
+    directories::UserDirs::new()
+        .map(|d| d.home_dir().join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
+        .display()
+        .to_string()
+}
+
+impl OptionsState {
+    pub fn new(page: Page, app: &App) -> Self {
+        let mut database = app.settings.keepass_database.clone();
+        if database.is_empty() {
+            database = app
+                .path
+                .with_file_name("passwords.kdbx")
+                .display()
+                .to_string();
+        }
+        Self {
+            page,
+            keepass: KeePassForm {
+                database,
+                key_file: app.settings.keepass_key_file.clone(),
+                ..Default::default()
+            },
+            master: MasterForm::default(),
+            export: FileForm {
+                path: home_file("tabterm-export.json"),
+                ..Default::default()
+            },
+            import: FileForm {
+                path: home_file("tabterm-export.json"),
+                with_settings: true,
+                ..Default::default()
+            },
+            proxy: None,
+            proxy_selected: None,
+        }
+    }
+}
+
+fn path_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(label);
+    ui.add(
+        egui::Label::new(RichText::new(value).monospace())
+            .wrap()
+            .selectable(true),
+    );
+    ui.end_row();
+}
+
+fn note(ui: &mut egui::Ui, text: &str, failed: bool) {
+    if text.is_empty() {
+        return;
+    }
+    if failed {
+        ui.colored_label(ui.visuals().error_fg_color, text);
+    } else {
+        ui.label(text);
+    }
+}
+
+fn page_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(18.0).strong());
+    ui.add_space(4.0);
+}
+
+impl App {
+    /// Draws the dialog; returns false when it should close.
+    pub fn options_ui(&mut self, ui: &mut egui::Ui, state: &mut OptionsState) -> bool {
+        let mut keep = true;
+        ui.allocate_ui_with_layout(
+            egui::vec2(780.0, 420.0),
+            egui::Layout::left_to_right(egui::Align::TOP),
+            |ui| {
+                // Left: the category tree.
+                ui.vertical(|ui| {
+                    ui.set_width(190.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("options tree")
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                            ui.set_width(186.0);
+                            ui.with_layout(
+                                egui::Layout::top_down_justified(egui::Align::LEFT),
+                                |ui| {
+                                    for (group, pages) in TREE {
+                                        ui.add_space(6.0);
+                                        ui.label(RichText::new(group).strong().weak());
+                                        for &(page, name) in pages {
+                                            let row = ui.selectable_label(state.page == page, name);
+                                            if row.clicked() {
+                                                state.page = page;
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                });
+                ui.separator();
+                // Right: the page.
+                ui.vertical(|ui| {
+                    ui.set_width(560.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("options page", state.page as u8))
+                        .max_height(420.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(550.0);
+                            match state.page {
+                                Page::Paths => self.page_paths(ui),
+                                Page::MasterPassword => self.page_master(ui, &mut state.master),
+                                Page::Credentials => self.page_credentials(ui, &mut state.keepass),
+                                Page::Backup => {
+                                    self.page_backup(ui, &mut state.export, &mut state.import)
+                                }
+                                Page::Appearance => self.page_appearance(ui),
+                                Page::SshOptions => self.page_ssh(ui),
+                                Page::Proxies => self.page_proxies(
+                                    ui,
+                                    &mut state.proxy,
+                                    &mut state.proxy_selected,
+                                ),
+                                Page::Updates => self.page_updates(ui),
+                            }
+                        });
+                });
+            },
+        );
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("  Close  ").clicked() {
+                    keep = false;
+                }
+            });
+        });
+        if ui.input(|i| i.key_pressed(Key::Escape)) && state.proxy.is_none() {
+            keep = false;
+        }
+        if !keep {
+            self.save_settings();
+        }
+        keep
+    }
+
+    fn page_paths(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Configuration Paths");
+        let sessions = self.path.display().to_string();
+        let settings = self.settings_path.display().to_string();
+        egui::Grid::new("paths")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                path_row(ui, "Sessions", &sessions);
+                path_row(ui, "Settings", &settings);
+                let database = &self.settings.keepass_database;
+                path_row(
+                    ui,
+                    "Passwords",
+                    if database.is_empty() {
+                        "(none)"
+                    } else {
+                        database
+                    },
+                );
+            });
+        ui.add_space(6.0);
+        ui.weak(
+            "Set the TABTERM_CONFIG environment variable to keep the sessions \
+             file somewhere else.",
+        );
+        ui.weak(if self.vault.is_some() {
+            "The sessions file is encrypted with the master password."
+        } else {
+            "The sessions file is not encrypted. Set a master password to encrypt it."
+        });
+    }
+
+    fn page_master(&mut self, ui: &mut egui::Ui, form: &mut MasterForm) {
+        let active = self.vault.is_some();
+        page_title(ui, "Master Password");
+        ui.label(
+            "Encrypts the sessions file, and can open the KeePass database as well. \
+             It cannot be recovered: if you forget it, the saved sessions are lost.",
+        );
+        ui.add_space(6.0);
+        egui::Grid::new("master")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                if active {
+                    secret(ui, "Current", &mut form.current);
+                }
+                secret(ui, "New", &mut form.new);
+                secret(ui, "Repeat new", &mut form.repeat);
+            });
+        note(ui, &form.error, true);
+        ui.horizontal(|ui| {
+            let set = ui.button(if active { "Change" } else { "Set" }).clicked();
+            let remove = active && ui.button("Remove").clicked();
+            if !(set || remove) {
+                return;
+            }
+            if !self.can_save() {
+                form.error = "The sessions file could not be read.".into();
+            } else if self
+                .vault
+                .as_ref()
+                .is_some_and(|v| !v.matches(&form.current))
+            {
+                form.error = "The current password is wrong.".into();
+            } else if set && form.new.chars().count() < MIN_PASSWORD {
+                form.error = format!("Use at least {MIN_PASSWORD} characters.");
+            } else if set && *form.new != *form.repeat {
+                form.error = "The new passwords differ.".into();
+            } else {
+                let vault = if set {
+                    Vault::create(&form.new).map(Some)
+                } else {
+                    Ok(None)
+                };
+                let saved = vault.and_then(|vault| {
+                    self.store.save(&self.path, vault.as_ref())?;
+                    Ok(vault)
+                });
+                match saved {
+                    Ok(vault) => {
+                        self.vault = vault;
+                        self.set_master(set.then_some(form.new.as_str()));
+                        *form = MasterForm::default();
+                        form.error = if set {
+                            String::new()
+                        } else {
+                            "The master password was removed.".into()
+                        };
+                    }
+                    Err(e) => form.error = format!("{e:#}"),
+                }
+            }
+        });
+        if self.vault.is_some() && self.settings.master_opens_keepass {
+            ui.add_space(6.0);
+            ui.weak("This password is also tried on the KeePass database.");
+        }
+    }
+
+    fn page_credentials(&mut self, ui: &mut egui::Ui, form: &mut KeePassForm) {
+        page_title(ui, "Credentials (KeePass)");
+        ui.label(
+            "Saved server passwords are kept in a KeePass database. You can open it \
+             with KeePass or KeePassXC. Drag a file here to choose it.",
+        );
+        // A dropped .kdbx is the database, anything else a key file.
+        for file in ui.input(|i| i.raw.dropped_files.clone()) {
+            let path = file.path().to_path_buf();
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let is_database = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("kdbx"));
+            let target = if is_database {
+                &mut form.database
+            } else {
+                &mut form.key_file
+            };
+            *target = path.display().to_string();
+        }
+        ui.add_space(6.0);
+        let file = PathBuf::from(form.database.trim());
+        let exists = file.is_file();
+        let open = self.keepass.as_ref().is_some_and(|k| k.path() == file);
+        let mut enter = false;
+        egui::Grid::new("keepass")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Database");
+                ui.add(egui::TextEdit::singleline(&mut form.database).desired_width(330.0));
+                ui.end_row();
+                if exists {
+                    ui.label("Key file");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.key_file)
+                            .hint_text("optional")
+                            .desired_width(330.0),
+                    );
+                    ui.end_row();
+                }
+                if !open {
+                    ui.label("Password");
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut *form.password)
+                            .password(true)
+                            .desired_width(220.0),
+                    );
+                    enter = exists && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.end_row();
+                    if !exists {
+                        secret(ui, "Repeat", &mut form.repeat);
+                    }
+                }
+            });
+        ui.weak(if open {
+            "Unlocked."
+        } else if exists {
+            "Locked."
+        } else {
+            "This file does not exist yet: it will be created."
+        });
+        note(ui, &form.error, true);
+        ui.horizontal(|ui| {
+            if !open {
+                let label = if exists { "Unlock" } else { "Create" };
+                if ui.button(label).clicked() || enter {
+                    let key_file = if exists { form.key_file.trim() } else { "" };
+                    let result = if file.as_os_str().is_empty() {
+                        Err(anyhow::anyhow!("Enter the file name."))
+                    } else if exists {
+                        KeePass::open(&file, &form.password, key_file)
+                    } else if form.password.chars().count() < MIN_PASSWORD {
+                        Err(anyhow::anyhow!("Use at least {MIN_PASSWORD} characters."))
+                    } else if *form.password != *form.repeat {
+                        Err(anyhow::anyhow!("The passwords differ."))
+                    } else {
+                        KeePass::create(&file, &form.password)
+                    };
+                    match result {
+                        Ok(keepass) => {
+                            self.keepass = Some(keepass);
+                            self.settings.keepass_database = file.display().to_string();
+                            self.settings.keepass_key_file = key_file.to_string();
+                            self.save_settings();
+                            form.password = Zeroizing::default();
+                            form.repeat = Zeroizing::default();
+                            form.error.clear();
+                        }
+                        Err(e) => form.error = format!("{e:#}"),
+                    }
+                }
+                if let Some(master) = &self.master
+                    && ui
+                        .button("Use master password")
+                        .on_hover_text("Fills in the master password")
+                        .clicked()
+                {
+                    form.password = Zeroizing::new(master.to_string());
+                    form.repeat = Zeroizing::new(master.to_string());
+                }
+            }
+            if !self.settings.keepass_database.is_empty() && ui.button("Stop using").clicked() {
+                // The file itself stays where it is.
+                self.keepass = None;
+                self.settings.keepass_database.clear();
+                self.settings.keepass_key_file.clear();
+                self.save_settings();
+            }
+            if open && ui.button("Lock").clicked() {
+                self.lock_keepass();
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.separator();
+        if self.vault.is_some()
+            && ui
+                .checkbox(
+                    &mut self.settings.master_opens_keepass,
+                    "Open this database with the master password",
+                )
+                .changed()
+        {
+            self.save_settings();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Tag for hosts");
+            let tag = ui.add(
+                egui::TextEdit::singleline(&mut self.settings.keepass_tag)
+                    .desired_width(120.0)
+                    .hint_text("tabterm"),
+            );
+            if tag.lost_focus() {
+                self.settings.keepass_tag = self.settings.keepass_tag.trim().to_string();
+                self.save_settings();
+            }
+        });
+        ui.weak(
+            "Entries with this tag are suggested when you type in \"Enter host\". \
+             New passwords saved by tabterm get it automatically.",
+        );
+        self.entry_table(ui, form);
+    }
+
+    /// The entries of the database with a switch for the tag.
+    fn entry_table(&mut self, ui: &mut egui::Ui, form: &mut KeePassForm) {
+        let tag = self.settings.keepass_tag.trim().to_string();
+        let Some(keepass) = &mut self.keepass else {
+            return;
+        };
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Entries").strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut form.filter)
+                    .hint_text("find")
+                    .desired_width(180.0),
+            );
+        });
+        if tag.is_empty() {
+            ui.weak("Enter a tag above to mark entries.");
+            return;
+        }
+        let writable = keepass.writable();
+        if !writable {
+            ui.weak("KDBX 3 databases are read only: tags cannot be changed here.");
+        }
+        let wanted = form.filter.to_lowercase();
+        let entries = keepass.entries();
+        let mut toggle = None;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("entries")
+                .max_height(150.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("entry list")
+                        .num_columns(4)
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.weak("Title");
+                            ui.weak("User");
+                            ui.weak("Host");
+                            ui.weak(format!("Tag \"{tag}\""));
+                            ui.end_row();
+                            for entry in &entries {
+                                let host = entry
+                                    .target()
+                                    .map(|(h, p)| if p == 22 { h } else { format!("{h}:{p}") })
+                                    .unwrap_or_default();
+                                let hay =
+                                    format!("{} {} {host}", entry.title, entry.user).to_lowercase();
+                                if !hay.contains(&wanted) {
+                                    continue;
+                                }
+                                ui.label(&entry.title);
+                                ui.label(&entry.user);
+                                ui.label(host);
+                                let mut on = entry.has_tag(&tag);
+                                if ui
+                                    .add_enabled(writable, egui::Checkbox::without_text(&mut on))
+                                    .changed()
+                                {
+                                    toggle = Some((entry.id.clone(), on));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+        if let Some((id, on)) = toggle
+            && let Err(e) = keepass.set_tag(&id, &tag, on)
+        {
+            form.error = format!("{e:#}");
+        }
+    }
+
+    fn page_backup(&mut self, ui: &mut egui::Ui, export: &mut FileForm, import: &mut FileForm) {
+        page_title(ui, "Export / Import");
+        ui.label(
+            "Saves the sessions, groups, proxies and settings in one file, to move them to \
+             another computer. Passwords are not in it: they stay in the KeePass database.",
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new("Export").strong());
+        egui::Grid::new("export")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("File");
+                ui.add(egui::TextEdit::singleline(&mut export.path).desired_width(330.0));
+                ui.end_row();
+                secret(ui, "Password", &mut export.password);
+                if !export.password.is_empty() {
+                    secret(ui, "Repeat", &mut export.repeat);
+                }
+            });
+        ui.weak("A password is optional; with it the file is encrypted.");
+        ui.horizontal(|ui| {
+            if ui.button("Export").clicked() {
+                let path = PathBuf::from(export.path.trim());
+                let password = (!export.password.is_empty()).then(|| export.password.as_str());
+                let result = if export.path.trim().is_empty() {
+                    Err(anyhow::anyhow!("Enter the file name."))
+                } else if path.exists() {
+                    Err(anyhow::anyhow!(
+                        "{} already exists. Choose another name or delete it.",
+                        path.display()
+                    ))
+                } else if password.is_some() && export.password.chars().count() < MIN_PASSWORD {
+                    Err(anyhow::anyhow!("Use at least {MIN_PASSWORD} characters."))
+                } else if password.is_some() && *export.password != *export.repeat {
+                    Err(anyhow::anyhow!("The passwords differ."))
+                } else {
+                    backup::export(&path, &self.store, &self.settings, password)
+                };
+                export.failed = result.is_err();
+                export.message = match result {
+                    Ok(()) => format!("Saved to {}", path.display()),
+                    Err(e) => format!("{e:#}"),
+                };
+            }
+        });
+        note(ui, &export.message, export.failed);
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label(RichText::new("Import").strong());
+        egui::Grid::new("import")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("File");
+                ui.add(egui::TextEdit::singleline(&mut import.path).desired_width(330.0));
+                ui.end_row();
+                secret(ui, "Password", &mut import.password);
+            });
+        ui.checkbox(
+            &mut import.with_settings,
+            "Also take over the program settings",
+        );
+        ui.weak(
+            "Only sessions that are missing are added; nothing is deleted. \
+             The location of the KeePass database is not changed.",
+        );
+        if ui.button("Import").clicked() {
+            let path = PathBuf::from(import.path.trim());
+            let result = if !self.can_save() {
+                Err(anyhow::anyhow!("The sessions file could not be read."))
+            } else if backup::is_encrypted(&path).unwrap_or(false) && import.password.is_empty() {
+                Err(anyhow::anyhow!(
+                    "This file is encrypted: enter its password."
+                ))
+            } else {
+                backup::import(&path, &import.password)
+            };
+            match result {
+                Ok(found) => {
+                    let merged = backup::merge(
+                        &mut self.store,
+                        &mut self.settings,
+                        found,
+                        import.with_settings,
+                    );
+                    self.save();
+                    self.save_settings();
+                    self.apply_theme(ui.ctx());
+                    self.apply_font(ui.ctx());
+                    import.failed = false;
+                    import.message = format!(
+                        "Added {} session(s) and {} prox(ies); skipped {}.",
+                        merged.sessions, merged.proxies, merged.skipped
+                    );
+                    import.password = Zeroizing::default();
+                }
+                Err(e) => {
+                    import.failed = true;
+                    import.message = format!("{e:#}");
+                }
+            }
+        }
+        note(ui, &import.message, import.failed);
+    }
+
+    fn page_appearance(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Appearance");
+        self.fonts
+            .get_or_insert_with(crate::fonts::SystemFonts::load);
+        let before = self.settings.clone();
+        egui::Grid::new("look")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Terminal font");
+                let shown = |name: &str| {
+                    if name.is_empty() {
+                        "Built-in (Hack)".to_string()
+                    } else {
+                        name.to_string()
+                    }
+                };
+                egui::ComboBox::from_id_salt("font")
+                    .width(250.0)
+                    .selected_text(shown(&self.settings.font))
+                    .show_ui(ui, |ui| {
+                        let names = self.fonts.iter().flat_map(|f| f.names().cloned());
+                        for name in std::iter::once(String::new()).chain(names) {
+                            let label = shown(&name);
+                            ui.selectable_value(&mut self.settings.font, name, label);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Size");
+                ui.add(egui::Slider::new(&mut self.settings.font_size, 8.0..=32.0).step_by(1.0));
+                ui.end_row();
+                ui.label("Colors");
+                egui::ComboBox::from_id_salt("scheme")
+                    .width(250.0)
+                    .selected_text(self.settings.scheme.as_str())
+                    .show_ui(ui, |ui| {
+                        for scheme in theme::SCHEMES {
+                            ui.selectable_value(
+                                &mut self.settings.scheme,
+                                scheme.name.to_string(),
+                                scheme.name,
+                            );
+                        }
+                    });
+                ui.end_row();
+            });
+        ui.add_space(4.0);
+        ui.checkbox(&mut self.settings.dark_interface, "Dark menus and panels");
+
+        let scheme = theme::find(&self.settings.scheme);
+        let size = self.settings.font_size;
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(scheme.background)
+            .corner_radius(6)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let text = |s: &str, c| RichText::new(s).monospace().size(size).color(c);
+                ui.label(text("user@server:~$ ls -l /var", scheme.foreground));
+                ui.horizontal(|ui| {
+                    for (i, word) in ["red", "green", "yellow", "blue"].iter().enumerate() {
+                        ui.label(text(word, scheme.ansi(i + 1)));
+                    }
+                });
+            });
+        if self.settings.font != before.font {
+            self.apply_font(ui.ctx());
+        }
+        if self.settings.dark_interface != before.dark_interface {
+            self.apply_theme(ui.ctx());
+        }
+    }
+
+    fn page_ssh(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "SSH2 Options");
+        let changed = ui
+            .checkbox(
+                &mut self.settings.legacy_ssh,
+                "Connect to old SSH servers (all sessions)",
+            )
+            .changed();
+        ui.add_space(4.0);
+        ui.weak(
+            "Adds old key exchange (diffie-hellman-group1/14/exchange-sha1), CBC and 3DES \
+             ciphers, ssh-rsa and ssh-dss host keys and hmac-sha1/md5. They stay behind \
+             the modern ones and are less secure: use it for old switches, routers and \
+             servers.",
+        );
+        ui.weak("A single session can also enable this in its properties.");
+        ui.weak("SSH protocol 1 is not supported by OpenSSH any more.");
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    fn page_proxies(
+        &mut self,
+        ui: &mut egui::Ui,
+        edit: &mut Option<ProxyEdit>,
+        selected: &mut Option<usize>,
+    ) {
+        page_title(ui, "Proxies");
+        ui.label(
+            "A session can connect through a proxy server: choose it in the session \
+             properties. HTTP (CONNECT), SOCKS 5 and SOCKS 4/4a are supported.",
+        );
+        ui.add_space(6.0);
+        if let Some(form) = edit {
+            if !self.proxy_form(ui, form) {
+                *edit = None;
+            }
+            return;
+        }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_min_height(120.0);
+            ui.set_width(ui.available_width());
+            if self.settings.proxies.is_empty() {
+                ui.weak("No proxies yet.");
+            }
+            egui::Grid::new("proxy list")
+                .num_columns(3)
+                .striped(true)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    if !self.settings.proxies.is_empty() {
+                        ui.weak("Name");
+                        ui.weak("Type");
+                        ui.weak("Server");
+                        ui.end_row();
+                    }
+                    for (i, proxy) in self.settings.proxies.iter().enumerate() {
+                        if ui
+                            .selectable_label(*selected == Some(i), &proxy.name)
+                            .clicked()
+                        {
+                            *selected = Some(i);
+                        }
+                        ui.label(proxy.kind.label());
+                        ui.label(format!("{}:{}", proxy.host, proxy.port));
+                        ui.end_row();
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Add…").clicked() {
+                *edit = Some(ProxyEdit {
+                    index: None,
+                    draft: Proxy::default(),
+                    port: Proxy::default().port.to_string(),
+                    search: String::new(),
+                    error: String::new(),
+                });
+            }
+            let current = selected.filter(|&i| i < self.settings.proxies.len());
+            if ui
+                .add_enabled(current.is_some(), egui::Button::new("Edit…"))
+                .clicked()
+                && let Some(i) = current
+            {
+                let draft = self.settings.proxies[i].clone();
+                *edit = Some(ProxyEdit {
+                    index: Some(i),
+                    port: draft.port.to_string(),
+                    draft,
+                    search: String::new(),
+                    error: String::new(),
+                });
+            }
+            if ui
+                .add_enabled(current.is_some(), egui::Button::new("Delete"))
+                .clicked()
+                && let Some(i) = current
+            {
+                let gone = self.settings.proxies.remove(i).name;
+                // Sessions must not keep pointing at a proxy that is gone.
+                for session in &mut self.store.sessions {
+                    if session.proxy == gone {
+                        session.proxy.clear();
+                    }
+                }
+                self.save();
+                self.save_settings();
+                *selected = None;
+            }
+        });
+    }
+
+    /// The form of one proxy. Returns false when it is finished.
+    fn proxy_form(&mut self, ui: &mut egui::Ui, form: &mut ProxyEdit) -> bool {
+        let mut keep = true;
+        ui.label(
+            RichText::new(if form.index.is_some() {
+                "Edit Proxy"
+            } else {
+                "New Proxy"
+            })
+            .strong(),
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("proxy form")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut form.draft.name).desired_width(280.0));
+                ui.end_row();
+                ui.label("Type");
+                egui::ComboBox::from_id_salt("proxy kind")
+                    .selected_text(form.draft.kind.label())
+                    .show_ui(ui, |ui| {
+                        for kind in ProxyKind::ALL {
+                            if ui
+                                .selectable_value(&mut form.draft.kind, kind, kind.label())
+                                .clicked()
+                                && matches!(form.port.as_str(), "8080" | "1080")
+                            {
+                                form.port = kind.default_port().to_string();
+                            }
+                        }
+                    });
+                ui.end_row();
+                ui.label("Host");
+                ui.add(egui::TextEdit::singleline(&mut form.draft.host).desired_width(280.0));
+                ui.end_row();
+                ui.label("Port");
+                ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(80.0));
+                ui.end_row();
+                ui.label("User");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.draft.user)
+                        .hint_text("none")
+                        .desired_width(280.0),
+                );
+                ui.end_row();
+            });
+        if !form.draft.user.is_empty() {
+            self.proxy_password_picker(ui, form);
+        }
+        note(ui, &form.error, true);
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                let mut draft = form.draft.clone();
+                draft.name = draft.name.trim().to_string();
+                draft.host = draft.host.trim().to_string();
+                draft.user = draft.user.trim().to_string();
+                if draft.user.is_empty() {
+                    draft.keepass_entry.clear();
+                }
+                let taken = self
+                    .settings
+                    .proxies
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| p.name == draft.name && Some(i) != form.index);
+                match form.port.trim().parse::<u16>() {
+                    _ if draft.name.is_empty() => form.error = "Enter a name.".into(),
+                    _ if taken => form.error = "A proxy with this name exists.".into(),
+                    Ok(port) if port > 0 => {
+                        draft.port = port;
+                        match crate::proxy::command(&draft) {
+                            Ok(_) => {
+                                match form.index {
+                                    Some(i) if i < self.settings.proxies.len() => {
+                                        let old = self.settings.proxies[i].name.clone();
+                                        for s in &mut self.store.sessions {
+                                            if s.proxy == old {
+                                                s.proxy.clone_from(&draft.name);
+                                            }
+                                        }
+                                        self.save();
+                                        self.settings.proxies[i] = draft;
+                                    }
+                                    _ => self.settings.proxies.push(draft),
+                                }
+                                self.save_settings();
+                                keep = false;
+                            }
+                            Err(e) => form.error = format!("{e:#}"),
+                        }
+                    }
+                    _ => form.error = "Port must be 1-65535".into(),
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                keep = false;
+            }
+        });
+        keep
+    }
+
+    fn proxy_password_picker(&mut self, ui: &mut egui::Ui, form: &mut ProxyEdit) {
+        let Some(keepass) = &self.keepass else {
+            ui.weak(
+                "To use a saved password for the proxy, unlock the KeePass database \
+                 (Credentials). Otherwise tabterm cannot supply it.",
+            );
+            return;
+        };
+        let entries = keepass.entries();
+        let describe = |title: &str, user: &str| {
+            if user.is_empty() {
+                title.to_string()
+            } else {
+                format!("{title} ({user})")
+            }
+        };
+        let current = entries
+            .iter()
+            .find(|e| e.id == form.draft.keepass_entry)
+            .map(|e| describe(&e.title, &e.user))
+            .unwrap_or_else(|| "None".into());
+        egui::Grid::new("proxy password")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Find");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.search)
+                        .hint_text("narrows the list below")
+                        .desired_width(280.0),
+                );
+                ui.end_row();
+                ui.label("Password");
+                egui::ComboBox::from_id_salt("proxy entry")
+                    .width(280.0)
+                    .truncate()
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut form.draft.keepass_entry, String::new(), "None");
+                        let wanted = form.search.to_lowercase();
+                        for entry in &entries {
+                            let text = describe(&entry.title, &entry.user);
+                            if text.to_lowercase().contains(&wanted) {
+                                ui.selectable_value(
+                                    &mut form.draft.keepass_entry,
+                                    entry.id.clone(),
+                                    text,
+                                );
+                            }
+                        }
+                    });
+                ui.end_row();
+            });
+        ui.weak("The proxy password is taken from this KeePass entry.");
+    }
+
+    fn page_updates(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Check for Updates");
+        ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+        ui.add_space(6.0);
+        if ui
+            .checkbox(
+                &mut self.settings.check_updates,
+                "Look for a new version when tabterm starts",
+            )
+            .changed()
+        {
+            self.save_settings();
+        }
+        ui.weak(
+            "This asks github.com for the latest release and nothing else is sent. \
+             Nothing is downloaded or installed automatically.",
+        );
+        ui.add_space(6.0);
+        let busy = self.update_busy();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Check now"))
+                .clicked()
+            {
+                self.start_update_check(ui.ctx(), true);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        let text = self.update_status();
+        if !text.is_empty() {
+            ui.add_space(4.0);
+            ui.label(text);
+        }
+        if let Some(release) = self.update_available.clone()
+            && ui.link("Open the download page").clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(release.url));
+        }
+    }
+}

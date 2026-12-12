@@ -2,6 +2,7 @@
 
 mod app;
 mod askpass;
+mod backup;
 mod config;
 mod dialogs;
 mod fonts;
@@ -9,6 +10,8 @@ mod keys;
 mod keystore;
 mod manager;
 mod offer;
+mod options;
+mod proxy;
 mod putty;
 mod settings;
 mod sftp;
@@ -17,10 +20,15 @@ mod ssh;
 mod terminal;
 mod theme;
 mod transfer;
+mod update;
 mod vault;
 mod view;
 
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some(proxy::HELPER_FLAG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(proxy::run_helper(&args));
+    }
     if std::env::var_os(offer::ASKPASS_ENV).is_some() {
         let prompt = std::env::args()
             .nth(1)

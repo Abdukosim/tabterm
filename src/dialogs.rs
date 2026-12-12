@@ -7,9 +7,10 @@ use crate::app::{Action, App, Content};
 use crate::config::{Session, normalize_folder};
 use crate::keystore::KeePass;
 use crate::manager::ICONS;
-use crate::vault::Vault;
-use crate::{ssh, theme, view};
+use crate::options::OptionsState;
+use crate::{ssh, view};
 
+#[allow(clippy::large_enum_variant)]
 pub enum Dialog {
     Edit {
         /// `None` for a new session.
@@ -27,13 +28,6 @@ pub enum Dialog {
         password: Zeroizing<String>,
         error: String,
         then: Option<Box<Action>>,
-    },
-    KeePass {
-        database: String,
-        key_file: String,
-        password: Zeroizing<String>,
-        repeat: Zeroizing<String>,
-        error: String,
     },
     Folder {
         /// `None` for a new group.
@@ -53,16 +47,9 @@ pub enum Dialog {
         tab: u64,
         text: String,
     },
-    Password {
-        current: Zeroizing<String>,
-        new: Zeroizing<String>,
-        repeat: Zeroizing<String>,
-        error: String,
-    },
-    Appearance,
+    Options(Box<OptionsState>),
     Quit,
     Message(String),
-    SshOptions,
     About,
 }
 
@@ -86,35 +73,11 @@ impl Dialog {
             then: Some(Box::new(then)),
         }
     }
-
-    pub fn keepass(app: &App) -> Self {
-        let mut database = app.settings.keepass_database.clone();
-        if database.is_empty() {
-            let suggested = app.path.with_file_name("passwords.kdbx");
-            database = suggested.display().to_string();
-        }
-        Self::KeePass {
-            database,
-            key_file: app.settings.keepass_key_file.clone(),
-            password: Zeroizing::default(),
-            repeat: Zeroizing::default(),
-            error: String::new(),
-        }
-    }
-
-    pub fn password() -> Self {
-        Self::Password {
-            current: Zeroizing::default(),
-            new: Zeroizing::default(),
-            repeat: Zeroizing::default(),
-            error: String::new(),
-        }
-    }
 }
 
-const MIN_PASSWORD: usize = 8;
+pub const MIN_PASSWORD: usize = 8;
 
-fn secret(ui: &mut egui::Ui, label: &str, value: &mut String) {
+pub fn secret(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.label(label);
     ui.add(
         egui::TextEdit::singleline(value)
@@ -132,7 +95,11 @@ impl App {
         let mut keep = true;
         let mut quit = false;
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
-            ui.set_width(390.0);
+            ui.set_width(if matches!(dialog, Dialog::Options(_)) {
+                780.0
+            } else {
+                390.0
+            });
             match &mut dialog {
                 Dialog::Edit {
                     index,
@@ -166,6 +133,27 @@ impl App {
                             );
                             ui.end_row();
                         }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Proxy");
+                        let shown = if draft.proxy.is_empty() {
+                            "None"
+                        } else {
+                            draft.proxy.as_str()
+                        };
+                        egui::ComboBox::from_id_salt("session proxy")
+                            .width(200.0)
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut draft.proxy, String::new(), "None");
+                                for proxy in &self.settings.proxies {
+                                    ui.selectable_value(
+                                        &mut draft.proxy,
+                                        proxy.name.clone(),
+                                        &proxy.name,
+                                    );
+                                }
+                            });
                     });
                     ui.checkbox(
                         &mut draft.legacy_algorithms,
@@ -380,140 +368,6 @@ impl App {
                         }
                     });
                 }
-                Dialog::Password {
-                    current,
-                    new,
-                    repeat,
-                    error,
-                } => {
-                    let active = self.vault.is_some();
-                    ui.heading("Master Password");
-                    ui.label(
-                        "Encrypts the sessions file. It cannot be recovered: \
-                         if you forget it, the saved sessions are lost.",
-                    );
-                    egui::Grid::new("password").num_columns(2).show(ui, |ui| {
-                        if active {
-                            secret(ui, "Current", current);
-                        }
-                        secret(ui, "New", new);
-                        secret(ui, "Repeat new", repeat);
-                    });
-                    if !error.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                    }
-                    ui.horizontal(|ui| {
-                        let set = ui.button(if active { "Change" } else { "Set" }).clicked();
-                        let remove = active && ui.button("Remove").clicked();
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                        if !(set || remove) {
-                            return;
-                        }
-                        if !self.can_save() {
-                            *error = "The sessions file could not be read.".into();
-                        } else if self.vault.as_ref().is_some_and(|v| !v.matches(current)) {
-                            *error = "The current password is wrong.".into();
-                        } else if set && new.chars().count() < MIN_PASSWORD {
-                            *error = format!("Use at least {MIN_PASSWORD} characters.");
-                        } else if set && **new != **repeat {
-                            *error = "The new passwords differ.".into();
-                        } else {
-                            let vault = if set {
-                                Vault::create(new).map(Some)
-                            } else {
-                                Ok(None)
-                            };
-                            let saved = vault.and_then(|vault| {
-                                self.store.save(&self.path, vault.as_ref())?;
-                                Ok(vault)
-                            });
-                            match saved {
-                                Ok(vault) => {
-                                    self.vault = vault;
-                                    keep = false;
-                                }
-                                Err(e) => *error = format!("{e:#}"),
-                            }
-                        }
-                    });
-                }
-                Dialog::Appearance => {
-                    ui.heading("Font and Colors");
-                    let before = self.settings.clone();
-                    egui::Grid::new("look").num_columns(2).show(ui, |ui| {
-                        ui.label("Font");
-                        let shown = |name: &str| {
-                            if name.is_empty() {
-                                "Built-in (Hack)".to_string()
-                            } else {
-                                name.to_string()
-                            }
-                        };
-                        egui::ComboBox::from_id_salt("font")
-                            .width(250.0)
-                            .selected_text(shown(&self.settings.font))
-                            .show_ui(ui, |ui| {
-                                let names = self.fonts.iter().flat_map(|f| f.names().cloned());
-                                for name in std::iter::once(String::new()).chain(names) {
-                                    let label = shown(&name);
-                                    ui.selectable_value(&mut self.settings.font, name, label);
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("Size");
-                        ui.add(
-                            egui::Slider::new(&mut self.settings.font_size, 8.0..=32.0)
-                                .step_by(1.0),
-                        );
-                        ui.end_row();
-                        ui.label("Colors");
-                        egui::ComboBox::from_id_salt("scheme")
-                            .width(250.0)
-                            .selected_text(self.settings.scheme.as_str())
-                            .show_ui(ui, |ui| {
-                                for scheme in theme::SCHEMES {
-                                    ui.selectable_value(
-                                        &mut self.settings.scheme,
-                                        scheme.name.to_string(),
-                                        scheme.name,
-                                    );
-                                }
-                            });
-                        ui.end_row();
-                    });
-                    ui.checkbox(&mut self.settings.dark_interface, "Dark menus and panels");
-
-                    let scheme = theme::find(&self.settings.scheme);
-                    let size = self.settings.font_size;
-                    egui::Frame::new()
-                        .fill(scheme.background)
-                        .inner_margin(8)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let text =
-                                |s: &str, c| egui::RichText::new(s).monospace().size(size).color(c);
-                            ui.label(text("user@server:~$ ls -l /var", scheme.foreground));
-                            ui.horizontal(|ui| {
-                                for (i, word) in
-                                    ["red", "green", "yellow", "blue"].iter().enumerate()
-                                {
-                                    ui.label(text(word, scheme.ansi(i + 1)));
-                                }
-                            });
-                        });
-
-                    if self.settings.font != before.font {
-                        self.apply_font(ui.ctx());
-                    }
-                    if self.settings.dark_interface != before.dark_interface {
-                        self.apply_theme(ui.ctx());
-                    }
-                    if ui.button("Close").clicked() {
-                        keep = false;
-                    }
-                }
                 Dialog::Quit => {
                     let n = self.tabs.iter().filter(|t| t.is_running()).count();
                     ui.label(format!("{n} tab(s) still connected. Exit anyway?"));
@@ -583,127 +437,8 @@ impl App {
                         }
                     });
                 }
-                Dialog::KeePass {
-                    database,
-                    key_file,
-                    password,
-                    repeat,
-                    error,
-                } => {
-                    ui.heading("KeePass Database");
-                    ui.label(
-                        "Saved server passwords are kept in this file. You can open \
-                         it with KeePass or KeePassXC. Drag a file here to choose it.",
-                    );
-                    // A dropped .kdbx is the database, anything else a key file.
-                    for file in ui.input(|i| i.raw.dropped_files.clone()) {
-                        let path = file.path().to_path_buf();
-                        if path.as_os_str().is_empty() {
-                            continue;
-                        }
-                        let is_database = path
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("kdbx"));
-                        let target = if is_database {
-                            &mut *database
-                        } else {
-                            &mut *key_file
-                        };
-                        *target = path.display().to_string();
-                    }
-                    let file = std::path::PathBuf::from(database.trim());
-                    let exists = file.is_file();
-                    egui::Grid::new("keepass").num_columns(2).show(ui, |ui| {
-                        ui.label("Database");
-                        ui.add(egui::TextEdit::singleline(database).desired_width(270.0));
-                        ui.end_row();
-                        if exists {
-                            ui.label("Key file");
-                            ui.add(
-                                egui::TextEdit::singleline(key_file)
-                                    .hint_text("optional")
-                                    .desired_width(270.0),
-                            );
-                            ui.end_row();
-                        }
-                        secret(ui, "Password", password);
-                        if !exists {
-                            secret(ui, "Repeat", repeat);
-                        }
-                    });
-                    let open = self.keepass.as_ref().is_some_and(|k| k.path() == file);
-                    ui.weak(if open {
-                        "Unlocked."
-                    } else if exists {
-                        "Locked."
-                    } else {
-                        "This file does not exist yet: it will be created."
-                    });
-                    if !error.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                    }
-                    ui.horizontal(|ui| {
-                        let label = if exists { "Unlock" } else { "Create" };
-                        if ui.button(label).clicked() {
-                            let key_file = if exists { key_file.trim() } else { "" };
-                            let result = if file.as_os_str().is_empty() {
-                                Err(anyhow::anyhow!("Enter the file name."))
-                            } else if exists {
-                                KeePass::open(&file, password, key_file)
-                            } else if password.chars().count() < MIN_PASSWORD {
-                                Err(anyhow::anyhow!("Use at least {MIN_PASSWORD} characters."))
-                            } else if **password != **repeat {
-                                Err(anyhow::anyhow!("The passwords differ."))
-                            } else {
-                                KeePass::create(&file, password)
-                            };
-                            match result {
-                                Ok(keepass) => {
-                                    self.keepass = Some(keepass);
-                                    self.settings.keepass_database = file.display().to_string();
-                                    self.settings.keepass_key_file = key_file.to_string();
-                                    self.save_settings();
-                                    keep = false;
-                                }
-                                Err(e) => *error = format!("{e:#}"),
-                            }
-                        }
-                        let used = !self.settings.keepass_database.is_empty();
-                        if used && ui.button("Stop using").clicked() {
-                            // The file itself stays where it is.
-                            self.keepass = None;
-                            self.settings.keepass_database.clear();
-                            self.settings.keepass_key_file.clear();
-                            self.save_settings();
-                            keep = false;
-                        }
-                        if ui.button("Close").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::SshOptions => {
-                    ui.heading("SSH Options");
-                    let changed = ui
-                        .checkbox(
-                            &mut self.settings.legacy_ssh,
-                            "Connect to old SSH servers (all sessions)",
-                        )
-                        .changed();
-                    ui.weak(
-                        "Adds old key exchange (diffie-hellman-group1/14/exchange-sha1), \
-                         CBC and 3DES ciphers, ssh-rsa and ssh-dss host keys and \
-                         hmac-sha1/md5. They stay behind the modern ones and are \
-                         less secure: use it for old switches, routers and servers.",
-                    );
-                    ui.weak("A single session can also enable this in its properties.");
-                    ui.weak("SSH protocol 1 is not supported by OpenSSH any more.");
-                    if changed {
-                        self.save_settings();
-                    }
-                    if ui.button("OK").clicked() {
-                        keep = false;
-                    }
+                Dialog::Options(state) => {
+                    keep = self.options_ui(ui, state);
                 }
                 Dialog::About => {
                     ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));
@@ -718,9 +453,6 @@ impl App {
         });
         if modal.should_close() {
             keep = false;
-        }
-        if !keep && matches!(dialog, Dialog::Appearance) {
-            self.save_settings();
         }
         if quit {
             self.quit_confirmed = true;
@@ -742,6 +474,7 @@ impl App {
         if password.is_empty() {
             return Ok(());
         }
+        let tag = self.settings.keepass_tag.trim().to_string();
         let keepass = self
             .keepass
             .as_mut()
@@ -753,6 +486,7 @@ impl App {
             &session.user,
             &url,
             password,
+            &tag,
         )?;
         Ok(())
     }
@@ -768,7 +502,9 @@ impl App {
     ) {
         ui.strong("Password (KeePass)");
         if self.settings.keepass_database.is_empty() {
-            ui.weak("To save passwords, choose a database in Options > KeePass Database.");
+            ui.weak(
+                "To save passwords, choose a database in Options > Global Options > Credentials.",
+            );
             return;
         }
         let Some(keepass) = &self.keepass else {
