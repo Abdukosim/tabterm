@@ -190,7 +190,9 @@ pub fn style_interface(style: &mut egui::Style, dark: bool) {
     style.spacing.menu_margin = Margin::symmetric(2, 2);
     style.spacing.window_margin = Margin::same(10);
     style.spacing.indent = 16.0;
-    style.spacing.scroll.bar_width = 8.0;
+    // Bars that are always there, like in a Qt program.
+    style.spacing.scroll = egui::style::ScrollStyle::solid();
+    style.spacing.scroll.bar_width = 10.0;
 
     style.text_styles.insert(
         TextStyle::Heading,
@@ -240,11 +242,11 @@ pub fn style_interface(style: &mut egui::Style, dark: bool) {
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
     // Also the rail of sliders and the box of check marks.
-    w.inactive.bg_fill = p.sunken;
+    w.inactive.bg_fill = p.line;
     w.inactive.weak_bg_fill = p.button;
     w.inactive.bg_stroke = Stroke::new(1.0, p.line);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
-    w.hovered.bg_fill = p.button_hover;
+    w.hovered.bg_fill = p.accent;
     w.hovered.weak_bg_fill = p.button_hover;
     w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
     w.hovered.fg_stroke = Stroke::new(1.5, p.text);
