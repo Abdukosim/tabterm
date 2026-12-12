@@ -148,59 +148,60 @@ struct Palette {
 }
 
 fn palette(dark: bool) -> Palette {
+    // Colours of the KDE Breeze themes, so tabterm sits well on a Qt desktop.
     let c = |r, g, b| Color32::from_rgb(r, g, b);
     if dark {
         Palette {
-            panel: c(0x1f, 0x22, 0x28),
-            window: c(0x26, 0x2a, 0x32),
-            sunken: c(0x16, 0x18, 0x1d),
-            faint: c(0x2a, 0x2f, 0x38),
-            text: c(0xdb, 0xdf, 0xe7),
-            weak_text: c(0x8f, 0x98, 0xa8),
-            line: c(0x38, 0x3e, 0x4a),
-            button: c(0x30, 0x35, 0x40),
-            button_hover: c(0x3a, 0x41, 0x4f),
-            accent: c(0x4f, 0x8f, 0xf7),
+            panel: c(0x31, 0x36, 0x3b),
+            window: c(0x31, 0x36, 0x3b),
+            sunken: c(0x23, 0x26, 0x29),
+            faint: c(0x2a, 0x2e, 0x32),
+            text: c(0xef, 0xf0, 0xf1),
+            weak_text: c(0xa1, 0xa9, 0xb1),
+            line: c(0x4d, 0x54, 0x5b),
+            button: c(0x3b, 0x42, 0x48),
+            button_hover: c(0x44, 0x4b, 0x52),
+            accent: c(0x3d, 0xae, 0xe9),
         }
     } else {
         Palette {
-            panel: c(0xf4, 0xf5, 0xf8),
-            window: c(0xff, 0xff, 0xff),
-            sunken: c(0xe6, 0xe9, 0xef),
-            faint: c(0xec, 0xee, 0xf3),
-            text: c(0x1f, 0x24, 0x30),
-            weak_text: c(0x6a, 0x72, 0x82),
-            line: c(0xd3, 0xd8, 0xe1),
-            button: c(0xff, 0xff, 0xff),
-            button_hover: c(0xe8, 0xee, 0xfb),
-            accent: c(0x25, 0x63, 0xeb),
+            panel: c(0xef, 0xf0, 0xf1),
+            window: c(0xef, 0xf0, 0xf1),
+            sunken: c(0xfc, 0xfc, 0xfc),
+            faint: c(0xe5, 0xe7, 0xe9),
+            text: c(0x23, 0x26, 0x29),
+            weak_text: c(0x6b, 0x73, 0x7b),
+            line: c(0xbc, 0xc0, 0xc4),
+            button: c(0xf4, 0xf5, 0xf6),
+            button_hover: c(0xe3, 0xf1, 0xfa),
+            accent: c(0x3d, 0xae, 0xe9),
         }
     }
 }
 
-/// The look of tabterm: calm colours, round corners, room to breathe.
+/// The look of tabterm: flat and square like a Qt (KDE Breeze) application.
 pub fn style_interface(style: &mut egui::Style, dark: bool) {
     use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
     let p = palette(dark);
 
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 4.0);
-    style.spacing.interact_size.y = 26.0;
-    style.spacing.menu_margin = Margin::symmetric(6, 6);
-    style.spacing.window_margin = Margin::same(16);
+    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+    style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    style.spacing.interact_size.y = 24.0;
+    style.spacing.menu_margin = Margin::symmetric(2, 2);
+    style.spacing.window_margin = Margin::same(10);
     style.spacing.indent = 16.0;
     style.spacing.scroll.bar_width = 8.0;
 
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(20.0, FontFamily::Proportional),
+        FontId::new(17.0, FontFamily::Proportional),
     );
     style
         .text_styles
-        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+        .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(14.0, FontFamily::Proportional),
+        FontId::new(13.0, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Small,
@@ -214,25 +215,25 @@ pub fn style_interface(style: &mut egui::Style, dark: bool) {
     v.faint_bg_color = p.faint;
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.line);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(3);
+    v.menu_corner_radius = CornerRadius::same(2);
     v.window_shadow = egui::Shadow {
-        offset: [0, 8],
-        blur: 24,
+        offset: [0, 2],
+        blur: 10,
         spread: 0,
         color: Color32::from_black_alpha(if dark { 120 } else { 50 }),
     };
     v.popup_shadow = egui::Shadow {
-        offset: [0, 4],
-        blur: 14,
+        offset: [0, 1],
+        blur: 6,
         spread: 0,
         color: Color32::from_black_alpha(if dark { 110 } else { 40 }),
     };
     v.selection.bg_fill = p.accent;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.text_cursor.stroke = Stroke::new(2.0, p.accent);
+    v.text_cursor.stroke = Stroke::new(1.5, p.accent);
 
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(3);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.panel;
     w.noninteractive.weak_bg_fill = p.panel;
