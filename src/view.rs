@@ -181,53 +181,6 @@ pub fn show(
         ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
     }
 
-    // Scroll bar of the scrollback: drag the thumb or click the track.
-    {
-        let (history, offset) = {
-            let term = terminal.screen();
-            (term.grid().history_size(), term.grid().display_offset())
-        };
-        if history > 0 {
-            let track = Rect::from_min_max(
-                Pos2::new(rect.max.x - 10.0, rect.min.y + 2.0),
-                Pos2::new(rect.max.x - 2.0, rect.max.y - 2.0),
-            );
-            let rows = size.rows as f32;
-            let thumb_h = (track.height() * rows / (rows + history as f32)).max(24.0);
-            let room = (track.height() - thumb_h).max(1.0);
-            let bar = ui.interact(
-                track,
-                response.id.with("scrollbar"),
-                Sense::click_and_drag(),
-            );
-            if let Some(pos) = bar.interact_pointer_pos() {
-                let fraction = ((pos.y - track.top() - thumb_h / 2.0) / room).clamp(0.0, 1.0);
-                let target = ((1.0 - fraction) * history as f32).round() as i32;
-                terminal
-                    .screen()
-                    .scroll_display(Scroll::Delta(target - offset as i32));
-            }
-            let offset = terminal.screen().grid().display_offset();
-            let top = track.top() + (1.0 - offset as f32 / history as f32) * room;
-            let visuals = ui.visuals();
-            let color = if bar.hovered() || bar.dragged() {
-                visuals.widgets.hovered.bg_stroke.color
-            } else {
-                visuals.widgets.inactive.bg_stroke.color
-            };
-            let painter = ui.painter();
-            painter.rect_filled(track, 3.0, Color32::from_white_alpha(10));
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(track.left(), top),
-                    Vec2::new(track.width(), thumb_h),
-                ),
-                3.0,
-                color,
-            );
-        }
-    }
-
     // Wheel: scrollback, or arrow keys inside full screen programs.
     if response.hovered() {
         let delta = ui.input(|i| i.smooth_scroll_delta().y);
@@ -315,6 +268,53 @@ pub fn show(
     }
 
     draw(ui, terminal, scheme, inner, rect, cell, &font, focused);
+    // After the drawing, so that the terminal's background does not cover it.
+    // Scroll bar of the scrollback: drag the thumb or click the track.
+    {
+        let (history, offset) = {
+            let term = terminal.screen();
+            (term.grid().history_size(), term.grid().display_offset())
+        };
+        if history > 0 {
+            let track = Rect::from_min_max(
+                Pos2::new(rect.max.x - 10.0, rect.min.y + 2.0),
+                Pos2::new(rect.max.x - 2.0, rect.max.y - 2.0),
+            );
+            let rows = size.rows as f32;
+            let thumb_h = (track.height() * rows / (rows + history as f32)).max(24.0);
+            let room = (track.height() - thumb_h).max(1.0);
+            let bar = ui.interact(
+                track,
+                response.id.with("scrollbar"),
+                Sense::click_and_drag(),
+            );
+            if let Some(pos) = bar.interact_pointer_pos() {
+                let fraction = ((pos.y - track.top() - thumb_h / 2.0) / room).clamp(0.0, 1.0);
+                let target = ((1.0 - fraction) * history as f32).round() as i32;
+                terminal
+                    .screen()
+                    .scroll_display(Scroll::Delta(target - offset as i32));
+            }
+            let offset = terminal.screen().grid().display_offset();
+            let top = track.top() + (1.0 - offset as f32 / history as f32) * room;
+            let visuals = ui.visuals();
+            let color = if bar.hovered() || bar.dragged() {
+                visuals.widgets.hovered.bg_stroke.color
+            } else {
+                visuals.widgets.inactive.bg_stroke.color
+            };
+            let painter = ui.painter();
+            painter.rect_filled(track, 3.0, Color32::from_white_alpha(10));
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(track.left(), top),
+                    Vec2::new(track.width(), thumb_h),
+                ),
+                3.0,
+                color,
+            );
+        }
+    }
     output
 }
 
