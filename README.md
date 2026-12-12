@@ -160,6 +160,20 @@ Passwords are not included: they stay in KeePass. Import only adds what is
 missing and skips entries with unsafe host names; the location of the KeePass
 database on the new computer is kept.
 
+## Icons and font size
+
+Groups in the Session Manager have a coloured icon: choose the symbol and the colour in the group's "Name and Icon" dialog. You can also use your own pictures: Options > General > Icons imports PNG or SVG files (up to 1 MB each), one file or a whole folder, by path or by dropping them on the window. Imported icons are copied to an `icons` folder beside the sessions file.
+
+Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
+
+## Import from ~/.ssh/config
+
+File > "Import from ~/.ssh/config" adds the plain `Host` entries (HostName, User, Port, IdentityFile, ProxyJump, ForwardX11) to the group "ssh config". Patterns such as `Host *` are skipped, and hosts already present are not added twice.
+
+## Snippets
+
+Options > General > Snippets keeps commands you type often. The "Snippets" menu types the chosen one into the active terminal (with Enter, if you set so). Snippets are saved as plain text and are part of the exported settings, so do not put passwords in them.
+
 ## X11 forwarding
 
 Tick "Forward X11" in the session settings to run graphical programs of the

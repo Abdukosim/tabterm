@@ -2,15 +2,10 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, Color32, Sense, Stroke, StrokeKind, collapsing_header::CollapsingState};
 
 use crate::app::{Action, App};
-
-/// Icons offered for groups. All are part of egui's built-in fonts.
-pub const ICONS: &[&str] = &[
-    "📁", "🖥", "💻", "💾", "🌐", "📡", "🔒", "☁", "⭐", "⚙", "🔥", "🏠", "🔧", "📦", "🐧", "⚠",
-    "🔌", "📊",
-];
+use crate::icons::{self, Look};
 
 /// Marks a drag of the selected sessions.
 struct Dragged;
@@ -138,23 +133,40 @@ impl App {
                 continue;
             }
             let name = folder.rsplit('/').next().unwrap_or(folder);
-            let icon = self
+            let look = self
                 .store
                 .icons
                 .get(folder)
-                .map_or(ICONS[0], String::as_str);
-            let header = egui::CollapsingHeader::new(format!("{icon} {name}"))
-                .id_salt(folder)
-                .default_open(true)
-                .open(filtering.then_some(true))
-                .show(ui, |ui| {
-                    self.tree(ui, folder, folders, visible, filtering, order, actions)
-                });
-            if drop_target(ui, &header.header_response) {
+                .map(|t| Look::parse(t))
+                .unwrap_or_default();
+            let size = self.settings.list_font_size;
+            let icon_dir = icons::dir_of(&self.path);
+            let id = ui.make_persistent_id(("folder", folder));
+            let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+            if filtering {
+                state.set_open(true);
+            }
+            let header = state.show_header(ui, |ui| {
+                look.show(ui, &icon_dir, size + 2.0);
+                ui.add(egui::Label::new(egui::RichText::new(name).size(size)).selectable(false));
+            });
+            let (_, head, _) = header
+                .body(|ui| self.tree(ui, folder, folders, visible, filtering, order, actions));
+            // The whole row (not the arrow) toggles, takes drops and has a menu.
+            let mut rect = head.response.rect;
+            rect.min.x += size + 4.0;
+            rect.max.x = ui.max_rect().max.x;
+            let row = ui.interact(rect, id.with("row"), Sense::click());
+            if row.clicked() {
+                let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+                state.toggle(ui);
+                state.store(ui.ctx());
+            }
+            if drop_target(ui, &row) {
                 let moved = self.selected.iter().copied().collect();
                 actions.push(Action::Move(moved, folder.clone()));
             }
-            header.header_response.context_menu(|ui| {
+            row.context_menu(|ui| {
                 if ui.button("New Session…").clicked() {
                     actions.push(Action::New(folder.clone()));
                 }
@@ -179,9 +191,26 @@ impl App {
         for i in here {
             order.push(i);
             let session = self.store.sessions[i].clone();
+            let open = self.tabs.iter().any(|t| {
+                t.session.name == session.name && t.session.host == session.host && t.is_running()
+            });
+            let size = self.settings.list_font_size;
+            let font = egui::FontId::proportional(size);
+            let mut job = egui::text::LayoutJob::default();
+            let dot = if open {
+                Color32::from_rgb(0x3f, 0xb9, 0x50)
+            } else {
+                Color32::from_rgb(0x3d, 0xae, 0xe9)
+            };
+            job.append("🖥 ", 0.0, egui::TextFormat::simple(font.clone(), dot));
+            job.append(
+                &session.name,
+                0.0,
+                egui::TextFormat::simple(font, Color32::PLACEHOLDER),
+            );
             let response = ui
                 .add(
-                    egui::Button::selectable(self.selected.contains(&i), &session.name)
+                    egui::Button::selectable(self.selected.contains(&i), job)
                         .sense(Sense::click_and_drag()),
                 )
                 .on_hover_text(format!("{}:{}", session.host, session.port));
@@ -272,7 +301,7 @@ mod tests {
 
         let definitions = egui::FontDefinitions::default();
         let fonts = &definitions.families[&egui::FontFamily::Proportional];
-        let missing: Vec<&&str> = ICONS
+        let missing: Vec<&&str> = crate::icons::GLYPHS
             .iter()
             .chain(&["⬆", "⟳", "➡", "⬅", "📄", "×"])
             .filter(|s| {

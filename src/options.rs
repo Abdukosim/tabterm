@@ -19,6 +19,8 @@ pub enum Page {
     MasterPassword,
     Credentials,
     Backup,
+    Icons,
+    Snippets,
     Appearance,
     Logging,
     SshOptions,
@@ -35,6 +37,8 @@ const TREE: [(&str, &[(Page, &str)]); 4] = [
             (Page::MasterPassword, "Master Password"),
             (Page::Credentials, "Credentials (KeePass)"),
             (Page::Backup, "Export / Import"),
+            (Page::Icons, "Icons"),
+            (Page::Snippets, "Snippets"),
         ],
     ),
     (
@@ -215,6 +219,8 @@ impl App {
                                 Page::Backup => {
                                     self.page_backup(ui, &mut state.export, &mut state.import)
                                 }
+                                Page::Icons => self.page_icons(ui),
+                                Page::Snippets => self.page_snippets(ui),
                                 Page::Appearance => self.page_appearance(ui),
                                 Page::Logging => self.page_logging(ui),
                                 Page::SshOptions => self.page_ssh(ui),
@@ -760,6 +766,120 @@ impl App {
         }
     }
 
+    fn page_snippets(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Snippets");
+        ui.label(
+            "Commands you use often. Pick one in the Snippets menu to type it into the \
+             active terminal. They are saved as plain text: do not put passwords here.",
+        );
+        ui.add_space(6.0);
+        let mut remove = None;
+        for (i, snippet) in self.settings.snippets.iter_mut().enumerate() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut snippet.name)
+                            .hint_text("Name")
+                            .desired_width(200.0),
+                    );
+                    ui.checkbox(&mut snippet.enter, "Press Enter");
+                    if ui.button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.add(
+                    egui::TextEdit::multiline(&mut snippet.text)
+                        .hint_text("Command")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        }
+        if let Some(i) = remove {
+            self.settings.snippets.remove(i);
+        }
+        if ui.button("Add").clicked() {
+            self.settings.snippets.push(Default::default());
+        }
+    }
+
+    fn page_icons(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Icons");
+        ui.label(
+            "Import PNG or SVG pictures (up to 1 MB each) to use as group icons. \
+             Drop files or a folder on this window, or type a path.",
+        );
+        ui.add_space(6.0);
+        let dir = crate::icons::dir_of(&self.path);
+        let note_id = ui.make_persistent_id("icons note");
+        let path_id = ui.make_persistent_id("icons path");
+        let mut note: String = ui.data(|d| d.get_temp(note_id)).unwrap_or_default();
+        let mut typed: String = ui.data(|d| d.get_temp(path_id)).unwrap_or_default();
+
+        let mut sources: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut typed)
+                    .hint_text("File or folder with icons")
+                    .desired_width(330.0),
+            );
+            if ui.button("Import").clicked() && !typed.trim().is_empty() {
+                sources.push(std::path::PathBuf::from(typed.trim()));
+                typed.clear();
+            }
+        });
+        for source in sources {
+            note = match crate::icons::import(&dir, &source) {
+                Ok(1) => "Imported 1 icon.".to_string(),
+                Ok(n) => format!("Imported {n} icons."),
+                Err(e) => format!("{e:#}"),
+            };
+        }
+        if !note.is_empty() {
+            ui.weak(&note);
+        }
+        ui.add_space(6.0);
+        let icons = crate::icons::list(&dir);
+        if icons.is_empty() {
+            ui.weak("No imported icons yet.");
+        }
+        let mut remove = None;
+        egui::Grid::new("imported icons")
+            .num_columns(3)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                for name in &icons {
+                    crate::icons::image(ui, &dir, name, 28.0);
+                    ui.label(name);
+                    if ui.button("Remove").clicked() {
+                        remove = Some(name.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(name) = remove {
+            crate::icons::remove(&dir, &name);
+            // A group that used it goes back to the default.
+            self.store
+                .icons
+                .retain(|_, look| look.as_str() != format!("img:{name}"));
+            self.save();
+            note = format!("Removed {name}.");
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(note_id, note);
+            d.insert_temp(path_id, typed);
+        });
+    }
+
     fn page_appearance(&mut self, ui: &mut egui::Ui) {
         page_title(ui, "Appearance");
         self.fonts
@@ -790,6 +910,15 @@ impl App {
                 ui.end_row();
                 ui.label("Size");
                 ui.add(egui::Slider::new(&mut self.settings.font_size, 8.0..=32.0).step_by(1.0));
+                ui.end_row();
+                ui.label("Interface text");
+                ui.add(egui::Slider::new(&mut self.settings.ui_font_size, 9.0..=24.0).step_by(1.0))
+                    .on_hover_text("Menus, toolbar and dialogs");
+                ui.end_row();
+                ui.label("Session list text");
+                ui.add(
+                    egui::Slider::new(&mut self.settings.list_font_size, 9.0..=24.0).step_by(1.0),
+                );
                 ui.end_row();
                 ui.label("Colors");
                 egui::ComboBox::from_id_salt("scheme")
@@ -829,7 +958,9 @@ impl App {
         if self.settings.font != before.font {
             self.apply_font(ui.ctx());
         }
-        if self.settings.dark_interface != before.dark_interface {
+        if self.settings.dark_interface != before.dark_interface
+            || self.settings.ui_font_size != before.ui_font_size
+        {
             self.apply_theme(ui.ctx());
         }
     }

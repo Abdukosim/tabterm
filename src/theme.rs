@@ -180,13 +180,13 @@ fn palette(dark: bool) -> Palette {
 }
 
 /// The look of tabterm: flat and square like a Qt (KDE Breeze) application.
-pub fn style_interface(style: &mut egui::Style, dark: bool) {
+pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
     let p = palette(dark);
 
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
-    style.spacing.interact_size.y = 24.0;
+    style.spacing.interact_size.y = (size + 11.0).max(22.0);
     style.spacing.menu_margin = Margin::symmetric(2, 2);
     style.spacing.window_margin = Margin::same(10);
     style.spacing.indent = 16.0;
@@ -196,18 +196,18 @@ pub fn style_interface(style: &mut egui::Style, dark: bool) {
 
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(17.0, FontFamily::Proportional),
+        FontId::new(size + 4.0, FontFamily::Proportional),
     );
     style
         .text_styles
-        .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+        .insert(TextStyle::Body, FontId::new(size, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(13.0, FontFamily::Proportional),
+        FontId::new(size, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::new(12.0, FontFamily::Proportional),
+        FontId::new((size - 1.0).max(8.0), FontFamily::Proportional),
     );
 
     let v = &mut style.visuals;

@@ -5,8 +5,8 @@ use zeroize::Zeroizing;
 
 use crate::app::{Action, App, Content};
 use crate::config::{Session, normalize_folder};
+use crate::icons::{self, Glyph, Look};
 use crate::keystore::KeePass;
-use crate::manager::ICONS;
 use crate::options::OptionsState;
 use crate::{ssh, view};
 
@@ -249,19 +249,68 @@ impl App {
                     if ui.memory(|m| m.focused().is_none()) && !enter {
                         field.request_focus();
                     }
+                    let mut look = Look::parse(icon);
+                    let icon_dir = icons::dir_of(&self.path);
                     ui.label("Icon");
                     ui.horizontal_wrapped(|ui| {
-                        for (n, choice) in ICONS.iter().enumerate() {
-                            let chosen = icon == choice || (icon.is_empty() && n == 0);
-                            let button = egui::Button::selectable(
-                                chosen,
-                                egui::RichText::new(*choice).size(20.0),
-                            );
-                            if ui.add(button).clicked() {
-                                *icon = choice.to_string();
+                        let color = match look.glyph {
+                            Glyph::Char(_) => look.color,
+                            Glyph::Image(_) => Look::default().color,
+                        };
+                        for choice in icons::GLYPHS {
+                            let chosen = look.glyph == Glyph::Char((*choice).to_string());
+                            let text = egui::RichText::new(*choice).size(20.0).color(color);
+                            if ui.add(egui::Button::selectable(chosen, text)).clicked() {
+                                look.glyph = Glyph::Char((*choice).to_string());
+                                look.color = color;
                             }
                         }
                     });
+                    ui.label("Color");
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, color) in icons::COLORS {
+                            let chosen =
+                                look.color == *color && matches!(look.glyph, Glyph::Char(_));
+                            let (rect, response) = ui
+                                .allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                            ui.painter().rect_filled(rect.shrink(2.0), 3.0, *color);
+                            if chosen {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    3.0,
+                                    egui::Stroke::new(2.0, ui.visuals().text_color()),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if response.on_hover_text(*label).clicked() {
+                                look.color = *color;
+                                if matches!(look.glyph, Glyph::Image(_)) {
+                                    look.glyph = Look::default().glyph;
+                                }
+                            }
+                        }
+                    });
+                    let imported = icons::list(&icon_dir);
+                    if imported.is_empty() {
+                        ui.weak("Your own PNG or SVG icons: Options > Icons.");
+                    } else {
+                        ui.label("Imported");
+                        ui.horizontal_wrapped(|ui| {
+                            for name in &imported {
+                                let chosen = look.glyph == Glyph::Image(name.clone());
+                                let picture = egui::Image::new(format!(
+                                    "file://{}",
+                                    icon_dir.join(name).display()
+                                ))
+                                .fit_to_exact_size(egui::vec2(22.0, 22.0));
+                                let button = egui::Button::image(picture).selected(chosen);
+                                if ui.add(button).on_hover_text(name).clicked() {
+                                    look.glyph = Glyph::Image(name.clone());
+                                }
+                            }
+                        });
+                    }
+                    *icon = look.to_text();
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() || enter {
                             let new = normalize_folder(name);
@@ -275,7 +324,7 @@ impl App {
                                         self.store.move_sessions(members, &new);
                                     }
                                 }
-                                if icon.is_empty() || icon == ICONS[0] {
+                                if Look::parse(icon) == Look::default() {
                                     self.store.icons.remove(&new);
                                 } else {
                                     self.store.icons.insert(new, icon.clone());

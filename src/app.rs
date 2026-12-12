@@ -103,6 +103,8 @@ pub enum Action {
     DeleteFolder(String),
     QuickConnect,
     Import,
+    ImportSshConfig,
+    Snippet(usize),
     CloseTab(u64),
     Reconnect,
     Disconnect,
@@ -227,6 +229,7 @@ impl App {
         if app.settings.check_updates {
             app.start_update_check(&cc.egui_ctx, false);
         }
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
         app.apply_font(&cc.egui_ctx);
         // The list of installed fonts is only needed in the options.
@@ -240,9 +243,10 @@ impl App {
         } else {
             egui::ThemePreference::Light
         });
+        let size = self.settings.ui_font_size.clamp(8.0, 32.0);
         ctx.all_styles_mut(|style| {
             let dark = style.visuals.dark_mode;
-            theme::style_interface(style, dark);
+            theme::style_interface(style, dark, size);
         });
     }
 
@@ -672,6 +676,42 @@ impl App {
                 };
                 self.dialog = Some(Dialog::Message(message));
             }
+            Action::ImportSshConfig => {
+                let message = match crate::sshconfig::default_path() {
+                    Some(path) => match crate::sshconfig::import(&mut self.store, &path) {
+                        Ok(r) => {
+                            self.clear_selection();
+                            self.save();
+                            format!(
+                                "Imported {} host(s) from {}, skipped {}.",
+                                r.added,
+                                path.display(),
+                                r.skipped
+                            )
+                        }
+                        Err(e) => format!("No hosts imported: {e:#}"),
+                    },
+                    None => "No home folder found.".into(),
+                };
+                self.dialog = Some(Dialog::Message(message));
+            }
+            Action::Snippet(i) => {
+                if let (
+                    Some(snippet),
+                    Some(Content::Shell {
+                        terminal: Ok(t), ..
+                    }),
+                ) = (
+                    self.settings.snippets.get(i),
+                    self.tabs.get(self.active).map(|t| &t.content),
+                ) {
+                    let mut text = snippet.text.replace("\r\n", "\n").replace('\n', "\r");
+                    if snippet.enter && !text.ends_with('\r') {
+                        text.push('\r');
+                    }
+                    t.send(text.into_bytes());
+                }
+            }
             Action::CloseTab(id) => {
                 if self.tabs.iter().any(|t| t.id == id && t.is_running()) {
                     self.dialog = Some(Dialog::CloseTab(id));
@@ -727,6 +767,9 @@ impl App {
                 ui.separator();
                 if ui.button("Import PuTTY Sessions").clicked() {
                     actions.push(Action::Import);
+                }
+                if ui.button("Import from ~/.ssh/config").clicked() {
+                    actions.push(Action::ImportSshConfig);
                 }
                 ui.separator();
                 if ui.button("Exit").clicked() {
@@ -787,6 +830,32 @@ impl App {
                     actions.push(Action::Options(Page::Backup));
                 }
             });
+            ui.menu_button("Snippets", |ui| {
+                let can_send = matches!(
+                    self.tabs.get(self.active).map(|t| &t.content),
+                    Some(Content::Shell {
+                        terminal: Ok(_),
+                        ..
+                    })
+                );
+                for (i, snippet) in self.settings.snippets.iter().enumerate() {
+                    if ui
+                        .add_enabled(can_send, egui::Button::new(&snippet.name))
+                        .on_hover_text(&snippet.text)
+                        .clicked()
+                    {
+                        actions.push(Action::Snippet(i));
+                        ui.close();
+                    }
+                }
+                if self.settings.snippets.is_empty() {
+                    ui.weak("No snippets yet.");
+                }
+                ui.separator();
+                if ui.button("Edit Snippets…").clicked() {
+                    actions.push(Action::Options(Page::Snippets));
+                }
+            });
             ui.menu_button("Help", |ui| {
                 if ui.button("About tabterm").clicked() {
                     actions.push(Action::About);
@@ -797,11 +866,18 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // Flat icon buttons; the tooltip names the command.
-        fn tool(ui: &mut egui::Ui, icon: &str, tip: &str, enabled: bool) -> bool {
-            let text = egui::RichText::new(icon).size(16.0);
+        fn tool(
+            ui: &mut egui::Ui,
+            icon: &str,
+            color: Color32,
+            size: f32,
+            tip: &str,
+            enabled: bool,
+        ) -> bool {
+            let text = egui::RichText::new(icon).size(size).color(color);
             let button = egui::Button::new(text)
                 .frame(false)
-                .min_size(egui::vec2(26.0, 24.0));
+                .min_size(egui::vec2(size + 10.0, size + 8.0));
             ui.add_enabled(enabled, button).on_hover_text(tip).clicked()
         }
         ui.horizontal(|ui| {
@@ -820,25 +896,37 @@ impl App {
                 .map(|t| t.session.clone())
                 .or_else(|| selected.first().cloned());
 
-            if tool(ui, "⚡", "Quick Connect…", true) {
+            let size = self.settings.ui_font_size + 3.0;
+            let amber = Color32::from_rgb(0xe5, 0xa5, 0x0a);
+            let green = Color32::from_rgb(0x3f, 0xb9, 0x50);
+            let sky = Color32::from_rgb(0x3d, 0xae, 0xe9);
+            let gray = Color32::from_rgb(0x8b, 0x94, 0x9e);
+            if tool(ui, "⚡", amber, size, "Quick Connect…", true) {
                 actions.push(Action::QuickConnect);
             }
-            if tool(ui, "▶", "Connect selected session", !selected.is_empty()) {
+            if tool(
+                ui,
+                "▶",
+                green,
+                size,
+                "Connect selected session",
+                !selected.is_empty(),
+            ) {
                 actions.push(Action::Connect(selected.clone()));
             }
-            if tool(ui, "⟳", "Reconnect", dropped) {
+            if tool(ui, "⟳", sky, size, "Reconnect", dropped) {
                 actions.push(Action::Reconnect);
             }
-            if tool(ui, "⏹", "Disconnect", alive) {
+            if tool(ui, "⏹", RED, size, "Disconnect", alive) {
                 actions.push(Action::Disconnect);
             }
             ui.separator();
-            if tool(ui, "📁", "Open SFTP", target.is_some())
+            if tool(ui, "📁", amber, size, "Open SFTP", target.is_some())
                 && let Some(session) = target
             {
                 actions.push(Action::Files(session));
             }
-            if tool(ui, "⚙", "Global Options", true) {
+            if tool(ui, "⚙", gray, size, "Global Options", true) {
                 actions.push(Action::Options(Page::Credentials));
             }
             ui.add_space(8.0);

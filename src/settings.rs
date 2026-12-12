@@ -46,6 +46,26 @@ impl ProxyKind {
     }
 }
 
+/// A saved command that can be sent to the active terminal.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snippet {
+    pub name: String,
+    pub text: String,
+    /// Press Enter after the text.
+    pub enter: bool,
+}
+
+impl Default for Snippet {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            text: String::new(),
+            enter: true,
+        }
+    }
+}
+
 /// A proxy server that sessions can go through.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,6 +108,8 @@ pub struct Settings {
     /// Old key exchange, ciphers and host keys for every session.
     pub legacy_ssh: bool,
     pub proxies: Vec<Proxy>,
+    /// Commands for the Snippets menu. Saved as plain text: no passwords here.
+    pub snippets: Vec<Snippet>,
     /// Tag given to passwords saved by tabterm and searched by "Enter host".
     pub keepass_tag: String,
     /// Try the master password on the KeePass database too.
@@ -102,6 +124,10 @@ pub struct Settings {
     pub log_keep_days: u32,
     /// Lines of history kept on screen per tab.
     pub scrollback: u32,
+    /// Size of the text of menus, toolbar and dialogs.
+    pub ui_font_size: f32,
+    /// Size of the text in the Session Manager.
+    pub list_font_size: f32,
 }
 
 impl Default for Settings {
@@ -116,6 +142,7 @@ impl Default for Settings {
             sidebar_pinned: true,
             legacy_ssh: false,
             proxies: Vec::new(),
+            snippets: Vec::new(),
             keepass_tag: "tabterm".into(),
             master_opens_keepass: true,
             check_updates: true,
@@ -124,6 +151,8 @@ impl Default for Settings {
             log_max_mb: 5,
             log_keep_days: 7,
             scrollback: 5000,
+            ui_font_size: 13.0,
+            list_font_size: 13.0,
         }
     }
 }
