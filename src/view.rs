@@ -276,9 +276,14 @@ pub fn show(
             (term.grid().history_size(), term.grid().display_offset())
         };
         if history > 0 {
-            let track = Rect::from_min_max(
-                Pos2::new(rect.max.x - 10.0, rect.min.y + 2.0),
+            const ARROW: f32 = 14.0;
+            let column = Rect::from_min_max(
+                Pos2::new(rect.max.x - 12.0, rect.min.y + 2.0),
                 Pos2::new(rect.max.x - 2.0, rect.max.y - 2.0),
+            );
+            let track = Rect::from_min_max(
+                Pos2::new(column.left(), column.top() + ARROW),
+                Pos2::new(column.right(), column.bottom() - ARROW),
             );
             let rows = size.rows as f32;
             let thumb_h = (track.height() * rows / (rows + history as f32)).max(24.0);
@@ -294,6 +299,48 @@ pub fn show(
                 terminal
                     .screen()
                     .scroll_display(Scroll::Delta(target - offset as i32));
+            }
+            // The arrows move one line; held down they repeat.
+            for (up, arrow_rect) in [
+                (
+                    true,
+                    Rect::from_min_size(column.min, Vec2::new(column.width(), ARROW)),
+                ),
+                (
+                    false,
+                    Rect::from_min_size(
+                        Pos2::new(column.left(), column.bottom() - ARROW),
+                        Vec2::new(column.width(), ARROW),
+                    ),
+                ),
+            ] {
+                let arrow = ui.interact(
+                    arrow_rect,
+                    response.id.with(("scroll arrow", up)),
+                    Sense::click(),
+                );
+                if arrow.is_pointer_button_down_on() {
+                    let line = if up { 1 } else { -1 };
+                    terminal.screen().scroll_display(Scroll::Delta(line));
+                    ui.request_repaint();
+                }
+                let visuals = ui.visuals();
+                let color = if arrow.hovered() {
+                    visuals.widgets.hovered.bg_stroke.color
+                } else {
+                    visuals.weak_text_color()
+                };
+                let c = arrow_rect.center();
+                let tip = if up { -3.0 } else { 3.0 };
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(c.x, c.y + tip),
+                        Pos2::new(c.x - 3.5, c.y - tip),
+                        Pos2::new(c.x + 3.5, c.y - tip),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
             }
             let offset = terminal.screen().grid().display_offset();
             let top = track.top() + (1.0 - offset as f32 / history as f32) * room;

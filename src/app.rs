@@ -479,12 +479,16 @@ impl App {
 
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let offer = self.offer(session);
-        let envs = offer.as_ref().map_or(&[][..], Offer::envs);
+        let mut envs = offer.as_ref().map_or(&[][..], Offer::envs).to_vec();
+        if session.x11 && cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
+            // The usual address of VcXsrv and X410.
+            envs.push(("DISPLAY".into(), "localhost:0.0".into()));
+        }
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
         let log = self.log_config(session);
         let terminal = self.effective(session).and_then(|session| {
             ssh::args(&session)
-                .and_then(|args| Terminal::spawn("ssh", &args, envs, scrollback, log, ctx.clone()))
+                .and_then(|args| Terminal::spawn("ssh", &args, &envs, scrollback, log, ctx.clone()))
                 .map_err(|e| format!("{e:#}"))
         });
         Content::Shell {
@@ -1091,6 +1095,10 @@ impl App {
             if s.legacy_algorithms || self.settings.legacy_ssh {
                 ui.separator();
                 ui.label("legacy algorithms");
+            }
+            if s.x11 {
+                ui.separator();
+                ui.label("X11");
             }
             if let Content::Shell {
                 terminal: Ok(t), ..

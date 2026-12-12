@@ -76,13 +76,18 @@ the desktop.
 | F5 | Upload or download |
 | F2 / F7 | Rename / new folder |
 | F8 or Delete | Delete |
+| F3 / F4 | View (read-only) / edit a text file |
 | F9 | Permissions (server) |
 | Ctrl+A / Ctrl+R / Ctrl+T | Select all / refresh / terminal |
 
+Double-click on a file (or F4) opens it in the built-in editor: UTF-8 text up to
+2 MB, on the server or on this computer. Ctrl+S saves it back, with its line
+ends and rights kept. F3 opens it read-only.
+
 Deleting on the server removes folders with their contents and cannot be
 undone. Deleting on this computer moves to the recycle bin. Cancelling a
-transfer closes the connection; use Reconnect. There is no built-in editor or
-folder synchronisation yet.
+transfer closes the connection; use Reconnect. There is no folder
+synchronisation yet.
 
 SFTP runs over the same `ssh` client. When it needs a password, passphrase or
 host key confirmation, tabterm shows a small window (`SSH_ASKPASS`, which needs
@@ -146,6 +151,13 @@ settings to one JSON file, optionally encrypted with its own password.
 Passwords are not included: they stay in KeePass. Import only adds what is
 missing and skips entries with unsafe host names; the location of the KeePass
 database on the new computer is kept.
+
+## X11 forwarding
+
+Tick "Forward X11" in the session settings to run graphical programs of the
+server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). Linux needs
+nothing more. On Windows start an X server first (VcXsrv or X410); tabterm uses
+`localhost:0.0` as the display when `DISPLAY` is not set. SFTP never forwards.
 
 ## Session logs
 

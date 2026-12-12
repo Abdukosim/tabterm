@@ -45,6 +45,29 @@ const READ_WINDOW: usize = 32;
 const WRITE_WINDOW: usize = 16;
 const MAX_PACKET: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
+/// The largest file that the built-in viewer and editor open.
+pub const EDIT_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// A folder for temporary files that only this user can enter.
+fn private_temp_dir() -> Result<std::path::PathBuf> {
+    use std::sync::atomic::AtomicU64;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tabterm-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&dir)
+        .with_context(|| format!("cannot create {}", dir.display()))?;
+    Ok(dir)
+}
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Attributes {
@@ -525,6 +548,37 @@ impl<R: Read, W: Write> Client<R, W> {
         self.close(&handle)
     }
 
+    /// Reads a small file into memory.
+    pub fn read_file(
+        &mut self,
+        remote: &str,
+        limit: u64,
+        progress: &mut Progress,
+    ) -> Result<Vec<u8>> {
+        let size = self.stat(remote)?.map_or(0, |a| a.size);
+        if size > limit {
+            bail!("the file is larger than {} MB", limit / (1024 * 1024));
+        }
+        let dir = private_temp_dir()?;
+        let temp = dir.join("file");
+        let result = self
+            .download_file(remote, &temp, progress)
+            .and_then(|()| std::fs::read(&temp).map_err(Into::into));
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    /// Replaces the contents of a remote file (its rights stay as they are).
+    pub fn write_file(&mut self, remote: &str, data: &[u8], progress: &mut Progress) -> Result<()> {
+        let dir = private_temp_dir()?;
+        let temp = dir.join("file");
+        let result = std::fs::write(&temp, data)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| self.upload_file(&temp, remote, progress));
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
     /// Downloads a file or a whole folder into `local_dir`.
     /// Returns the number of items skipped (links and unsafe names).
     pub fn download(
@@ -699,6 +753,37 @@ mod tests {
             .collect();
         assert_eq!(names, ["tree"]);
         assert!(client.list(&join(base, "missing")).is_err());
+
+        // The viewer and editor: read, replace, refuse big files.
+        let note = join(base, "note.txt");
+        std::fs::write(remote.join("note.txt"), "one\r\ntwo\r\n").unwrap();
+        assert_eq!(
+            client.read_file(&note, EDIT_LIMIT, &mut progress).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        client
+            .write_file(&note, b"changed\n", &mut progress)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(remote.join("note.txt")).unwrap(),
+            b"changed\n"
+        );
+        assert!(
+            client
+                .read_file(&join(base, "tree/big.bin"), EDIT_LIMIT, &mut progress)
+                .is_err()
+        );
+        assert!(
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|e| !e
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("tabterm-{}-", std::process::id()))),
+            "temporary files are removed"
+        );
+        std::fs::remove_file(remote.join("note.txt")).unwrap();
 
         let file = join(base, "tree/big.bin");
         client.set_permissions(&file, 0o600).unwrap();

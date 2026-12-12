@@ -35,11 +35,16 @@ pub enum Request {
     /// Folders go with everything in them.
     Delete(Vec<String>),
     Chmod(Vec<String>, u32),
+    /// The contents of a small file, for the viewer and editor.
+    Read(String),
+    /// New contents for a file.
+    Write(String, Vec<u8>),
 }
 
 pub enum Reply {
     Listing(String, Vec<Entry>),
     Progress(String, u64, u64),
+    Content(String, Vec<u8>),
     /// These targets exist; send the request again to overwrite them.
     Exists(Vec<String>, Request),
     Finished(String),
@@ -279,6 +284,14 @@ fn handle(
                 client.remove_all(path, &mut progress)?;
             }
             send(summary("Deleted", items.len(), 0));
+        }
+        Request::Read(path) => {
+            let data = client.read_file(&path, sftp::EDIT_LIMIT, &mut progress)?;
+            send(Reply::Content(path, data));
+        }
+        Request::Write(path, data) => {
+            client.write_file(&path, &data, &mut progress)?;
+            send(Reply::Finished(format!("Saved {path}")));
         }
         Request::Chmod(paths, mode) => {
             for path in &paths {

@@ -159,6 +159,21 @@ impl App {
                         &mut draft.legacy_algorithms,
                         "Allow legacy algorithms (old switches, less secure)",
                     );
+                    ui.checkbox(
+                        &mut draft.x11,
+                        "Forward X11 (run graphical programs through X.Org)",
+                    )
+                    .on_hover_text(
+                        "Needs an X server on this computer: Linux has one; on Windows \
+                         install VcXsrv or X410 and start it first.",
+                    );
+                    ui.add_enabled(
+                        draft.x11,
+                        egui::Checkbox::new(
+                            &mut draft.x11_trusted,
+                            "Trusted forwarding (ssh -Y): the server may use your X server freely",
+                        ),
+                    );
                     ui.separator();
                     self.password_section(
                         ui,

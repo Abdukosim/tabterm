@@ -26,6 +26,11 @@ pub struct Session {
     pub keepass_entry: String,
     /// Name of a proxy from the settings, empty for a direct connection.
     pub proxy: String,
+    /// Forward X11 (X.Org) so that graphical programs of the server open here.
+    pub x11: bool,
+    /// Trusted forwarding (`ssh -Y`): needed by some programs, but the server
+    /// then has full access to the local X server.
+    pub x11_trusted: bool,
     /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
     #[serde(skip)]
     pub proxy_command: String,
@@ -44,6 +49,8 @@ impl Default for Session {
             legacy_algorithms: false,
             keepass_entry: String::new(),
             proxy: String::new(),
+            x11: false,
+            x11_trusted: false,
             proxy_command: String::new(),
         }
     }

@@ -194,6 +194,9 @@ enum Command {
     Parent,
     Home,
     Open(String),
+    /// Show the file in the built-in viewer (read-only) or editor.
+    View,
+    Edit,
     Go(String),
     SelectAll,
     Invert,
@@ -223,6 +226,21 @@ enum Prompt {
     },
 }
 
+/// A text file open in the built-in viewer or editor.
+struct Editor {
+    side: Side,
+    path: String,
+    text: String,
+    /// What is stored (to see unsaved changes).
+    saved: String,
+    /// The file used Windows line ends; they are put back when saving.
+    crlf: bool,
+    editable: bool,
+    saving: bool,
+    error: String,
+    confirm_close: bool,
+}
+
 /// What was dragged from a pane.
 struct Dragged(Side);
 
@@ -240,6 +258,9 @@ pub struct SftpView {
     message: String,
     failed: bool,
     prompt: Option<Prompt>,
+    editor: Option<Editor>,
+    /// A file has been requested: (path, to edit).
+    reading: Option<(String, bool)>,
 }
 
 fn size_text(size: u64) -> String {
@@ -322,6 +343,8 @@ impl SftpView {
             message: "Connecting…".into(),
             failed: false,
             prompt: None,
+            editor: None,
+            reading: None,
         };
         view.read_local(local_dir);
         match Connection::open(session, offer, ctx.clone()) {
@@ -448,16 +471,38 @@ impl SftpView {
                     self.remote_dir = path;
                 }
                 Reply::Progress(name, done, total) => self.progress = Some((name, done, total)),
+                Reply::Content(path, data) => {
+                    self.message.clear();
+                    if let Some((wanted, edit)) = self.reading.take()
+                        && wanted == path
+                    {
+                        self.show_text(Side::Remote, path, data, edit);
+                    }
+                }
                 Reply::Exists(names, again) => {
                     self.progress = None;
                     self.prompt = Some(Prompt::Overwrite(names, again));
                 }
                 Reply::Finished(message) => {
+                    if let Some(editor) = &mut self.editor
+                        && editor.saving
+                    {
+                        editor.saving = false;
+                        editor.saved.clone_from(&editor.text);
+                        editor.error.clear();
+                    }
                     self.progress = None;
                     self.refresh();
                     self.message = message;
                 }
                 Reply::Failed(message) => {
+                    self.reading = None;
+                    if let Some(editor) = &mut self.editor
+                        && editor.saving
+                    {
+                        editor.saving = false;
+                        editor.error.clone_from(&message);
+                    }
                     // Part of a transfer or deletion may have happened.
                     if self.progress.take().is_some() {
                         self.refresh();
@@ -548,6 +593,9 @@ impl SftpView {
         let usable = side == Side::Local || self.ready();
         match command {
             Command::Copy => self.copy(side),
+            Command::View | Command::Edit if usable => {
+                self.open_file(side, matches!(command, Command::Edit));
+            }
             Command::Rename if usable => {
                 let pane = self.pane(side);
                 let one = pane.selected.len() == 1;
@@ -621,6 +669,190 @@ impl SftpView {
         }
     }
 
+    /// Opens the chosen file in the viewer or editor.
+    fn open_file(&mut self, side: Side, edit: bool) {
+        let pane = self.pane(side);
+        let Some(item) = pane.chosen().next().filter(|_| pane.selected.len() == 1) else {
+            self.message = "Choose one file".into();
+            return;
+        };
+        let (name, size, is_dir) = (item.name.clone(), item.size, item.is_dir);
+        if is_dir {
+            self.message = "Choose a file, not a folder".into();
+            return;
+        }
+        if size > sftp::EDIT_LIMIT {
+            self.fail(format!(
+                "{name} is larger than {} MB",
+                sftp::EDIT_LIMIT / (1024 * 1024)
+            ));
+            return;
+        }
+        match side {
+            Side::Local => {
+                let path = self.local_dir.join(&name);
+                match std::fs::read(&path) {
+                    Ok(data) => self.show_text(side, path.display().to_string(), data, edit),
+                    Err(e) => self.fail(format!("cannot read {name}: {e}")),
+                }
+            }
+            Side::Remote => {
+                let path = sftp::join(&self.remote_dir, &name);
+                self.reading = Some((path.clone(), edit));
+                self.message = format!("Reading {name}…");
+                self.send(Request::Read(path));
+            }
+        }
+    }
+
+    fn show_text(&mut self, side: Side, path: String, data: Vec<u8>, edit: bool) {
+        let Ok(text) = String::from_utf8(data) else {
+            self.fail(format!("{path} is not a UTF-8 text file"));
+            return;
+        };
+        let crlf = text.contains("\r\n");
+        let text = if crlf {
+            text.replace("\r\n", "\n")
+        } else {
+            text
+        };
+        self.editor = Some(Editor {
+            side,
+            path,
+            saved: text.clone(),
+            text,
+            crlf,
+            editable: edit,
+            saving: false,
+            error: String::new(),
+            confirm_close: false,
+        });
+    }
+
+    fn save_editor(&mut self, editor: &mut Editor) {
+        let mut text = editor.text.clone();
+        if editor.crlf {
+            text = text.replace('\n', "\r\n");
+        }
+        match editor.side {
+            Side::Local => match std::fs::write(&editor.path, text) {
+                Ok(()) => {
+                    editor.saved.clone_from(&editor.text);
+                    editor.error.clear();
+                    self.read_local(self.local_dir.clone());
+                }
+                Err(e) => editor.error = format!("cannot save: {e}"),
+            },
+            Side::Remote if self.ready() => {
+                editor.saving = true;
+                editor.error.clear();
+                self.send(Request::Write(editor.path.clone(), text.into_bytes()));
+            }
+            Side::Remote => editor.error = "The server is busy, try again in a moment.".into(),
+        }
+    }
+
+    fn show_editor(&mut self, ctx: &egui::Context) {
+        let Some(mut editor) = self.editor.take() else {
+            return;
+        };
+        let size = ctx.input(|i| i.viewport_rect().size());
+        let (mut save, mut close, mut discard) = (false, false, false);
+        if editor.editable
+            && !editor.saving
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
+        {
+            save = true;
+        }
+        let modal = egui::Modal::new(egui::Id::NULL.with("sftp editor")).show(ctx, |ui| {
+            let width = (size.x - 120.0).clamp(300.0, 1100.0);
+            let height = (size.y - 220.0).clamp(150.0, 800.0);
+            ui.set_width(width);
+            let dirty = editor.text != editor.saved;
+            ui.horizontal(|ui| {
+                let mode = if editor.editable { "Edit" } else { "View" };
+                let mark = if dirty { " *" } else { "" };
+                ui.label(egui::RichText::new(format!("{mode}: {}{mark}", editor.path)).strong());
+            });
+            ui.horizontal(|ui| {
+                if editor.editable {
+                    let can = dirty && !editor.saving;
+                    if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
+                        save = true;
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                if editor.saving {
+                    ui.label("Saving…");
+                } else if editor.editable {
+                    ui.weak("Ctrl+S saves");
+                } else {
+                    ui.weak("read-only");
+                }
+            });
+            if !editor.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &editor.error);
+            }
+            if editor.confirm_close {
+                ui.horizontal(|ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Unsaved changes.");
+                    if ui.button("Discard").clicked() {
+                        discard = true;
+                    }
+                    if ui.button("Keep editing").clicked() {
+                        editor.confirm_close = false;
+                    }
+                });
+            }
+            ui.separator();
+            egui::ScrollArea::both()
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let rows = (height / 16.0) as usize;
+                    if editor.editable {
+                        ui.add_enabled(
+                            !editor.saving,
+                            egui::TextEdit::multiline(&mut editor.text)
+                                .font(egui::TextStyle::Monospace)
+                                .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(rows),
+                        );
+                    } else {
+                        // A shared slice can be selected and copied, not changed.
+                        let mut view = editor.text.as_str();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut view)
+                                .font(egui::TextStyle::Monospace)
+                                .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(rows),
+                        );
+                    }
+                });
+        });
+        if modal.should_close() {
+            close = true;
+        }
+        if save {
+            self.save_editor(&mut editor);
+        }
+        if close && !discard {
+            if editor.text != editor.saved && !editor.saving {
+                editor.confirm_close = true;
+            } else {
+                return;
+            }
+        }
+        if discard {
+            return;
+        }
+        self.editor = Some(editor);
+    }
+
     fn menus(&mut self, ui: &mut egui::Ui, out: &mut Vec<(Side, Command)>) -> Option<ViewEvent> {
         let mut event = None;
         let active = self.active;
@@ -685,6 +917,12 @@ impl SftpView {
                 };
                 if item(ui, copy, "F5", ready && selected > 0) {
                     out.push((active, Command::Copy));
+                }
+                if item(ui, "View", "F3", usable && selected == 1) {
+                    out.push((active, Command::View));
+                }
+                if item(ui, "Edit", "F4", usable && selected == 1) {
+                    out.push((active, Command::Edit));
                 }
                 if item(ui, "Rename", "F2", usable && selected == 1) {
                     out.push((active, Command::Rename));
@@ -872,8 +1110,13 @@ impl SftpView {
                     let response = row.response();
                     if response.double_clicked() && entry.is_dir {
                         out.push((side, Command::Open(entry.name.clone())));
-                    } else if response.clicked() {
-                        clicked = Some((n, response.ctx.input(|i| i.modifiers)));
+                    } else {
+                        if response.clicked() {
+                            clicked = Some((n, response.ctx.input(|i| i.modifiers)));
+                        }
+                        if response.double_clicked() {
+                            out.push((side, Command::Edit));
+                        }
                     }
                     if response.secondary_clicked() || response.drag_started() {
                         // Acting on an unselected row selects just that one.
@@ -890,6 +1133,12 @@ impl SftpView {
                     response.context_menu(|ui| {
                         if is_dir && item(ui, "Open", "Enter", usable) {
                             menu = Some(Command::Open(name));
+                        }
+                        if !is_dir && item(ui, "View", "F3", usable && one) {
+                            menu = Some(Command::View);
+                        }
+                        if !is_dir && item(ui, "Edit", "F4", usable && one) {
+                            menu = Some(Command::Edit);
                         }
                         let copy = if remote { "Download" } else { "Upload" };
                         if item(ui, copy, "F5", ready) {
@@ -941,8 +1190,8 @@ impl SftpView {
     }
 
     fn keys(&mut self, ctx: &egui::Context, out: &mut Vec<(Side, Command)>) -> Option<ViewEvent> {
-        // Typing a path or an open menu keeps the keys.
-        if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+        // Typing a path or an open menu keeps the keys; so does the editor.
+        if self.editor.is_some() || ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
             return None;
         }
         // Otherwise Enter would also press whichever button has the focus.
@@ -958,6 +1207,8 @@ impl SftpView {
             let plain = Modifiers::NONE;
             for (modifiers, key, command) in [
                 (plain, Key::F2, Command::Rename),
+                (plain, Key::F3, Command::View),
+                (plain, Key::F4, Command::Edit),
                 (plain, Key::F5, Command::Copy),
                 (plain, Key::F7, Command::NewFolder),
                 (plain, Key::F8, Command::Delete),
@@ -1073,13 +1324,14 @@ impl SftpView {
             });
         });
 
-        if self.prompt.is_none() {
+        if self.prompt.is_none() && self.editor.is_none() {
             for (side, command) in commands {
                 self.run(side, command);
             }
         }
         if enabled {
             self.show_prompt(ui.ctx());
+            self.show_editor(ui.ctx());
         }
         event
     }

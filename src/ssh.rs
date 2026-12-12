@@ -88,6 +88,9 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
             format!("ProxyCommand={}", session.proxy_command),
         ]);
     }
+    if session.x11 {
+        args.push(if session.x11_trusted { "-Y" } else { "-X" }.into());
+    }
     if session.legacy_algorithms {
         // `+` appends to the defaults, modern algorithms stay preferred.
         for (option, kind, names) in LEGACY {
@@ -103,7 +106,13 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
 
 /// Arguments that start the SFTP subsystem instead of a shell.
 pub fn sftp_args(session: &Session) -> Result<Vec<String>> {
-    let mut args = args(session)?;
+    // `ssh` keeps the first value of an option, so no X11 flag may come before.
+    let plain = Session {
+        x11: false,
+        x11_trusted: false,
+        ..session.clone()
+    };
+    let mut args = args(&plain)?;
     let host = args.split_off(args.len() - 2);
     for option in [
         "ForwardAgent=no",
@@ -176,6 +185,19 @@ mod tests {
         s.host = "host".into();
         s.user = "-x".into();
         assert!(args(&s).is_err());
+    }
+
+    #[test]
+    fn x11_flags_only_for_the_shell() {
+        let mut s = parse_target("admin@sw1").unwrap();
+        s.x11 = true;
+        assert!(args(&s).unwrap().contains(&"-X".to_string()));
+        s.x11_trusted = true;
+        let shell = args(&s).unwrap();
+        assert!(shell.contains(&"-Y".to_string()) && !shell.contains(&"-X".to_string()));
+        let sftp = sftp_args(&s).unwrap();
+        assert!(!sftp.contains(&"-Y".to_string()));
+        assert!(sftp.contains(&"ForwardX11=no".to_string()));
     }
 
     #[test]
