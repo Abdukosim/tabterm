@@ -415,6 +415,7 @@ impl App {
                             match KeePass::open(path, password, key_file) {
                                 Ok(keepass) => {
                                     self.keepass = Some(keepass);
+                                    self.keepass_unlocked();
                                     go = true;
                                 }
                                 Err(e) => {
@@ -524,6 +525,7 @@ impl App {
                     match KeePass::open(path, database_password, key_file) {
                         Ok(keepass) => {
                             self.keepass = Some(keepass);
+                            self.keepass_unlocked();
                             error.clear();
                         }
                         Err(e) => *error = format!("{e:#}"),

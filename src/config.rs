@@ -52,6 +52,9 @@ impl Default for Session {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
+    /// Password of the KeePass database, kept only in the encrypted file so
+    /// that the master password opens both. Never exported.
+    pub keepass_password: String,
     /// Folders are listed so that empty ones survive a restart.
     pub folders: Vec<String>,
     pub sessions: Vec<Session>,
@@ -125,7 +128,15 @@ impl Store {
             Some(vault) => {
                 serde_json::to_string_pretty(&vault.encrypt(&serde_json::to_vec(self)?)?)?
             }
-            None => serde_json::to_string_pretty(self)?,
+            None => {
+                // Without a master password the file is readable by anyone:
+                // the database password must not be in it.
+                let mut value = serde_json::to_value(self)?;
+                if let Some(object) = value.as_object_mut() {
+                    object.remove("keepass_password");
+                }
+                serde_json::to_string_pretty(&value)?
+            }
         };
         write_atomic(path, &text)
     }
@@ -227,6 +238,7 @@ mod tests {
             folders: vec!["a".into(), "a/b".into(), "ab".into()],
             sessions: vec![session("a/b"), session("ab")],
             icons: [("a/b".to_string(), "x".to_string())].into(),
+            ..Default::default()
         };
         store.rename_folder("a", "z");
         assert_eq!(store.folders, ["ab", "z", "z/b"]);

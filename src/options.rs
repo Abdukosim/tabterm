@@ -20,6 +20,7 @@ pub enum Page {
     Credentials,
     Backup,
     Appearance,
+    Logging,
     SshOptions,
     Proxies,
     Updates,
@@ -36,7 +37,13 @@ const TREE: [(&str, &[(Page, &str)]); 4] = [
             (Page::Backup, "Export / Import"),
         ],
     ),
-    ("Terminal", &[(Page::Appearance, "Appearance")]),
+    (
+        "Terminal",
+        &[
+            (Page::Appearance, "Appearance"),
+            (Page::Logging, "Session Logging"),
+        ],
+    ),
     (
         "SSH2",
         &[(Page::SshOptions, "Options"), (Page::Proxies, "Proxies")],
@@ -209,6 +216,7 @@ impl App {
                                     self.page_backup(ui, &mut state.export, &mut state.import)
                                 }
                                 Page::Appearance => self.page_appearance(ui),
+                                Page::Logging => self.page_logging(ui),
                                 Page::SshOptions => self.page_ssh(ui),
                                 Page::Proxies => self.page_proxies(
                                     ui,
@@ -461,11 +469,17 @@ impl App {
             && ui
                 .checkbox(
                     &mut self.settings.master_opens_keepass,
-                    "Open this database with the master password",
+                    "Unlock this database together with the master password",
+                )
+                .on_hover_text(
+                    "The database password is kept inside the encrypted sessions file, \
+                     so it may differ from the master password.",
                 )
                 .changed()
         {
             self.save_settings();
+            let on = self.settings.master_opens_keepass;
+            self.remember_keepass_password(on);
         }
         ui.horizontal(|ui| {
             ui.label("Tag for hosts");
@@ -665,6 +679,85 @@ impl App {
             }
         }
         note(ui, &import.message, import.failed);
+    }
+
+    fn page_logging(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Session Logging");
+        ui.label(
+            "Everything a session shows (input and output, without colours) is written \
+             to a log file. Logs may contain sensitive data: keep the folder private.",
+        );
+        ui.add_space(8.0);
+        let before = self.settings.clone();
+        let default_dir = self.log_dir().display().to_string();
+        ui.checkbox(
+            &mut self.settings.log_sessions,
+            "Write a log file for every session",
+        );
+        ui.add_space(6.0);
+        egui::Grid::new("logging")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Folder");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.log_dir)
+                        .hint_text(default_dir)
+                        .desired_width(360.0),
+                );
+                ui.end_row();
+                ui.label("Largest file");
+                ui.add(
+                    egui::DragValue::new(&mut self.settings.log_max_mb)
+                        .range(1..=1000)
+                        .suffix(" MB"),
+                );
+                ui.end_row();
+                ui.label("Keep for");
+                ui.add(
+                    egui::DragValue::new(&mut self.settings.log_keep_days)
+                        .range(1..=3650)
+                        .suffix(" days"),
+                );
+                ui.end_row();
+                ui.label("Scrollback");
+                ui.add(
+                    egui::DragValue::new(&mut self.settings.scrollback)
+                        .range(100..=100_000)
+                        .speed(100)
+                        .suffix(" lines"),
+                );
+                ui.end_row();
+            });
+        ui.weak(
+            "A file that reaches the largest size continues in a new part. Older files \
+             are deleted whenever a new log is started. A new scrollback \
+             size applies to new tabs.",
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Delete old logs now").clicked() {
+                let n = crate::sessionlog::clean_old(&self.log_dir(), self.settings.log_keep_days);
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        ui.make_persistent_id("log note"),
+                        format!("Deleted {n} old log file(s)."),
+                    )
+                });
+            }
+            if ui.button("Open folder").clicked() {
+                let dir = self.log_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(format!("file://{}", dir.display())));
+            }
+        });
+        if let Some(note) = ui.data(|d| d.get_temp::<String>(ui.make_persistent_id("log note"))) {
+            ui.weak(note);
+        }
+        if self.settings != before {
+            self.save_settings();
+        }
     }
 
     fn page_appearance(&mut self, ui: &mut egui::Ui) {

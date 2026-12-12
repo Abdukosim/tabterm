@@ -13,6 +13,7 @@ mod offer;
 mod options;
 mod proxy;
 mod putty;
+mod sessionlog;
 mod settings;
 mod sftp;
 mod sftp_view;

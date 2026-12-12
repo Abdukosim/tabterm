@@ -12,6 +12,7 @@ use crate::fonts::SystemFonts;
 use crate::keystore::KeePass;
 use crate::offer::Offer;
 use crate::options::{OptionsState, Page};
+use crate::sessionlog::LogConfig;
 use crate::settings::Settings;
 use crate::sftp_view::{SftpView, ViewEvent};
 use crate::terminal::Terminal;
@@ -228,6 +229,8 @@ impl App {
         }
         app.apply_theme(&cc.egui_ctx);
         app.apply_font(&cc.egui_ctx);
+        // The list of installed fonts is only needed in the options.
+        app.fonts = None;
         app
     }
 
@@ -268,7 +271,9 @@ impl App {
         }
     }
 
-    /// A master password that is also the database password opens it quietly.
+    /// Opens the database quietly after the master password was entered: with
+    /// the database password kept in the encrypted file, else with the master
+    /// password itself.
     fn open_keepass_with_master(&mut self) {
         if self.keepass.is_some()
             || self.master_tried
@@ -282,10 +287,37 @@ impl App {
         };
         self.master_tried = true;
         let path = std::path::Path::new(&self.settings.keepass_database);
-        if path.is_file()
-            && let Ok(keepass) = KeePass::open(path, master, &self.settings.keepass_key_file)
-        {
+        if !path.is_file() {
+            return;
+        }
+        let key_file = &self.settings.keepass_key_file;
+        let remembered = Zeroizing::new(self.store.keepass_password.clone());
+        let opened = (!remembered.is_empty())
+            .then(|| KeePass::open(path, &remembered, key_file).ok())
+            .flatten()
+            .or_else(|| KeePass::open(path, master, key_file).ok());
+        if let Some(keepass) = opened {
             self.keepass = Some(keepass);
+        }
+    }
+
+    /// Keeps the database password in the encrypted sessions file (or forgets
+    /// it). Only possible with a master password.
+    pub fn remember_keepass_password(&mut self, on: bool) {
+        let password = match (&self.keepass, on, self.vault.is_some()) {
+            (Some(keepass), true, true) => keepass.database_password().to_string(),
+            _ => String::new(),
+        };
+        if self.store.keepass_password != password {
+            self.store.keepass_password = password;
+            self.save();
+        }
+    }
+
+    /// After a manual unlock: a remembered password follows a changed one.
+    pub fn keepass_unlocked(&mut self) {
+        if self.settings.master_opens_keepass && self.vault.is_some() {
+            self.remember_keepass_password(true);
         }
     }
 
@@ -380,6 +412,9 @@ impl App {
     /// Takes the new master password (or none) for later use.
     pub fn set_master(&mut self, password: Option<&str>) {
         self.master = password.map(|p| Zeroizing::new(p.to_string()));
+        if password.is_none() {
+            self.store.keepass_password.clear();
+        }
         self.master_tried = false;
     }
 
@@ -445,9 +480,11 @@ impl App {
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let offer = self.offer(session);
         let envs = offer.as_ref().map_or(&[][..], Offer::envs);
+        let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
+        let log = self.log_config(session);
         let terminal = self.effective(session).and_then(|session| {
             ssh::args(&session)
-                .and_then(|args| Terminal::spawn("ssh", &args, envs, ctx.clone()))
+                .and_then(|args| Terminal::spawn("ssh", &args, envs, scrollback, log, ctx.clone()))
                 .map_err(|e| format!("{e:#}"))
         });
         Content::Shell {
@@ -455,6 +492,25 @@ impl App {
             view: ViewState::default(),
             _offer: offer,
         }
+    }
+
+    /// The folder of the log files.
+    pub fn log_dir(&self) -> std::path::PathBuf {
+        let chosen = self.settings.log_dir.trim();
+        if chosen.is_empty() {
+            self.path.with_file_name("logs")
+        } else {
+            std::path::PathBuf::from(chosen)
+        }
+    }
+
+    fn log_config(&self, session: &Session) -> Option<LogConfig> {
+        self.settings.log_sessions.then(|| LogConfig {
+            dir: self.log_dir(),
+            title: session.name.clone(),
+            max_bytes: u64::from(self.settings.log_max_mb.clamp(1, 1000)) * 1024 * 1024,
+            keep_days: self.settings.log_keep_days.clamp(1, 3650),
+        })
     }
 
     fn files(&mut self, session: &Session, ctx: &egui::Context) -> Option<Content> {
@@ -1000,7 +1056,9 @@ impl App {
                                 egui::Stroke::new(2.0, visuals.selection.bg_fill),
                             );
                         }
-                        if title.clicked() || frame.response.interact(Sense::click()).clicked() {
+                        // Only the title selects: a click area over the whole tab
+                        // would lie on top of the close button.
+                        if title.clicked() {
                             self.active = i;
                             self.focus_terminal = true;
                         }

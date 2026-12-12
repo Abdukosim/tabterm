@@ -167,6 +167,11 @@ impl KeePass {
         Self::open(path, password, "")
     }
 
+    /// The password the database was opened with.
+    pub fn database_password(&self) -> &str {
+        &self.password
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

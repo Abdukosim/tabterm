@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::sessionlog::{LogConfig, Logger};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
@@ -73,6 +74,8 @@ impl Terminal {
         program: &str,
         args: &[String],
         envs: &[(String, String)],
+        scrollback: usize,
+        log: Option<LogConfig>,
         ctx: egui::Context,
     ) -> Result<Self> {
         let size = Size { cols: 80, rows: 24 };
@@ -108,7 +111,7 @@ impl Terminal {
         });
 
         let config = Config {
-            scrolling_history: 10_000,
+            scrolling_history: scrollback,
             ..Default::default()
         };
         let term = Arc::new(Mutex::new(Term::new(
@@ -121,11 +124,15 @@ impl Terminal {
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let mut parser: Processor = Processor::new();
+            let mut logger = log.map(Logger::new);
             let mut buffer = [0u8; 8192];
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if let Some(logger) = &mut logger {
+                            logger.feed(&buffer[..n]);
+                        }
                         parser.advance(&mut *lock(&screen), &buffer[..n]);
                         repaint.request_repaint();
                     }

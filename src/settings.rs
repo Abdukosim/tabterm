@@ -94,6 +94,14 @@ pub struct Settings {
     pub master_opens_keepass: bool,
     /// Look for a new version on GitHub at start.
     pub check_updates: bool,
+    /// Write what each session shows to a log file.
+    pub log_sessions: bool,
+    /// Folder of the log files; empty means `logs` beside the sessions file.
+    pub log_dir: String,
+    pub log_max_mb: u32,
+    pub log_keep_days: u32,
+    /// Lines of history kept on screen per tab.
+    pub scrollback: u32,
 }
 
 impl Default for Settings {
@@ -111,6 +119,11 @@ impl Default for Settings {
             keepass_tag: "tabterm".into(),
             master_opens_keepass: true,
             check_updates: true,
+            log_sessions: true,
+            log_dir: String::new(),
+            log_max_mb: 5,
+            log_keep_days: 7,
+            scrollback: 5000,
         }
     }
 }

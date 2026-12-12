@@ -66,6 +66,7 @@ pub fn export(
             folders: store.folders.clone(),
             sessions: store.sessions.clone(),
             icons: store.icons.clone(),
+            ..Default::default()
         },
     };
     let plain = serde_json::to_vec_pretty(&file)?;
