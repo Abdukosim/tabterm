@@ -172,3 +172,12 @@ PuTTYgen).
 ## License
 
 MIT or Apache-2.0, at your option.
+
+## Building on Windows
+
+Install [Rust](https://rustup.rs) (the MSVC toolchain, it asks for the Visual
+Studio Build Tools) and run `cargo build --release` in the project folder; the
+program is `target\release\tabterm.exe`. An exe built on the same computer is
+usually accepted by Windows Smart App Control, unlike a downloaded unsigned
+one. The GitHub workflow in `.github/workflows/build.yml` builds with MSVC on
+every push and attaches the zip to releases for tags like `v0.4.0`.

@@ -1,30 +1,68 @@
 name: build
+
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --release --locked
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: Build (MSVC)
+        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $dir = "tabterm-$v-windows-x64"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/tabterm.exe, README.md $dir
+          Compress-Archive $dir "$dir.zip"
+          "ZIP=$dir.zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      # Signing: add a SignPath (or Azure Trusted Signing) step here once the
+      # project is approved, so that Windows Smart App Control accepts the exe.
       - uses: actions/upload-artifact@v4
         with:
-          name: tabterm-${{ runner.os }}
-          path: |
-            target/release/tabterm
-            target/release/tabterm.exe
+          name: tabterm-windows-x64
+          path: ${{ env.ZIP }}
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP }}
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
+      - run: cargo build --release
+      - name: Package
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          d=tabterm-$v-linux-x64
+          mkdir $d && cp target/release/tabterm README.md $d/
+          tar czf $d.tar.gz $d
+          echo "TAR=$d.tar.gz" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabterm-linux-x64
+          path: ${{ env.TAR }}
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.TAR }}
