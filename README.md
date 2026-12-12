@@ -3,7 +3,15 @@
 A tabbed SSH session manager for Windows and Linux, written in Rust.
 Sessions are kept in a folder tree on the left, connections open in tabs.
 
-**Status: early version (0.4.0).**
+**Status: early version (0.4.x).**
+
+## About
+
+PuTTY has no tabs, and the author wanted a tabbed session manager with a
+SecureCRT-like look for his own daily work. He built tabterm for himself, in
+the hope that it is useful to others too. The code was written by Claude
+(Anthropic's AI assistant) under his direction and testing. Contributions and
+bug reports are welcome.
 
 ## Features
 
@@ -181,7 +189,7 @@ Set `TABTERM_CONFIG` to use another file.
 
 ## Not yet
 
-Mouse reporting to remote programs, saving logs, sending a command to all
+Mouse reporting to remote programs, sending a command to all
 tabs, button bar, serial and Telnet, `.ppk` keys (convert them with
 PuTTYgen).
 
