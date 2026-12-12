@@ -349,12 +349,7 @@ impl App {
         egui::Panel::top("update")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(
-                        accent.r(),
-                        accent.g(),
-                        accent.b(),
-                        45,
-                    ))
+                    .fill(ui.visuals().panel_fill.lerp_to_gamma(accent, 0.18))
                     .inner_margin(egui::Margin::symmetric(10, 5)),
             )
             .show(ui, |ui| {
