@@ -147,6 +147,10 @@ Passwords are not included: they stay in KeePass. Import only adds what is
 missing and skips entries with unsafe host names; the location of the KeePass
 database on the new computer is kept.
 
+## Session logs
+
+Every session writes a plain-text log (no colours, one timestamp per line) to a `logs` folder beside the sessions file. A file is limited to 5 MB and continues in a new part; files older than 7 days are deleted. Folder, size, days and scrollback can be changed under Options > Terminal > Session Logging. Logs contain what the server printed, so keep the folder private (files are created readable by you only).
+
 ## Updates
 
 At start (switchable) tabterm asks the GitHub releases API for the latest
