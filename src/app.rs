@@ -12,6 +12,7 @@ use crate::fonts::SystemFonts;
 use crate::keystore::KeePass;
 use crate::offer::Offer;
 use crate::options::{OptionsState, Page};
+use crate::panes::{Dir, Pane, Panes};
 use crate::sessionlog::LogConfig;
 use crate::settings::Settings;
 use crate::sftp_view::{SftpView, ViewEvent};
@@ -30,6 +31,31 @@ pub enum Content {
         _offer: Option<Offer>,
     },
     Files(Box<SftpView>),
+    /// A shell that was split into several panes.
+    Split(Box<Panes>),
+}
+
+impl Content {
+    /// The terminal that takes the keyboard.
+    pub fn terminal(&self) -> Option<&Terminal> {
+        match self {
+            Content::Shell { terminal, .. } => terminal.as_ref().ok(),
+            Content::Split(p) => p.focused().and_then(|p| p.terminal.as_ref().ok()),
+            Content::Files(_) => None,
+        }
+    }
+}
+
+fn terminal_status(terminal: &Result<Terminal, String>) -> (Color32, String) {
+    match terminal {
+        Ok(t) => match t.exit_code() {
+            // `ssh` is running; it may still be asking for a password.
+            None => (GREEN, "Running".into()),
+            Some(0) => (Color32::GRAY, "Disconnected".into()),
+            Some(code) => (RED, format!("Disconnected (exit code {code})")),
+        },
+        Err(_) => (RED, "Failed".into()),
+    }
 }
 
 pub struct Tab {
@@ -64,6 +90,7 @@ impl Tab {
     pub fn is_running(&self) -> bool {
         match &self.content {
             Content::Shell { terminal, .. } => terminal.as_ref().is_ok_and(Terminal::is_running),
+            Content::Split(p) => p.any_running(),
             Content::Files(files) => files.is_transferring(),
         }
     }
@@ -71,28 +98,24 @@ impl Tab {
     fn is_dropped(&self) -> bool {
         match &self.content {
             Content::Shell { .. } => !self.is_running(),
+            Content::Split(_) => !self.is_running(),
             Content::Files(files) => !files.is_alive(),
         }
     }
 
     fn title(&self) -> String {
         match self.content {
-            Content::Shell { .. } => self.session.name.clone(),
+            Content::Shell { .. } | Content::Split(_) => self.session.name.clone(),
             Content::Files(_) => format!("SFTP: {}", self.session.name),
         }
     }
 
     fn status(&self) -> (Color32, String) {
         match &self.content {
-            Content::Shell { terminal, .. } => match terminal {
-                Ok(t) => match t.exit_code() {
-                    // `ssh` is running; it may still be asking for a password.
-                    None => (GREEN, "Running".into()),
-                    Some(0) => (Color32::GRAY, "Disconnected".into()),
-                    Some(code) => (RED, format!("Disconnected (exit code {code})")),
-                },
-                Err(_) => (RED, "Failed".into()),
-            },
+            Content::Shell { terminal, .. } => terminal_status(terminal),
+            Content::Split(p) => p
+                .focused()
+                .map_or((RED, "Failed".into()), |p| terminal_status(&p.terminal)),
             Content::Files(files) => {
                 if !files.is_alive() {
                     (RED, "Disconnected".into())
@@ -106,8 +129,20 @@ impl Tab {
     }
 }
 
+/// Commands for the panes of the active tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaneCmd {
+    /// `true`: side by side; `false`: one above the other.
+    Split(bool),
+    Go(Dir),
+    Next,
+    Close,
+    Zoom,
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum Action {
+    Pane(PaneCmd),
     Connect(Vec<Session>),
     Files(Session),
     New(String),
@@ -187,6 +222,8 @@ pub struct App {
     host_id: egui::Id,
     suggest_id: egui::Id,
     pub focus_terminal: bool,
+    /// Set after the pane prefix key (like Ctrl+B of tmux): the next key is a command.
+    pub prefix_until: Option<std::time::Instant>,
     pub quit_confirmed: bool,
 }
 
@@ -231,6 +268,7 @@ impl App {
             host_id: egui::Id::unique("enter host"),
             suggest_id: egui::Id::unique("host suggestions"),
             focus_terminal: false,
+            prefix_until: None,
             quit_confirmed: false,
             path,
         };
@@ -506,6 +544,91 @@ impl App {
         Ok(session)
     }
 
+    fn pane_command(&mut self, cmd: PaneCmd, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if matches!(tab.content, Content::Files(_)) {
+            return;
+        }
+        let (id, session) = (tab.id, tab.session.clone());
+        match cmd {
+            PaneCmd::Split(side_by_side) => {
+                // The new pane starts the same session again, like a new tmux shell.
+                let Content::Shell {
+                    terminal,
+                    view,
+                    _offer,
+                } = self.shell(&session, ctx)
+                else {
+                    return;
+                };
+                let pane = Pane {
+                    id: 0,
+                    terminal,
+                    view,
+                    offer: _offer,
+                };
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+                    return;
+                };
+                if matches!(tab.content, Content::Shell { .. }) {
+                    let old = std::mem::replace(
+                        &mut tab.content,
+                        Content::Shell {
+                            terminal: Err(String::new()),
+                            view: ViewState::default(),
+                            _offer: None,
+                        },
+                    );
+                    if let Content::Shell {
+                        terminal,
+                        view,
+                        _offer,
+                    } = old
+                    {
+                        tab.content = Content::Split(Box::new(Panes::new(Pane {
+                            id: 0,
+                            terminal,
+                            view,
+                            offer: _offer,
+                        })));
+                    }
+                }
+                if let Content::Split(panes) = &mut tab.content {
+                    panes.split(side_by_side, pane);
+                }
+            }
+            PaneCmd::Close => {
+                let closed = match &mut self.tabs[self.active].content {
+                    Content::Split(panes) => panes.close_focused(),
+                    _ => false,
+                };
+                if !closed {
+                    self.run_now(Action::CloseTab(id), ctx);
+                }
+            }
+            PaneCmd::Go(dir) => {
+                if let Content::Split(panes) = &mut self.tabs[self.active].content {
+                    panes.go(dir);
+                }
+            }
+            PaneCmd::Next => {
+                if let Content::Split(panes) = &mut self.tabs[self.active].content {
+                    panes.next();
+                }
+            }
+            PaneCmd::Zoom => {
+                if let Content::Split(panes) = &mut self.tabs[self.active].content
+                    && panes.len() > 1
+                {
+                    panes.zoom = !panes.zoom;
+                }
+            }
+        }
+        self.focus_terminal = true;
+    }
+
     pub fn reload_plugins(&mut self) {
         let (plugins, problems) = crate::plugin::load(&crate::plugin::dir_of(&self.path));
         self.plugins = plugins;
@@ -728,6 +851,7 @@ impl App {
                 }
             }
             Action::LocalTerminal => self.connect(local_session(), ctx),
+            Action::Pane(cmd) => self.pane_command(cmd, ctx),
             Action::QuickConnect => {
                 self.dialog = Some(Dialog::QuickConnect {
                     target: String::new(),
@@ -776,14 +900,11 @@ impl App {
                 self.dialog = Some(Dialog::Message(message));
             }
             Action::Snippet(i) => {
-                if let (
-                    Some(snippet),
-                    Some(Content::Shell {
-                        terminal: Ok(t), ..
-                    }),
-                ) = (
+                if let (Some(snippet), Some(t)) = (
                     self.settings.snippets.get(i),
-                    self.tabs.get(self.active).map(|t| &t.content),
+                    self.tabs
+                        .get(self.active)
+                        .and_then(|t| t.content.terminal()),
                 ) {
                     let mut text = snippet.text.replace("\r\n", "\n").replace('\n', "\r");
                     if snippet.enter && !text.ends_with('\r') {
@@ -805,13 +926,30 @@ impl App {
                 };
                 let (id, session) = (tab.id, tab.session.clone());
                 let content = match tab.content {
-                    Content::Shell { .. } => Some(self.shell(&session, ctx)),
+                    Content::Shell { .. } | Content::Split(_) => Some(self.shell(&session, ctx)),
                     Content::Files(_) => self.files(&session, ctx),
                 };
                 if let Some(content) = content
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
                 {
-                    tab.content = content;
+                    match (&mut tab.content, content) {
+                        // Only the focused pane is connected again.
+                        (
+                            Content::Split(panes),
+                            Content::Shell {
+                                terminal,
+                                view,
+                                _offer,
+                            },
+                        ) => {
+                            if let Some(pane) = panes.focused_mut() {
+                                pane.terminal = terminal;
+                                pane.view = view;
+                                pane.offer = _offer;
+                            }
+                        }
+                        (slot, content) => *slot = content,
+                    }
                     self.focus_terminal = true;
                 }
             }
@@ -819,6 +957,14 @@ impl App {
                 Some(Content::Shell {
                     terminal: Ok(t), ..
                 }) => t.kill(),
+                Some(Content::Split(p)) => {
+                    if let Some(Pane {
+                        terminal: Ok(t), ..
+                    }) = p.focused_mut()
+                    {
+                        t.kill();
+                    }
+                }
                 Some(Content::Files(files)) => files.disconnect(),
                 _ => {}
             },
@@ -869,6 +1015,18 @@ impl App {
                     self.save_settings();
                 }
                 ui.separator();
+                for (text, cmd) in [
+                    ("Split Left | Right", PaneCmd::Split(true)),
+                    ("Split Top / Bottom", PaneCmd::Split(false)),
+                    ("Next Pane", PaneCmd::Next),
+                    ("Zoom Pane", PaneCmd::Zoom),
+                    ("Close Pane", PaneCmd::Close),
+                ] {
+                    if ui.button(text).clicked() {
+                        actions.push(Action::Pane(cmd));
+                    }
+                }
+                ui.separator();
                 let mut step = 0.0;
                 if ui.button("Larger Font").clicked() {
                     step = 1.0;
@@ -914,13 +1072,10 @@ impl App {
                 }
             });
             ui.menu_button("Snippets", |ui| {
-                let can_send = matches!(
-                    self.tabs.get(self.active).map(|t| &t.content),
-                    Some(Content::Shell {
-                        terminal: Ok(_),
-                        ..
-                    })
-                );
+                let can_send = self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|t| t.content.terminal().is_some());
                 for (i, snippet) in self.settings.snippets.iter().enumerate() {
                     if ui
                         .add_enabled(can_send, egui::Button::new(&snippet.name))
@@ -1267,6 +1422,13 @@ impl App {
                 ui.label("Ready");
                 return;
             };
+            if self.prefix_until.is_some_and(|t| t > std::time::Instant::now()) {
+                ui.colored_label(
+                    ui.visuals().selection.bg_fill,
+                    "prefix:  %  split | \"  split -  arrows/o  move | x  close | z  zoom | c  new | n p  tabs",
+                );
+                return;
+            }
             ui.label(tab.status().1);
             ui.separator();
             let s = &tab.session;
@@ -1296,10 +1458,7 @@ impl App {
                 ui.separator();
                 ui.label("X11");
             }
-            if let Content::Shell {
-                terminal: Ok(t), ..
-            } = &tab.content
-            {
+            if let Some(t) = tab.content.terminal() {
                 let size = t.size();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label("xterm-256color");
@@ -1387,7 +1546,7 @@ impl App {
             Some(Content::Shell {
                 terminal: Ok(_),
                 ..
-            })
+            }) | Some(Content::Split(_))
         );
         if !shell {
             ui.painter()
@@ -1422,6 +1581,12 @@ impl App {
             } => {
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                 ui.label("tabterm uses the system OpenSSH client (`ssh`).");
+            }
+            Content::Split(panes) => {
+                let shown = panes.show(ui, font_size, scheme, grab, blocked);
+                if let Some(text) = shown.confirm_paste {
+                    self.dialog = Some(Dialog::Paste { tab: id, text });
+                }
             }
             Content::Files(files) => {
                 let event = ui.push_id(id, |ui| files.show(ui, !blocked)).inner;
@@ -1475,12 +1640,119 @@ impl App {
         }
     }
 
+    /// tmux style: the prefix key, then one key.
+    ///
+    /// `%` and `"` split, arrows and `o` move, `x` closes, `z` zooms, `c` opens a
+    /// local terminal, `n` and `p` change tab, the prefix again sends it on.
+    fn pane_keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        use egui::Event;
+        let Some((key, byte)) = (match self.settings.pane_prefix.as_str() {
+            "ctrl+b" => Some((Key::B, 0x02u8)),
+            "ctrl+a" => Some((Key::A, 0x01)),
+            "ctrl+space" => Some((Key::Space, 0x00)),
+            _ => None,
+        }) else {
+            self.prefix_until = None;
+            return;
+        };
+        let has_terminal = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|t| !matches!(t.content, Content::Files(_)));
+        if !has_terminal {
+            self.prefix_until = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let armed = self.prefix_until.is_some_and(|t| t > now);
+        if !armed {
+            self.prefix_until = None;
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
+                self.prefix_until = Some(now + std::time::Duration::from_secs(3));
+                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            }
+            return;
+        }
+        // Take the keys that come now, so that they do not reach the program.
+        let events: Vec<Event> = ctx.input_mut(|i| {
+            let (keys, rest) = std::mem::take(&mut i.events)
+                .into_iter()
+                .partition(|e| matches!(e, Event::Key { .. } | Event::Text(_)));
+            i.events = rest;
+            keys
+        });
+        for event in events {
+            let command = match &event {
+                Event::Key {
+                    key: k,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match k {
+                    _ if *k == key && modifiers.ctrl => {
+                        if let Some(t) = self
+                            .tabs
+                            .get(self.active)
+                            .and_then(|t| t.content.terminal())
+                        {
+                            t.send(vec![byte]);
+                        }
+                        Some(None)
+                    }
+                    Key::ArrowLeft => Some(Some(PaneCmd::Go(Dir::Left))),
+                    Key::ArrowRight => Some(Some(PaneCmd::Go(Dir::Right))),
+                    Key::ArrowUp => Some(Some(PaneCmd::Go(Dir::Up))),
+                    Key::ArrowDown => Some(Some(PaneCmd::Go(Dir::Down))),
+                    Key::Escape => Some(None),
+                    _ => None,
+                },
+                Event::Text(text) => match text.as_str() {
+                    "%" => Some(Some(PaneCmd::Split(true))),
+                    "\"" => Some(Some(PaneCmd::Split(false))),
+                    "o" => Some(Some(PaneCmd::Next)),
+                    "x" => Some(Some(PaneCmd::Close)),
+                    "z" => Some(Some(PaneCmd::Zoom)),
+                    "c" => {
+                        actions.push(Action::LocalTerminal);
+                        Some(None)
+                    }
+                    "n" | "p" => {
+                        let n = self.tabs.len();
+                        if n > 0 {
+                            self.active = (self.active + if text == "n" { 1 } else { n - 1 }) % n;
+                        }
+                        Some(None)
+                    }
+                    d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                        let at = usize::from(d.as_bytes()[0] - b'0');
+                        // Like tmux windows: 1 is the first tab.
+                        if at >= 1 && at <= self.tabs.len() {
+                            self.active = at - 1;
+                        }
+                        Some(None)
+                    }
+                    _ => Some(None),
+                },
+                _ => None,
+            };
+            if let Some(command) = command {
+                self.prefix_until = None;
+                if let Some(command) = command {
+                    actions.push(Action::Pane(command));
+                }
+                self.focus_terminal = true;
+                break;
+            }
+        }
+    }
+
     /// Shortcuts that must not reach the remote shell.
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         if self.dialog.is_some() {
             return;
         }
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        self.pane_keys(ctx, actions);
         if ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::T)) {
             actions.push(Action::LocalTerminal);
         }

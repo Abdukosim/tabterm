@@ -34,36 +34,66 @@ pub enum Page {
 }
 
 /// Tabs along the top, and the pages under each of them.
-const TREE: [(&str, &[(Page, &str)]); 6] = [
+type Group = (&'static str, &'static [(Page, &'static str)]);
+const TREE: [Group; 7] = [
     (
-        "Global",
+        "Session",
         &[
             (Page::Paths, "Paths"),
             (Page::MasterPassword, "Master Password"),
             (Page::Credentials, "Credentials"),
             (Page::Backup, "Export / Import"),
-            (Page::Icons, "Icons"),
-            (Page::Snippets, "Snippets"),
             (Page::Updates, "Updates"),
         ],
     ),
+    ("Logging", &[(Page::Logging, "Logging")]),
     (
-        "Profiles",
+        "Terminal",
         &[
-            (Page::Appearance, "General"),
-            (Page::Command, "Command"),
+            (Page::Command, "Local shell"),
             (Page::Scrolling, "Scrolling"),
-            (Page::Logging, "Logging"),
+            (Page::Keys, "Keyboard"),
+            (Page::Snippets, "Snippets"),
         ],
     ),
     (
-        "SSH",
-        &[(Page::SshOptions, "Options"), (Page::Proxies, "Proxies")],
+        "Window",
+        &[(Page::Appearance, "Appearance"), (Page::Icons, "Icons")],
     ),
-    ("Keybindings", &[(Page::Keys, "Keybindings")]),
+    (
+        "Connection",
+        &[(Page::SshOptions, "SSH"), (Page::Proxies, "Proxies")],
+    ),
     ("Plugins", &[(Page::Plugins, "Plugins")]),
     ("About", &[(Page::About, "About")]),
 ];
+
+/// The category tree on the left, like the one of PuTTY.
+fn category_tree(ui: &mut egui::Ui, page: &mut Page) {
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+        for (group, pages) in TREE {
+            if pages.len() == 1 {
+                let text = RichText::new(group).strong();
+                if ui.selectable_label(*page == pages[0].0, text).clicked() {
+                    *page = pages[0].0;
+                }
+                continue;
+            }
+            let holds = pages.iter().any(|(p, _)| p == page);
+            egui::CollapsingHeader::new(RichText::new(group).strong())
+                .id_salt(("options group", group))
+                .default_open(true)
+                .open(holds.then_some(true))
+                .show(ui, |ui| {
+                    for &(p, name) in pages {
+                        if ui.selectable_label(*page == p, name).clicked() {
+                            *page = p;
+                        }
+                    }
+                });
+        }
+    });
+}
 
 #[derive(Default)]
 struct KeePassForm {
@@ -174,17 +204,44 @@ fn note(ui: &mut egui::Ui, text: &str, failed: bool) {
     }
 }
 
-fn page_keys(ui: &mut egui::Ui) {
+fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
     page_title(ui, "Keybindings");
-    ui.weak("Fixed for now; they do not reach the program in the terminal.");
-    ui.add_space(4.0);
+    ui.label(
+        "Panes work like tmux: press the prefix key, release it, then press one key. \
+         Press the prefix twice to send it to the program (also for a tmux on the server).",
+    );
+    ui.horizontal(|ui| {
+        ui.label("Prefix");
+        let name = |p: &str| match p {
+            "ctrl+b" => "Ctrl+B",
+            "ctrl+a" => "Ctrl+A",
+            "ctrl+space" => "Ctrl+Space",
+            _ => "Off",
+        };
+        egui::ComboBox::from_id_salt("pane prefix")
+            .selected_text(name(&settings.pane_prefix))
+            .show_ui(ui, |ui| {
+                for p in ["ctrl+b", "ctrl+a", "ctrl+space", "off"] {
+                    ui.selectable_value(&mut settings.pane_prefix, p.to_string(), name(p));
+                }
+            });
+    });
+    ui.add_space(6.0);
     egui::Grid::new("keys")
         .num_columns(2)
         .spacing([24.0, 4.0])
         .striped(true)
         .show(ui, |ui| {
             for (action, keys) in [
-                ("New local terminal", "Ctrl+Shift+T"),
+                ("Split: side by side", "prefix  %"),
+                ("Split: one above the other", "prefix  \""),
+                ("Move to the pane", "prefix  arrows"),
+                ("Next pane", "prefix  o"),
+                ("Close pane", "prefix  x"),
+                ("Zoom pane (toggle)", "prefix  z"),
+                ("New local terminal", "prefix  c, or Ctrl+Shift+T"),
+                ("Next / previous tab", "prefix  n / p"),
+                ("Go to tab 1-9", "prefix  1 ... 9"),
                 ("Next tab", "Ctrl+Tab"),
                 ("Previous tab", "Ctrl+Shift+Tab"),
                 ("Close tab", "Ctrl+Shift+W"),
@@ -223,58 +280,61 @@ impl App {
     /// Draws the dialog; returns false when it should close.
     pub fn options_ui(&mut self, ui: &mut egui::Ui, state: &mut OptionsState) -> bool {
         let mut keep = true;
-        let group = TREE
-            .iter()
-            .position(|(_, pages)| pages.iter().any(|(p, _)| *p == state.page))
-            .unwrap_or(0);
-        // Top row: the groups, like the tabs of a preferences window.
-        ui.horizontal(|ui| {
-            for (i, (name, pages)) in TREE.iter().enumerate() {
-                if ui.selectable_label(i == group, *name).clicked() && i != group {
-                    state.page = pages[0].0;
-                }
-            }
+        ui.horizontal_top(|ui| {
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    ui.visuals().widgets.noninteractive.bg_stroke.color,
+                ))
+                .corner_radius(3)
+                .inner_margin(6)
+                .show(ui, |ui| {
+                    ui.set_width(180.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("options tree")
+                        .max_height(400.0)
+                        .min_scrolled_height(400.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| category_tree(ui, &mut state.page));
+                        });
+                });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.set_width(570.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(("options page", state.page as u8))
+                    .max_height(400.0)
+                    .min_scrolled_height(400.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(560.0);
+                        match state.page {
+                            Page::Paths => self.page_paths(ui),
+                            Page::MasterPassword => self.page_master(ui, &mut state.master),
+                            Page::Credentials => self.page_credentials(ui, &mut state.keepass),
+                            Page::Backup => {
+                                self.page_backup(ui, &mut state.export, &mut state.import)
+                            }
+                            Page::Icons => self.page_icons(ui),
+                            Page::Snippets => self.page_snippets(ui),
+                            Page::Appearance => self.page_appearance(ui),
+                            Page::Logging => self.page_logging(ui),
+                            Page::SshOptions => self.page_ssh(ui),
+                            Page::Proxies => {
+                                self.page_proxies(ui, &mut state.proxy, &mut state.proxy_selected)
+                            }
+                            Page::Updates => self.page_updates(ui),
+                            Page::Plugins => self.page_plugins(ui),
+                            Page::About => page_about(ui),
+                            Page::Command => self.page_command(ui),
+                            Page::Scrolling => self.page_scrolling(ui),
+                            Page::Keys => page_keys(ui, &mut self.settings),
+                        }
+                    });
+            });
         });
-        let pages = TREE[group].1;
-        if pages.len() > 1 {
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                for &(page, name) in pages {
-                    if ui.selectable_label(state.page == page, name).clicked() {
-                        state.page = page;
-                    }
-                }
-            });
-        }
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt(("options page", state.page as u8))
-            .max_height(400.0)
-            .min_scrolled_height(400.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width(750.0);
-                match state.page {
-                    Page::Paths => self.page_paths(ui),
-                    Page::MasterPassword => self.page_master(ui, &mut state.master),
-                    Page::Credentials => self.page_credentials(ui, &mut state.keepass),
-                    Page::Backup => self.page_backup(ui, &mut state.export, &mut state.import),
-                    Page::Icons => self.page_icons(ui),
-                    Page::Snippets => self.page_snippets(ui),
-                    Page::Appearance => self.page_appearance(ui),
-                    Page::Logging => self.page_logging(ui),
-                    Page::SshOptions => self.page_ssh(ui),
-                    Page::Proxies => {
-                        self.page_proxies(ui, &mut state.proxy, &mut state.proxy_selected)
-                    }
-                    Page::Updates => self.page_updates(ui),
-                    Page::Plugins => self.page_plugins(ui),
-                    Page::About => page_about(ui),
-                    Page::Command => self.page_command(ui),
-                    Page::Scrolling => self.page_scrolling(ui),
-                    Page::Keys => page_keys(ui),
-                }
-            });
         ui.separator();
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -394,7 +454,7 @@ impl App {
     }
 
     fn page_credentials(&mut self, ui: &mut egui::Ui, form: &mut KeePassForm) {
-        page_title(ui, "Credentials (KeePass)");
+        page_title(ui, "Credentials");
         ui.label(
             "Saved server passwords are kept in a KeePass database. You can open it \
              with KeePass or KeePassXC. Drag a file here to choose it.",

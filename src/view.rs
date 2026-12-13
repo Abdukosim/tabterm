@@ -60,6 +60,8 @@ pub struct ViewState {
 pub struct Output {
     /// Multi-line text that needs confirmation before it is sent.
     pub confirm_paste: Option<String>,
+    /// The pointer pressed in the terminal: it wants the keyboard.
+    pub clicked: bool,
 }
 
 pub fn paste(terminal: &Terminal, text: &str) {
@@ -87,6 +89,7 @@ pub fn show(
 ) -> Output {
     let mut output = Output {
         confirm_paste: None,
+        clicked: false,
     };
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
@@ -101,6 +104,7 @@ pub fn show(
     } else if grab_focus || response.clicked() || response.drag_started() {
         response.request_focus();
     }
+    output.clicked = response.clicked() || response.drag_started() || response.secondary_clicked();
     let focused = response.has_focus();
     if focused {
         // Keep Tab, arrows and Escape for the remote shell.

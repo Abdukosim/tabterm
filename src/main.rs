@@ -12,6 +12,7 @@ mod keystore;
 mod manager;
 mod offer;
 mod options;
+mod panes;
 mod plugin;
 mod proxy;
 mod putty;

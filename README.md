@@ -23,8 +23,8 @@ bug reports are welcome.
 - Two pane SFTP window in the style of WinSCP
 - Passwords saved in a KeePass database, entered automatically
 - Session Manager can be pinned (default) or folded to the left edge
-- *Options > Global Options*: one window with tabs along the top (like
-  Terminator) for paths, master password, KeePass, export/import, appearance,
+- *Options > Global Options*: one window with a category tree on the left (like
+  PuTTY) for paths, master password, KeePass, export/import, appearance,
   SSH options, proxies and updates
 - Proxies: HTTP (CONNECT), SOCKS 5 and SOCKS 4/4a, chosen per session
 - Hosts in KeePass can be tagged; type an IP or name in "Enter host" and the
@@ -161,6 +161,23 @@ settings to one JSON file, optionally encrypted with its own password.
 Passwords are not included: they stay in KeePass. Import only adds what is
 missing and skips entries with unsafe host names; the location of the KeePass
 database on the new computer is kept.
+
+## Split panes (like tmux)
+
+One tab can hold several terminals. Press the prefix key (default Ctrl+B), release it, then:
+
+| Key | Does |
+|---|---|
+| `%` | split side by side |
+| `"` | split one above the other |
+| arrow keys, `o` | move to another pane |
+| `x` | close the pane |
+| `z` | zoom the pane / go back |
+| `c` | new local terminal tab |
+| `n` / `p`, `1`-`9` | next / previous tab, go to tab |
+| prefix again | send the prefix key itself to the program |
+
+The same commands are in the View menu, and the dividers can be dragged. A new pane starts the same session again (for SSH: a new connection). If you use real tmux on the servers, change the prefix to Ctrl+A or Ctrl+Space (or switch it off) in Options > Terminal > Keyboard.
 
 ## Local terminal
 

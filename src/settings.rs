@@ -114,6 +114,8 @@ pub struct Settings {
     pub plugins_enabled: Vec<String>,
     /// Program of local terminals; empty = cmd.exe on Windows, `$SHELL` elsewhere.
     pub local_shell: String,
+    /// Key that starts a pane command, like tmux: `ctrl+b`, `ctrl+a`, `ctrl+space` or `off`.
+    pub pane_prefix: String,
     /// Tag given to passwords saved by tabterm and searched by "Enter host".
     pub keepass_tag: String,
     /// Try the master password on the KeePass database too.
@@ -149,6 +151,7 @@ impl Default for Settings {
             snippets: Vec::new(),
             plugins_enabled: Vec::new(),
             local_shell: String::new(),
+            pane_prefix: "ctrl+b".into(),
             keepass_tag: "tabterm".into(),
             master_opens_keepass: true,
             check_updates: true,

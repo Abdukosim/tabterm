@@ -3,7 +3,7 @@
 use eframe::egui::{self, Key, ViewportCommand};
 use zeroize::Zeroizing;
 
-use crate::app::{Action, App, Content};
+use crate::app::{Action, App};
 use crate::config::{Session, normalize_folder};
 use crate::icons::{self, Glyph, Look};
 use crate::keystore::KeePass;
@@ -488,9 +488,11 @@ impl App {
                         .show(ui, |ui| ui.monospace(text.as_str()));
                     ui.horizontal(|ui| {
                         if ui.button("Paste").clicked() {
-                            if let Some(Content::Shell {
-                                terminal: Ok(t), ..
-                            }) = self.tabs.iter().find(|t| t.id == *tab).map(|t| &t.content)
+                            if let Some(t) = self
+                                .tabs
+                                .iter()
+                                .find(|t| t.id == *tab)
+                                .and_then(|t| t.content.terminal())
                             {
                                 view::paste(t, text);
                             }
