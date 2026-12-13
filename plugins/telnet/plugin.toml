@@ -1,0 +1,11 @@
+name = "Telnet"
+description = "Plain telnet for old devices. Not encrypted: use only on a trusted network."
+version = "1.0"
+author = "tabterm"
+protocol = "telnet"
+label = "Telnet"
+default_port = 23
+
+[default]
+program = "telnet"
+args = ["{host}", "{port}"]

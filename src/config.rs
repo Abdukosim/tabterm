@@ -31,9 +31,41 @@ pub struct Session {
     /// Trusted forwarding (`ssh -Y`): needed by some programs, but the server
     /// then has full access to the local X server.
     pub x11_trusted: bool,
+    /// Empty for SSH, `serial`, or the protocol of an enabled plugin.
+    pub protocol: String,
+    /// Serial line: port, speed and framing (see `serial.rs`).
+    pub serial_port: String,
+    pub baud: u32,
+    pub data_bits: u8,
+    pub parity: String,
+    pub stop_bits: u8,
+    pub flow: String,
     /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
     #[serde(skip)]
     pub proxy_command: String,
+}
+
+impl Session {
+    pub fn is_ssh(&self) -> bool {
+        self.protocol.is_empty()
+    }
+
+    pub fn is_serial(&self) -> bool {
+        self.protocol == "serial"
+    }
+
+    /// Whether the data is safe to use, whatever protocol the session has.
+    /// Plugin sessions only need a clean host; the plugin is checked on use.
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.is_ssh() {
+            crate::ssh::args(self).map(|_| ())
+        } else if self.is_serial() {
+            crate::serial::SerialLine::from_session(self).map(|_| ())
+        } else {
+            crate::plugin::check_value("host name", &self.host)?;
+            crate::plugin::check_value("user name", &self.user)
+        }
+    }
 }
 
 impl Default for Session {
@@ -51,6 +83,13 @@ impl Default for Session {
             proxy: String::new(),
             x11: false,
             x11_trusted: false,
+            protocol: String::new(),
+            serial_port: String::new(),
+            baud: 9600,
+            data_bits: 8,
+            parity: "none".into(),
+            stop_bits: 1,
+            flow: "none".into(),
             proxy_command: String::new(),
         }
     }

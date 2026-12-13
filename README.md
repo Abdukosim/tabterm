@@ -5,7 +5,7 @@ Sessions are kept in a folder tree on the left, connections open in tabs.
 
 ![tabterm: session manager on the left, htop in a tab](docs/screenshot.png)
 
-**Status: early version (0.5.x).**
+**Status: early version (0.6.x).**
 
 ## About
 
@@ -23,8 +23,8 @@ bug reports are welcome.
 - Two pane SFTP window in the style of WinSCP
 - Passwords saved in a KeePass database, entered automatically
 - Session Manager can be pinned (default) or folded to the left edge
-- *Options > Global Options*: one window with a category tree (like
-  SecureCRT) for paths, master password, KeePass, export/import, appearance,
+- *Options > Global Options*: one window with tabs along the top (like
+  Terminator) for paths, master password, KeePass, export/import, appearance,
   SSH options, proxies and updates
 - Proxies: HTTP (CONNECT), SOCKS 5 and SOCKS 4/4a, chosen per session
 - Hosts in KeePass can be tagged; type an IP or name in "Enter host" and the
@@ -33,7 +33,7 @@ bug reports are welcome.
 - Export and import of sessions, groups, proxies and settings (optionally
   encrypted)
 - A notice in the window when a new version has been released
-- *Global Options > SSH2 > Options*: connect to old SSH servers (old key exchange,
+- *Options > SSH > Options*: connect to old SSH servers (old key exchange,
   CBC/3DES ciphers, ssh-rsa/ssh-dss) for all sessions, or per session
 - Monospace font and size, colour schemes (Desert, Dark, Light, Solarized,
   Dracula, Nord, Green on Black)
@@ -146,7 +146,7 @@ so use a long one.
 
 ## Proxies
 
-*Global Options > SSH2 > Proxies* holds named proxy servers (HTTP CONNECT,
+*Options > SSH > Proxies* holds named proxy servers (HTTP CONNECT,
 SOCKS 5, SOCKS 4/4a). Choose one in the *Session Properties*. tabterm starts
 itself as the `ProxyCommand` of `ssh`, so shells and SFTP both go through it.
 A proxy with a user name can take its password from a KeePass entry. A
@@ -162,9 +162,17 @@ Passwords are not included: they stay in KeePass. Import only adds what is
 missing and skips entries with unsafe host names; the location of the KeePass
 database on the new computer is kept.
 
+## Serial ports
+
+A session can use the Protocol "Serial" instead of SSH: choose the port (COM3, `/dev/ttyUSB0`; the "Found" list shows what exists), speed, data bits, parity, stop bits and flow control. It opens in a tab like any other session and can be logged. On Linux your user must be allowed to use the port (group `dialout` or `uucp`).
+
+## Plugins
+
+Plugins add protocols such as RDP or Telnet by starting a program in a tab. They are switched on in Options > Plugins. How to write and install one: [docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## Icons and font size
 
-Groups in the Session Manager have a coloured icon: choose the symbol and the colour in the group's "Name and Icon" dialog. You can also use your own pictures: Options > General > Icons imports PNG or SVG files (up to 1 MB each), one file or a whole folder, by path or by dropping them on the window. Imported icons are copied to an `icons` folder beside the sessions file.
+Groups in the Session Manager have a coloured icon: choose the symbol and the colour in the group's "Name and Icon" dialog. You can also use your own pictures: Options > Global > Icons imports PNG or SVG files (up to 1 MB each), one file or a whole folder, by path or by dropping them on the window. Imported icons are copied to an `icons` folder beside the sessions file.
 
 Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
 
@@ -174,7 +182,7 @@ File > "Import from ~/.ssh/config" adds the plain `Host` entries (HostName, User
 
 ## Snippets
 
-Options > General > Snippets keeps commands you type often. The "Snippets" menu types the chosen one into the active terminal (with Enter, if you set so). Snippets are saved as plain text and are part of the exported settings, so do not put passwords in them.
+Options > Global > Snippets keeps commands you type often. The "Snippets" menu types the chosen one into the active terminal (with Enter, if you set so). Snippets are saved as plain text and are part of the exported settings, so do not put passwords in them.
 
 ## X11 forwarding
 
@@ -185,7 +193,7 @@ nothing more. On Windows start an X server first (VcXsrv or X410); tabterm uses
 
 ## Session logs
 
-Every session writes a plain-text log (no colours, one timestamp per line) to a `logs` folder beside the sessions file. A file is limited to 5 MB and continues in a new part; files older than 7 days are deleted. Folder, size, days and scrollback can be changed under Options > Terminal > Session Logging. Logs contain what the server printed, so keep the folder private (files are created readable by you only).
+Every session writes a plain-text log (no colours, one timestamp per line) to a `logs` folder beside the sessions file. A file is limited to 5 MB and continues in a new part; files older than 7 days are deleted. Folder, size, days and scrollback can be changed under Options > Terminal > Logging. Logs contain what the server printed, so keep the folder private (files are created readable by you only).
 
 ## Updates
 

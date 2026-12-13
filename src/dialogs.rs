@@ -115,16 +115,55 @@ impl App {
                     } else {
                         "New Session"
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Protocol");
+                        let shown = if draft.is_ssh() {
+                            "SSH".to_string()
+                        } else if draft.is_serial() {
+                            "Serial".to_string()
+                        } else {
+                            self.plugins
+                                .iter()
+                                .find(|p| p.manifest.protocol == draft.protocol)
+                                .map_or(draft.protocol.clone(), |p| p.label().to_string())
+                        };
+                        egui::ComboBox::from_id_salt("session protocol")
+                            .width(200.0)
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut draft.protocol, String::new(), "SSH");
+                                ui.selectable_value(&mut draft.protocol, "serial".into(), "Serial");
+                                for plugin in self.plugins.iter().filter(|p| {
+                                    self.settings.plugins_enabled.contains(&p.manifest.protocol)
+                                        && p.supported()
+                                }) {
+                                    ui.selectable_value(
+                                        &mut draft.protocol,
+                                        plugin.manifest.protocol.clone(),
+                                        plugin.label(),
+                                    );
+                                }
+                            });
+                    });
+                    let (ssh, serial) = (draft.is_ssh(), draft.is_serial());
                     egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
-                        for (label, value, hint) in [
-                            ("Name", &mut draft.name, "same as host"),
-                            ("Group", &mut draft.folder, "e.g. Office/Linux"),
-                            ("Host", &mut draft.host, ""),
-                            ("Port", &mut *port, "22"),
-                            ("User", &mut draft.user, ""),
-                            ("Key file", &mut draft.identity_file, "OpenSSH private key"),
-                            ("Jump host", &mut draft.jump_host, "user@bastion:22"),
+                        for (label, value, hint, show) in [
+                            ("Name", &mut draft.name, "same as host", true),
+                            ("Group", &mut draft.folder, "e.g. Office/Linux", true),
+                            ("Host", &mut draft.host, "", !serial),
+                            ("Port", &mut *port, "22", !serial),
+                            ("User", &mut draft.user, "", !serial),
+                            (
+                                "Key file",
+                                &mut draft.identity_file,
+                                "OpenSSH private key",
+                                ssh,
+                            ),
+                            ("Jump host", &mut draft.jump_host, "user@bastion:22", ssh),
                         ] {
+                            if !show {
+                                continue;
+                            }
                             ui.label(label);
                             ui.add(
                                 egui::TextEdit::singleline(value)
@@ -134,55 +173,60 @@ impl App {
                             ui.end_row();
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Proxy");
-                        let shown = if draft.proxy.is_empty() {
-                            "None"
-                        } else {
-                            draft.proxy.as_str()
-                        };
-                        egui::ComboBox::from_id_salt("session proxy")
-                            .width(200.0)
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut draft.proxy, String::new(), "None");
-                                for proxy in &self.settings.proxies {
-                                    ui.selectable_value(
-                                        &mut draft.proxy,
-                                        proxy.name.clone(),
-                                        &proxy.name,
-                                    );
-                                }
-                            });
-                    });
-                    ui.checkbox(
-                        &mut draft.legacy_algorithms,
-                        "Allow legacy algorithms (old switches, less secure)",
-                    );
-                    ui.checkbox(
-                        &mut draft.x11,
-                        "Forward X11 (run graphical programs through X.Org)",
-                    )
-                    .on_hover_text(
-                        "Needs an X server on this computer: Linux has one; on Windows \
+                    if serial {
+                        self.serial_fields(ui, draft);
+                    }
+                    if ssh {
+                        ui.horizontal(|ui| {
+                            ui.label("Proxy");
+                            let shown = if draft.proxy.is_empty() {
+                                "None"
+                            } else {
+                                draft.proxy.as_str()
+                            };
+                            egui::ComboBox::from_id_salt("session proxy")
+                                .width(200.0)
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut draft.proxy, String::new(), "None");
+                                    for proxy in &self.settings.proxies {
+                                        ui.selectable_value(
+                                            &mut draft.proxy,
+                                            proxy.name.clone(),
+                                            &proxy.name,
+                                        );
+                                    }
+                                });
+                        });
+                        ui.checkbox(
+                            &mut draft.legacy_algorithms,
+                            "Allow legacy algorithms (old switches, less secure)",
+                        );
+                        ui.checkbox(
+                            &mut draft.x11,
+                            "Forward X11 (run graphical programs through X.Org)",
+                        )
+                        .on_hover_text(
+                            "Needs an X server on this computer: Linux has one; on Windows \
                          install VcXsrv or X410 and start it first.",
-                    );
-                    ui.add_enabled(
+                        );
+                        ui.add_enabled(
                         draft.x11,
                         egui::Checkbox::new(
                             &mut draft.x11_trusted,
                             "Trusted forwarding (ssh -Y): the server may use your X server freely",
                         ),
                     );
-                    ui.separator();
-                    self.password_section(
-                        ui,
-                        draft,
-                        new_password,
-                        database_password,
-                        search,
-                        error,
-                    );
+                        ui.separator();
+                        self.password_section(
+                            ui,
+                            draft,
+                            new_password,
+                            database_password,
+                            search,
+                            error,
+                        );
+                    }
                     ui.separator();
                     if !error.is_empty() {
                         ui.colored_label(ui.visuals().error_fg_color, error.as_str());
@@ -198,11 +242,21 @@ impl App {
                             if s.name.is_empty() {
                                 s.name = s.host.clone();
                             }
+                            if s.is_serial() && s.name.is_empty() {
+                                s.name = s.serial_port.clone();
+                            }
                             match port.trim().parse::<u16>() {
-                                Ok(p) if p > 0 => {
-                                    s.port = p;
-                                    let checked = ssh::args(&s)
-                                        .and_then(|_| self.save_password(&mut s, new_password));
+                                Ok(p) if p > 0 || s.is_serial() => {
+                                    if !s.is_serial() {
+                                        s.port = p;
+                                    }
+                                    let checked = s.check().and_then(|_| {
+                                        if s.is_ssh() {
+                                            self.save_password(&mut s, new_password)
+                                        } else {
+                                            Ok(())
+                                        }
+                                    });
                                     match checked {
                                         Ok(()) => {
                                             draft.keepass_entry.clone_from(&s.keepass_entry);
@@ -556,6 +610,84 @@ impl App {
         Ok(())
     }
 
+    /// Port, speed and framing of a serial session.
+    fn serial_fields(&mut self, ui: &mut egui::Ui, draft: &mut Session) {
+        egui::Grid::new("serial fields")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Port");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.serial_port)
+                            .hint_text(if cfg!(windows) {
+                                "COM3"
+                            } else {
+                                "/dev/ttyUSB0"
+                            })
+                            .desired_width(170.0),
+                    );
+                    egui::ComboBox::from_id_salt("serial ports")
+                        .selected_text("Found")
+                        .width(80.0)
+                        .show_ui(ui, |ui| {
+                            let ports = crate::serial::ports();
+                            if ports.is_empty() {
+                                ui.weak("No ports found");
+                            }
+                            for port in ports {
+                                ui.selectable_value(&mut draft.serial_port, port.clone(), port);
+                            }
+                        });
+                });
+                ui.end_row();
+                ui.label("Speed (baud)");
+                egui::ComboBox::from_id_salt("serial baud")
+                    .selected_text(draft.baud.to_string())
+                    .show_ui(ui, |ui| {
+                        for baud in crate::serial::BAUDS {
+                            ui.selectable_value(&mut draft.baud, *baud, baud.to_string());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Data bits");
+                egui::ComboBox::from_id_salt("serial data")
+                    .selected_text(draft.data_bits.to_string())
+                    .show_ui(ui, |ui| {
+                        for bits in 5..=8u8 {
+                            ui.selectable_value(&mut draft.data_bits, bits, bits.to_string());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Parity");
+                egui::ComboBox::from_id_salt("serial parity")
+                    .selected_text(draft.parity.clone())
+                    .show_ui(ui, |ui| {
+                        for p in crate::serial::PARITIES {
+                            ui.selectable_value(&mut draft.parity, (*p).to_string(), *p);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Stop bits");
+                egui::ComboBox::from_id_salt("serial stop")
+                    .selected_text(draft.stop_bits.to_string())
+                    .show_ui(ui, |ui| {
+                        for bits in 1..=2u8 {
+                            ui.selectable_value(&mut draft.stop_bits, bits, bits.to_string());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Flow control");
+                egui::ComboBox::from_id_salt("serial flow")
+                    .selected_text(draft.flow.clone())
+                    .show_ui(ui, |ui| {
+                        for f in crate::serial::FLOWS {
+                            ui.selectable_value(&mut draft.flow, (*f).to_string(), *f);
+                        }
+                    });
+                ui.end_row();
+            });
+    }
+
     fn password_section(
         &mut self,
         ui: &mut egui::Ui,
@@ -567,9 +699,7 @@ impl App {
     ) {
         ui.strong("Password (KeePass)");
         if self.settings.keepass_database.is_empty() {
-            ui.weak(
-                "To save passwords, choose a database in Options > Global Options > Credentials.",
-            );
+            ui.weak("To save passwords, choose a database in Options > Global > Credentials.");
             return;
         }
         let Some(keepass) = &self.keepass else {

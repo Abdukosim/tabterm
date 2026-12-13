@@ -26,16 +26,18 @@ pub enum Page {
     SshOptions,
     Proxies,
     Updates,
+    Plugins,
+    About,
 }
 
-/// Groups and pages of the tree.
-const TREE: [(&str, &[(Page, &str)]); 4] = [
+/// Tabs along the top, and the pages under each of them.
+const TREE: [(&str, &[(Page, &str)]); 5] = [
     (
-        "General",
+        "Global",
         &[
-            (Page::Paths, "Configuration Paths"),
+            (Page::Paths, "Paths"),
             (Page::MasterPassword, "Master Password"),
-            (Page::Credentials, "Credentials (KeePass)"),
+            (Page::Credentials, "Credentials"),
             (Page::Backup, "Export / Import"),
             (Page::Icons, "Icons"),
             (Page::Snippets, "Snippets"),
@@ -43,16 +45,17 @@ const TREE: [(&str, &[(Page, &str)]); 4] = [
     ),
     (
         "Terminal",
-        &[
-            (Page::Appearance, "Appearance"),
-            (Page::Logging, "Session Logging"),
-        ],
+        &[(Page::Appearance, "Appearance"), (Page::Logging, "Logging")],
     ),
     (
-        "SSH2",
+        "SSH",
         &[(Page::SshOptions, "Options"), (Page::Proxies, "Proxies")],
     ),
-    ("Updates", &[(Page::Updates, "Check for Updates")]),
+    ("Plugins", &[(Page::Plugins, "Plugins")]),
+    (
+        "About",
+        &[(Page::Updates, "Updates"), (Page::About, "About")],
+    ),
 ];
 
 #[derive(Default)]
@@ -164,6 +167,19 @@ fn note(ui: &mut egui::Ui, text: &str, failed: bool) {
     }
 }
 
+fn page_about(ui: &mut egui::Ui) {
+    page_title(ui, "tabterm");
+    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+    ui.add_space(4.0);
+    ui.label(
+        "A tabbed SSH and serial session manager for Windows and Linux. \
+         Written by Claude (Anthropic) for a user who wanted tabs in PuTTY.",
+    );
+    ui.add_space(4.0);
+    ui.hyperlink("https://github.com/Abdukosim/tabterm");
+    ui.label("License: MIT OR Apache-2.0");
+}
+
 fn page_title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(18.0).strong());
     ui.add_space(4.0);
@@ -173,68 +189,55 @@ impl App {
     /// Draws the dialog; returns false when it should close.
     pub fn options_ui(&mut self, ui: &mut egui::Ui, state: &mut OptionsState) -> bool {
         let mut keep = true;
-        ui.allocate_ui_with_layout(
-            egui::vec2(780.0, 420.0),
-            egui::Layout::left_to_right(egui::Align::TOP),
-            |ui| {
-                // Left: the category tree.
-                ui.vertical(|ui| {
-                    ui.set_width(190.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("options tree")
-                        .max_height(420.0)
-                        .show(ui, |ui| {
-                            ui.set_width(186.0);
-                            ui.with_layout(
-                                egui::Layout::top_down_justified(egui::Align::LEFT),
-                                |ui| {
-                                    for (group, pages) in TREE {
-                                        ui.add_space(6.0);
-                                        ui.label(RichText::new(group).strong().weak());
-                                        for &(page, name) in pages {
-                                            let row = ui.selectable_label(state.page == page, name);
-                                            if row.clicked() {
-                                                state.page = page;
-                                            }
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                });
-                ui.separator();
-                // Right: the page.
-                ui.vertical(|ui| {
-                    ui.set_width(560.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("options page", state.page as u8))
-                        .max_height(420.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.set_width(550.0);
-                            match state.page {
-                                Page::Paths => self.page_paths(ui),
-                                Page::MasterPassword => self.page_master(ui, &mut state.master),
-                                Page::Credentials => self.page_credentials(ui, &mut state.keepass),
-                                Page::Backup => {
-                                    self.page_backup(ui, &mut state.export, &mut state.import)
-                                }
-                                Page::Icons => self.page_icons(ui),
-                                Page::Snippets => self.page_snippets(ui),
-                                Page::Appearance => self.page_appearance(ui),
-                                Page::Logging => self.page_logging(ui),
-                                Page::SshOptions => self.page_ssh(ui),
-                                Page::Proxies => self.page_proxies(
-                                    ui,
-                                    &mut state.proxy,
-                                    &mut state.proxy_selected,
-                                ),
-                                Page::Updates => self.page_updates(ui),
-                            }
-                        });
-                });
-            },
-        );
+        let group = TREE
+            .iter()
+            .position(|(_, pages)| pages.iter().any(|(p, _)| *p == state.page))
+            .unwrap_or(0);
+        // Top row: the groups, like the tabs of a preferences window.
+        ui.horizontal(|ui| {
+            for (i, (name, pages)) in TREE.iter().enumerate() {
+                if ui.selectable_label(i == group, *name).clicked() && i != group {
+                    state.page = pages[0].0;
+                }
+            }
+        });
+        let pages = TREE[group].1;
+        if pages.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                for &(page, name) in pages {
+                    if ui.selectable_label(state.page == page, name).clicked() {
+                        state.page = page;
+                    }
+                }
+            });
+        }
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt(("options page", state.page as u8))
+            .max_height(400.0)
+            .min_scrolled_height(400.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(750.0);
+                match state.page {
+                    Page::Paths => self.page_paths(ui),
+                    Page::MasterPassword => self.page_master(ui, &mut state.master),
+                    Page::Credentials => self.page_credentials(ui, &mut state.keepass),
+                    Page::Backup => self.page_backup(ui, &mut state.export, &mut state.import),
+                    Page::Icons => self.page_icons(ui),
+                    Page::Snippets => self.page_snippets(ui),
+                    Page::Appearance => self.page_appearance(ui),
+                    Page::Logging => self.page_logging(ui),
+                    Page::SshOptions => self.page_ssh(ui),
+                    Page::Proxies => {
+                        self.page_proxies(ui, &mut state.proxy, &mut state.proxy_selected)
+                    }
+                    Page::Updates => self.page_updates(ui),
+                    Page::Plugins => self.page_plugins(ui),
+                    Page::About => page_about(ui),
+                }
+            });
         ui.separator();
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -764,6 +767,156 @@ impl App {
         if self.settings != before {
             self.save_settings();
         }
+    }
+
+    fn page_plugins(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Plugins");
+        let dir = crate::plugin::dir_of(&self.path);
+        let note_id = ui.make_persistent_id("plugins note");
+        let path_id = ui.make_persistent_id("plugins path");
+        let pick_id = ui.make_persistent_id("plugins pick");
+        let mut note: String = ui.data(|d| d.get_temp(note_id)).unwrap_or_default();
+        let mut typed: String = ui.data(|d| d.get_temp(path_id)).unwrap_or_default();
+        let mut picked: String = ui.data(|d| d.get_temp(pick_id)).unwrap_or_default();
+
+        ui.label(
+            "A plugin adds a protocol, for example RDP, by starting a program of this \
+             computer in a tab. Switch on only plugins you trust: an enabled plugin \
+             starts the program written in its plugin.toml.",
+        );
+        ui.add_space(4.0);
+        let mut sources: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut typed)
+                    .hint_text("Plugin folder or plugin.toml (or drop it here)")
+                    .desired_width(380.0),
+            );
+            if ui.button("Install").clicked() && !typed.trim().is_empty() {
+                sources.push(std::path::PathBuf::from(typed.trim()));
+                typed.clear();
+            }
+            if ui
+                .button("Install examples")
+                .on_hover_text("RDP (FreeRDP or mstsc) and Telnet")
+                .clicked()
+            {
+                note = match crate::plugin::install_bundled(&dir) {
+                    Ok(0) => "The examples are already installed.".to_string(),
+                    Ok(n) => format!("Installed {n} example plugin(s). Switch them on below."),
+                    Err(e) => format!("{e:#}"),
+                };
+                self.reload_plugins();
+            }
+        });
+        for source in sources {
+            note = match crate::plugin::install(&dir, &source) {
+                Ok(name) => format!("Installed {name}. Switch it on below."),
+                Err(e) => format!("{e:#}"),
+            };
+            self.reload_plugins();
+        }
+        if !note.is_empty() {
+            ui.weak(&note);
+        }
+        for problem in &self.plugin_problems {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
+        }
+        ui.add_space(4.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(240.0);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(228.0);
+                    ui.set_min_height(230.0);
+                    if self.plugins.is_empty() {
+                        ui.weak("No plugins installed.");
+                    }
+                    for plugin in &self.plugins {
+                        let id = plugin.manifest.protocol.clone();
+                        let mut on = self.settings.plugins_enabled.contains(&id);
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut on, "").changed() {
+                                if on {
+                                    self.settings.plugins_enabled.push(id.clone());
+                                } else {
+                                    self.settings.plugins_enabled.retain(|p| *p != id);
+                                }
+                            }
+                            if ui
+                                .selectable_label(picked == id, &plugin.manifest.name)
+                                .clicked()
+                            {
+                                picked = id.clone();
+                            }
+                        });
+                    }
+                });
+            });
+            ui.vertical(|ui| {
+                let found = self.plugins.iter().find(|p| p.manifest.protocol == picked);
+                let Some(plugin) = found else {
+                    ui.weak("Choose a plugin to see what it does.");
+                    return;
+                };
+                let m = &plugin.manifest;
+                ui.label(RichText::new(&m.name).strong());
+                if !m.description.is_empty() {
+                    ui.label(&m.description);
+                }
+                egui::Grid::new("plugin details")
+                    .num_columns(2)
+                    .spacing([12.0, 3.0])
+                    .show(ui, |ui| {
+                        ui.weak("Protocol");
+                        ui.label(plugin.label());
+                        ui.end_row();
+                        if !m.version.is_empty() {
+                            ui.weak("Version");
+                            ui.label(&m.version);
+                            ui.end_row();
+                        }
+                        if !m.author.is_empty() {
+                            ui.weak("Author");
+                            ui.label(&m.author);
+                            ui.end_row();
+                        }
+                        ui.weak("Folder");
+                        ui.label(plugin.dir.display().to_string());
+                        ui.end_row();
+                    });
+                if !plugin.supported() {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "This plugin has no program for this operating system.",
+                    );
+                }
+                let in_use = self.store.sessions.iter().any(|s| s.protocol == m.protocol);
+                ui.add_space(6.0);
+                let protocol = m.protocol.clone();
+                if ui
+                    .add_enabled(!in_use, egui::Button::new("Remove"))
+                    .on_disabled_hover_text("Sessions still use this protocol.")
+                    .clicked()
+                {
+                    crate::plugin::remove(&dir, &protocol);
+                    self.settings.plugins_enabled.retain(|p| *p != protocol);
+                    picked.clear();
+                    self.reload_plugins();
+                }
+            });
+        });
+        ui.data_mut(|d| {
+            d.insert_temp(note_id, note);
+            d.insert_temp(path_id, typed);
+            d.insert_temp(pick_id, picked);
+        });
     }
 
     fn page_snippets(&mut self, ui: &mut egui::Ui) {

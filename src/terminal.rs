@@ -1,9 +1,11 @@
 //! One tab: a child process on a pseudo terminal and the emulated screen.
 
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::serial::SerialLine;
 use crate::sessionlog::{LogConfig, Logger};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -59,8 +61,9 @@ impl EventListener for Listener {
 pub struct Terminal {
     term: Arc<Mutex<Term<Listener>>>,
     input: Sender<Vec<u8>>,
-    master: Box<dyn MasterPty + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    master: Option<Box<dyn MasterPty + Send>>,
+    killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    stop: Arc<AtomicBool>,
     exit: Arc<Mutex<Option<u32>>>,
     size: Size,
 }
@@ -93,9 +96,66 @@ impl Terminal {
         drop(pair.slave);
 
         let killer = child.clone_killer();
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
+        let reader = pair.master.try_clone_reader()?;
+        let writer = pair.master.take_writer()?;
+        let exit = Arc::new(Mutex::new(None));
+        let terminal = Self::assemble(
+            reader,
+            writer,
+            Some(pair.master),
+            Some(killer),
+            exit.clone(),
+            size,
+            scrollback,
+            log,
+            ctx.clone(),
+        );
 
+        // The reader does not always see EOF on Windows, so wait separately.
+        std::thread::spawn(move || {
+            let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
+            *lock(&exit) = Some(code);
+            ctx.request_repaint();
+        });
+        Ok(terminal)
+    }
+
+    /// A serial line instead of a program: the port is the "process".
+    pub fn spawn_serial(
+        line: &SerialLine,
+        scrollback: usize,
+        log: Option<LogConfig>,
+        ctx: egui::Context,
+    ) -> Result<Self> {
+        let port = line.open()?;
+        let reader = port.try_clone()?;
+        let size = Size { cols: 80, rows: 24 };
+        let exit = Arc::new(Mutex::new(None));
+        Ok(Self::assemble(
+            Box::new(reader),
+            Box::new(port),
+            None,
+            None,
+            exit,
+            size,
+            scrollback,
+            log,
+            ctx,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        mut reader: Box<dyn Read + Send>,
+        mut writer: Box<dyn Write + Send>,
+        master: Option<Box<dyn MasterPty + Send>>,
+        killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+        exit: Arc<Mutex<Option<u32>>>,
+        size: Size,
+        scrollback: usize,
+        log: Option<LogConfig>,
+        ctx: egui::Context,
+    ) -> Self {
         // Writing on its own thread keeps a large paste from freezing the UI.
         let (input, queue) = channel::<Vec<u8>>();
         std::thread::spawn(move || {
@@ -120,43 +180,54 @@ impl Terminal {
             Listener(input.clone()),
         )));
 
+        let stop = Arc::new(AtomicBool::new(false));
+        let serial = master.is_none();
         let screen = term.clone();
-        let repaint = ctx.clone();
+        let status = exit.clone();
+        let halt = stop.clone();
         std::thread::spawn(move || {
             let mut parser: Processor = Processor::new();
             let mut logger = log.map(Logger::new);
             let mut buffer = [0u8; 8192];
             loop {
                 match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        // A quiet serial line: look whether we were closed.
+                        if halt.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
                     Ok(n) => {
                         if let Some(logger) = &mut logger {
                             logger.feed(&buffer[..n]);
                         }
                         parser.advance(&mut *lock(&screen), &buffer[..n]);
-                        repaint.request_repaint();
+                        ctx.request_repaint();
                     }
                 }
             }
+            if serial {
+                *lock(&status) = Some(0);
+                ctx.request_repaint();
+            }
         });
 
-        // The reader does not always see EOF on Windows, so wait separately.
-        let exit = Arc::new(Mutex::new(None));
-        let status = exit.clone();
-        std::thread::spawn(move || {
-            let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
-            *lock(&status) = Some(code);
-            ctx.request_repaint();
-        });
-
-        Ok(Self {
+        Self {
             term,
             input,
-            master: pair.master,
+            master,
             killer,
+            stop,
             exit,
             size,
-        })
+        }
     }
 
     pub fn screen(&self) -> MutexGuard<'_, Term<Listener>> {
@@ -183,13 +254,18 @@ impl Terminal {
         if size != self.size {
             self.size = size;
             self.screen().resize(size);
-            let _ = self.master.resize(size.pty());
+            if let Some(master) = &self.master {
+                let _ = master.resize(size.pty());
+            }
         }
     }
 
     pub fn kill(&mut self) {
-        if self.is_running() {
-            let _ = self.killer.kill();
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(killer) = &mut self.killer
+            && self.exit.lock().is_ok_and(|e| e.is_none())
+        {
+            let _ = killer.kill();
         }
     }
 }

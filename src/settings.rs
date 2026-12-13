@@ -110,6 +110,8 @@ pub struct Settings {
     pub proxies: Vec<Proxy>,
     /// Commands for the Snippets menu. Saved as plain text: no passwords here.
     pub snippets: Vec<Snippet>,
+    /// Protocols of the plugins that are switched on.
+    pub plugins_enabled: Vec<String>,
     /// Tag given to passwords saved by tabterm and searched by "Enter host".
     pub keepass_tag: String,
     /// Try the master password on the KeePass database too.
@@ -143,6 +145,7 @@ impl Default for Settings {
             legacy_ssh: false,
             proxies: Vec::new(),
             snippets: Vec::new(),
+            plugins_enabled: Vec::new(),
             keepass_tag: "tabterm".into(),
             master_opens_keepass: true,
             check_updates: true,

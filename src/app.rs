@@ -88,6 +88,7 @@ impl Tab {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Action {
     Connect(Vec<Session>),
     Files(Session),
@@ -136,6 +137,8 @@ pub struct App {
     read_only: bool,
     pub settings: Settings,
     pub settings_path: PathBuf,
+    pub plugins: Vec<crate::plugin::Plugin>,
+    pub plugin_problems: Vec<String>,
     pub fonts: Option<SystemFonts>,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -184,6 +187,8 @@ impl App {
             read_only: false,
             settings: Settings::load(&settings_path),
             settings_path,
+            plugins: Vec::new(),
+            plugin_problems: Vec::new(),
             fonts: None,
             tabs: Vec::new(),
             active: 0,
@@ -210,6 +215,7 @@ impl App {
             quit_confirmed: false,
             path,
         };
+        app.reload_plugins();
         match Store::load(&app.path) {
             Ok(Loaded::Plain(store)) => app.store = store,
             Ok(Loaded::Locked(envelope)) => {
@@ -481,7 +487,48 @@ impl App {
         Ok(session)
     }
 
+    pub fn reload_plugins(&mut self) {
+        let (plugins, problems) = crate::plugin::load(&crate::plugin::dir_of(&self.path));
+        self.plugins = plugins;
+        self.plugin_problems = problems;
+    }
+
+    /// A tab for a serial line or a plugin: no `ssh` and no password offer.
+    fn other_shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
+        let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
+        let log = self.log_config(session);
+        let terminal = if session.is_serial() {
+            crate::serial::SerialLine::from_session(session)
+                .and_then(|line| Terminal::spawn_serial(&line, scrollback, log, ctx.clone()))
+        } else {
+            let plugin = self
+                .plugins
+                .iter()
+                .find(|p| p.manifest.protocol == session.protocol)
+                .filter(|p| self.settings.plugins_enabled.contains(&p.manifest.protocol));
+            match plugin {
+                Some(plugin) => {
+                    crate::plugin::command_for(plugin, session).and_then(|(program, args)| {
+                        Terminal::spawn(&program, &args, &[], scrollback, log, ctx.clone())
+                    })
+                }
+                None => Err(anyhow::anyhow!(
+                    "the plugin `{}` is not installed or not enabled (Options > Plugins)",
+                    session.protocol
+                )),
+            }
+        };
+        Content::Shell {
+            terminal: terminal.map_err(|e| format!("{e:#}")),
+            view: ViewState::default(),
+            _offer: None,
+        }
+    }
+
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
+        if !session.is_ssh() {
+            return self.other_shell(session, ctx);
+        }
         let offer = self.offer(session);
         let mut envs = offer.as_ref().map_or(&[][..], Offer::envs).to_vec();
         if session.x11 && cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
@@ -522,6 +569,9 @@ impl App {
     }
 
     fn files(&mut self, session: &Session, ctx: &egui::Context) -> Option<Content> {
+        if !session.is_ssh() {
+            return None;
+        }
         let offer = self.offer(session);
         match self.effective(session) {
             Ok(session) => Some(Content::Files(Box::new(SftpView::open(
@@ -921,8 +971,14 @@ impl App {
                 actions.push(Action::Disconnect);
             }
             ui.separator();
-            if tool(ui, "📁", amber, size, "Open SFTP", target.is_some())
-                && let Some(session) = target
+            if tool(
+                ui,
+                "📁",
+                amber,
+                size,
+                "Open SFTP",
+                target.as_ref().is_some_and(Session::is_ssh),
+            ) && let Some(session) = target
             {
                 actions.push(Action::Files(session));
             }
@@ -1179,7 +1235,21 @@ impl App {
             ui.separator();
             let s = &tab.session;
             let at = if s.user.is_empty() { "" } else { "@" };
-            ui.label(format!("{}{at}{}:{}", s.user, s.host, s.port));
+            if s.is_serial() {
+                ui.label(format!(
+                    "{} {} {}{}{}",
+                    s.serial_port,
+                    s.baud,
+                    s.data_bits,
+                    s.parity
+                        .chars()
+                        .next()
+                        .map_or('n', |c| c.to_ascii_uppercase()),
+                    s.stop_bits
+                ));
+            } else {
+                ui.label(format!("{}{at}{}:{}", s.user, s.host, s.port));
+            }
             if s.legacy_algorithms || self.settings.legacy_ssh {
                 ui.separator();
                 ui.label("legacy algorithms");

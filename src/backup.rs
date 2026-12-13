@@ -10,9 +10,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Session, Store};
+use crate::proxy;
 use crate::settings::Settings;
 use crate::vault::{Envelope, Vault};
-use crate::{proxy, ssh};
 
 /// Largest file that is read back.
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -149,7 +149,7 @@ pub fn merge(
     for mut session in other.sessions {
         session.proxy_command.clear();
         // A file from elsewhere is not trusted to hold a safe host name.
-        if ssh::args(&session).is_err() || store.sessions.iter().any(|s| same(s, &session)) {
+        if session.check().is_err() || store.sessions.iter().any(|s| same(s, &session)) {
             merged.skipped += 1;
         } else {
             if !session.folder.is_empty() && !store.folders.contains(&session.folder) {
