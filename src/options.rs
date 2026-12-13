@@ -28,10 +28,13 @@ pub enum Page {
     Updates,
     Plugins,
     About,
+    Command,
+    Scrolling,
+    Keys,
 }
 
 /// Tabs along the top, and the pages under each of them.
-const TREE: [(&str, &[(Page, &str)]); 5] = [
+const TREE: [(&str, &[(Page, &str)]); 6] = [
     (
         "Global",
         &[
@@ -41,21 +44,25 @@ const TREE: [(&str, &[(Page, &str)]); 5] = [
             (Page::Backup, "Export / Import"),
             (Page::Icons, "Icons"),
             (Page::Snippets, "Snippets"),
+            (Page::Updates, "Updates"),
         ],
     ),
     (
-        "Terminal",
-        &[(Page::Appearance, "Appearance"), (Page::Logging, "Logging")],
+        "Profiles",
+        &[
+            (Page::Appearance, "General"),
+            (Page::Command, "Command"),
+            (Page::Scrolling, "Scrolling"),
+            (Page::Logging, "Logging"),
+        ],
     ),
     (
         "SSH",
         &[(Page::SshOptions, "Options"), (Page::Proxies, "Proxies")],
     ),
+    ("Keybindings", &[(Page::Keys, "Keybindings")]),
     ("Plugins", &[(Page::Plugins, "Plugins")]),
-    (
-        "About",
-        &[(Page::Updates, "Updates"), (Page::About, "About")],
-    ),
+    ("About", &[(Page::About, "About")]),
 ];
 
 #[derive(Default)]
@@ -167,6 +174,33 @@ fn note(ui: &mut egui::Ui, text: &str, failed: bool) {
     }
 }
 
+fn page_keys(ui: &mut egui::Ui) {
+    page_title(ui, "Keybindings");
+    ui.weak("Fixed for now; they do not reach the program in the terminal.");
+    ui.add_space(4.0);
+    egui::Grid::new("keys")
+        .num_columns(2)
+        .spacing([24.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for (action, keys) in [
+                ("New local terminal", "Ctrl+Shift+T"),
+                ("Next tab", "Ctrl+Tab"),
+                ("Previous tab", "Ctrl+Shift+Tab"),
+                ("Close tab", "Ctrl+Shift+W"),
+                ("Copy selected text", "Ctrl+Shift+C"),
+                ("Paste", "Ctrl+Shift+V"),
+                ("Edit file in SFTP", "F4"),
+                ("View file in SFTP", "F3"),
+                ("Save in the editor", "Ctrl+S"),
+            ] {
+                ui.label(action);
+                ui.label(RichText::new(keys).monospace());
+                ui.end_row();
+            }
+        });
+}
+
 fn page_about(ui: &mut egui::Ui) {
     page_title(ui, "tabterm");
     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
@@ -236,6 +270,9 @@ impl App {
                     Page::Updates => self.page_updates(ui),
                     Page::Plugins => self.page_plugins(ui),
                     Page::About => page_about(ui),
+                    Page::Command => self.page_command(ui),
+                    Page::Scrolling => self.page_scrolling(ui),
+                    Page::Keys => page_keys(ui),
                 }
             });
         ui.separator();
@@ -729,19 +766,10 @@ impl App {
                         .suffix(" days"),
                 );
                 ui.end_row();
-                ui.label("Scrollback");
-                ui.add(
-                    egui::DragValue::new(&mut self.settings.scrollback)
-                        .range(100..=100_000)
-                        .speed(100)
-                        .suffix(" lines"),
-                );
-                ui.end_row();
             });
         ui.weak(
             "A file that reaches the largest size continues in a new part. Older files \
-             are deleted whenever a new log is started. A new scrollback \
-             size applies to new tabs.",
+             are deleted whenever a new log is started.",
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -767,6 +795,56 @@ impl App {
         if self.settings != before {
             self.save_settings();
         }
+    }
+
+    fn page_command(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Command");
+        ui.label("Program of \"New Local Terminal\" (File menu, Ctrl+Shift+T). Leave empty for the default.");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Local shell");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.local_shell)
+                    .hint_text(if cfg!(windows) { "cmd.exe" } else { "$SHELL" })
+                    .desired_width(300.0),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Presets");
+            let presets: &[&str] = if cfg!(windows) {
+                &["cmd.exe", "powershell.exe", "pwsh.exe", "wsl.exe"]
+            } else {
+                &["/bin/bash", "/bin/zsh", "/bin/sh", "fish"]
+            };
+            for preset in presets {
+                if ui.button(*preset).clicked() {
+                    self.settings.local_shell = (*preset).to_string();
+                }
+            }
+            if ui.button("Default").clicked() {
+                self.settings.local_shell.clear();
+            }
+        });
+        ui.add_space(4.0);
+        ui.weak(
+            "Arguments may follow the program, separated by spaces (for example \
+             `bash -l`). A saved session of the type \"Local shell\" can have its own command.",
+        );
+    }
+
+    fn page_scrolling(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Scrolling");
+        egui::Grid::new("scrolling").num_columns(2).show(ui, |ui| {
+            ui.label("Scrollback");
+            ui.add(
+                egui::DragValue::new(&mut self.settings.scrollback)
+                    .range(100..=100_000)
+                    .speed(100)
+                    .suffix(" lines"),
+            );
+            ui.end_row();
+        });
+        ui.weak("A new size applies to new tabs. The scroll bar is on the right of the terminal.");
     }
 
     fn page_plugins(&mut self, ui: &mut egui::Ui) {

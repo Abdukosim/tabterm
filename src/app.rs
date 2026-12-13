@@ -41,6 +41,24 @@ pub struct Tab {
 const GREEN: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
 const RED: Color32 = Color32::from_rgb(0xe0, 0x4b, 0x4b);
 
+/// The program of a local terminal when none is set.
+fn default_shell() -> String {
+    if cfg!(windows) {
+        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
+    } else {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
+    }
+}
+
+/// A session that is not saved: a terminal on this computer.
+fn local_session() -> Session {
+    Session {
+        name: "Local".into(),
+        protocol: "local".into(),
+        ..Default::default()
+    }
+}
+
 impl Tab {
     /// Closing it would interrupt something.
     pub fn is_running(&self) -> bool {
@@ -104,6 +122,7 @@ pub enum Action {
     DeleteFolder(String),
     QuickConnect,
     Import,
+    LocalTerminal,
     ImportSshConfig,
     Snippet(usize),
     CloseTab(u64),
@@ -497,7 +516,17 @@ impl App {
     fn other_shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
         let log = self.log_config(session);
-        let terminal = if session.is_serial() {
+        let terminal = if session.is_local() {
+            let line = if session.command.trim().is_empty() {
+                self.settings.local_shell.clone()
+            } else {
+                session.command.clone()
+            };
+            let mut words = line.split_whitespace().map(str::to_string);
+            let program = words.next().unwrap_or_else(default_shell);
+            let args: Vec<String> = words.collect();
+            Terminal::spawn(&program, &args, &[], scrollback, log, ctx.clone())
+        } else if session.is_serial() {
             crate::serial::SerialLine::from_session(session)
                 .and_then(|line| Terminal::spawn_serial(&line, scrollback, log, ctx.clone()))
         } else {
@@ -698,6 +727,7 @@ impl App {
                     ));
                 }
             }
+            Action::LocalTerminal => self.connect(local_session(), ctx),
             Action::QuickConnect => {
                 self.dialog = Some(Dialog::QuickConnect {
                     target: String::new(),
@@ -805,6 +835,9 @@ impl App {
     fn menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if ui.button("New Local Terminal").clicked() {
+                    actions.push(Action::LocalTerminal);
+                }
                 if ui.button("Quick Connect…").clicked() {
                     actions.push(Action::QuickConnect);
                 }
@@ -951,6 +984,9 @@ impl App {
             let green = Color32::from_rgb(0x3f, 0xb9, 0x50);
             let sky = Color32::from_rgb(0x3d, 0xae, 0xe9);
             let gray = Color32::from_rgb(0x8b, 0x94, 0x9e);
+            if tool(ui, "🖳", green, size, "New Local Terminal", true) {
+                actions.push(Action::LocalTerminal);
+            }
             if tool(ui, "⚡", amber, size, "Quick Connect…", true) {
                 actions.push(Action::QuickConnect);
             }
@@ -1235,7 +1271,9 @@ impl App {
             ui.separator();
             let s = &tab.session;
             let at = if s.user.is_empty() { "" } else { "@" };
-            if s.is_serial() {
+            if s.is_local() {
+                ui.label("Local terminal");
+            } else if s.is_serial() {
                 ui.label(format!(
                     "{} {} {}{}{}",
                     s.serial_port,
@@ -1443,6 +1481,9 @@ impl App {
             return;
         }
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        if ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::T)) {
+            actions.push(Action::LocalTerminal);
+        }
         let (previous, next, close) = ctx.input_mut(|i| {
             (
                 // Shift first: egui ignores extra Shift when matching.

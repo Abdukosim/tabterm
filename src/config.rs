@@ -35,6 +35,8 @@ pub struct Session {
     pub protocol: String,
     /// Serial line: port, speed and framing (see `serial.rs`).
     pub serial_port: String,
+    /// Local shell: the program to run (empty = the default shell).
+    pub command: String,
     pub baud: u32,
     pub data_bits: u8,
     pub parity: String,
@@ -54,11 +56,20 @@ impl Session {
         self.protocol == "serial"
     }
 
+    pub fn is_local(&self) -> bool {
+        self.protocol == "local"
+    }
+
     /// Whether the data is safe to use, whatever protocol the session has.
     /// Plugin sessions only need a clean host; the plugin is checked on use.
     pub fn check(&self) -> anyhow::Result<()> {
         if self.is_ssh() {
             crate::ssh::args(self).map(|_| ())
+        } else if self.is_local() {
+            if self.command.chars().any(char::is_control) {
+                anyhow::bail!("the command has characters that are not allowed");
+            }
+            Ok(())
         } else if self.is_serial() {
             crate::serial::SerialLine::from_session(self).map(|_| ())
         } else {
@@ -85,6 +96,7 @@ impl Default for Session {
             x11_trusted: false,
             protocol: String::new(),
             serial_port: String::new(),
+            command: String::new(),
             baud: 9600,
             data_bits: 8,
             parity: "none".into(),

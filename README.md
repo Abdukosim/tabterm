@@ -162,6 +162,10 @@ Passwords are not included: they stay in KeePass. Import only adds what is
 missing and skips entries with unsafe host names; the location of the KeePass
 database on the new computer is kept.
 
+## Local terminal
+
+File > New Local Terminal (or Ctrl+Shift+T, or the first toolbar button) opens a shell of this computer in a tab: `$SHELL` on Linux, `cmd.exe` on Windows. Options > Profiles > Command sets another program (PowerShell, WSL, zsh...). A saved session with the Protocol "Local shell" can have its own command.
+
 ## Serial ports
 
 A session can use the Protocol "Serial" instead of SSH: choose the port (COM3, `/dev/ttyUSB0`; the "Found" list shows what exists), speed, data bits, parity, stop bits and flow control. It opens in a tab like any other session and can be logged. On Linux your user must be allowed to use the port (group `dialout` or `uucp`).

@@ -112,6 +112,8 @@ pub struct Settings {
     pub snippets: Vec<Snippet>,
     /// Protocols of the plugins that are switched on.
     pub plugins_enabled: Vec<String>,
+    /// Program of local terminals; empty = cmd.exe on Windows, `$SHELL` elsewhere.
+    pub local_shell: String,
     /// Tag given to passwords saved by tabterm and searched by "Enter host".
     pub keepass_tag: String,
     /// Try the master password on the KeePass database too.
@@ -146,6 +148,7 @@ impl Default for Settings {
             proxies: Vec::new(),
             snippets: Vec::new(),
             plugins_enabled: Vec::new(),
+            local_shell: String::new(),
             keepass_tag: "tabterm".into(),
             master_opens_keepass: true,
             check_updates: true,

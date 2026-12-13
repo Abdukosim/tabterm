@@ -121,6 +121,8 @@ impl App {
                             "SSH".to_string()
                         } else if draft.is_serial() {
                             "Serial".to_string()
+                        } else if draft.is_local() {
+                            "Local shell".to_string()
                         } else {
                             self.plugins
                                 .iter()
@@ -133,6 +135,11 @@ impl App {
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut draft.protocol, String::new(), "SSH");
                                 ui.selectable_value(&mut draft.protocol, "serial".into(), "Serial");
+                                ui.selectable_value(
+                                    &mut draft.protocol,
+                                    "local".into(),
+                                    "Local shell",
+                                );
                                 for plugin in self.plugins.iter().filter(|p| {
                                     self.settings.plugins_enabled.contains(&p.manifest.protocol)
                                         && p.supported()
@@ -145,14 +152,16 @@ impl App {
                                 }
                             });
                     });
-                    let (ssh, serial) = (draft.is_ssh(), draft.is_serial());
+                    let (ssh, serial, local) =
+                        (draft.is_ssh(), draft.is_serial(), draft.is_local());
                     egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
                         for (label, value, hint, show) in [
                             ("Name", &mut draft.name, "same as host", true),
                             ("Group", &mut draft.folder, "e.g. Office/Linux", true),
-                            ("Host", &mut draft.host, "", !serial),
-                            ("Port", &mut *port, "22", !serial),
-                            ("User", &mut draft.user, "", !serial),
+                            ("Host", &mut draft.host, "", !serial && !local),
+                            ("Port", &mut *port, "22", !serial && !local),
+                            ("User", &mut draft.user, "", !serial && !local),
+                            ("Command", &mut draft.command, "default shell", local),
                             (
                                 "Key file",
                                 &mut draft.identity_file,
@@ -245,9 +254,15 @@ impl App {
                             if s.is_serial() && s.name.is_empty() {
                                 s.name = s.serial_port.clone();
                             }
+                            if s.is_local() && s.name.is_empty() {
+                                s.name = "Local".into();
+                            }
+                            if port.trim().is_empty() && (s.is_serial() || s.is_local()) {
+                                *port = "0".into();
+                            }
                             match port.trim().parse::<u16>() {
-                                Ok(p) if p > 0 || s.is_serial() => {
-                                    if !s.is_serial() {
+                                Ok(p) if p > 0 || s.is_serial() || s.is_local() => {
+                                    if s.is_ssh() || !s.is_serial() && !s.is_local() {
                                         s.port = p;
                                     }
                                     let checked = s.check().and_then(|_| {
