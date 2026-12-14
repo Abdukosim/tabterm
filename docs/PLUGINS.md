@@ -88,3 +88,55 @@ arguments but cannot judge the program you named.
 
 A plugin is its folder: zip it, publish it, and tell people to unzip it and use
 Options > Plugins > Install.
+
+
+## Login scripts
+
+A plugin with `kind = "login-script"` does not add a protocol. It answers the
+prompts that come **after** an SSH session has connected, for example the menu
+of a bastion host that asks which machine to open and then for its login and
+password. In the session window choose it under **After login**.
+
+Every time the session connects, tabterm asks for the `fields` and then plays
+the `steps`: each step waits for its `expect` text in the output that follows
+the previous step, then sends `send` and Enter. Only the current step is
+watched, so a later prompt cannot fire a step early.
+
+```toml
+name = "Bastion menu"
+protocol = "bastion"
+kind = "login-script"
+timeout_secs = 60            # whole script, default 60
+
+[[fields]]
+id = "target"                # used as {target} in the steps
+label = "Machine IP"
+
+[[fields]]
+id = "login"
+label = "Login"
+default = "root"
+
+[[fields]]
+id = "pass"
+label = "Password"
+secret = true                # hidden, never saved, never shown in logs
+
+[[steps]]
+expect = "select one:"       # not case sensitive
+send = "{target}"
+
+[[steps]]
+expect = "Username:"
+send = "{login}"
+
+[[steps]]
+expect = "Password:"
+send = "{pass}"
+delay_ms = 300               # optional, default 200
+```
+
+Values typed in the window live only in memory and are wiped when the script
+ends or after `timeout_secs`. Values that are not secret are remembered until
+tabterm closes. A script cannot run programs: it only types into the one tab it
+belongs to. Plugin ids must not be `ssh`, `serial` or `local`.

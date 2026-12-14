@@ -171,8 +171,58 @@ pub enum PaneCmd {
     Zoom,
 }
 
+#[derive(Default)]
+pub struct ScreenLock {
+    password: Zeroizing<String>,
+    error: String,
+}
+
+/// A padlock button; drawn, because no font is sure to have one.
+fn lock_button(ui: &mut egui::Ui, size: f32, color: Color32, tip: &str, enabled: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::click());
+    let response = response.on_hover_text(tip);
+    let color = if enabled {
+        color
+    } else {
+        color.gamma_multiply(0.4)
+    };
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let c = rect.center();
+    let u = size / 20.0;
+    let body =
+        egui::Rect::from_center_size(c + egui::vec2(0.0, 3.0 * u), egui::vec2(12.0 * u, 9.0 * u));
+    let stroke = egui::Stroke::new(1.8 * u.max(0.8), color);
+    // The shackle: two posts and an arch.
+    let (left, right, top) = (
+        body.left() + 2.5 * u,
+        body.right() - 2.5 * u,
+        body.top() - 5.0 * u,
+    );
+    let mid = (left + right) / 2.0;
+    let radius = (right - left) / 2.0;
+    let mut points = vec![egui::pos2(left, body.top()), egui::pos2(left, top + radius)];
+    for step in 0..=12 {
+        let a = std::f32::consts::PI * (1.0 + step as f32 / 12.0);
+        points.push(egui::pos2(
+            mid + radius * a.cos(),
+            top + radius + radius * a.sin(),
+        ));
+    }
+    points.push(egui::pos2(right, body.top()));
+    painter.add(egui::Shape::line(points, stroke));
+    painter.rect_filled(body, 2.0, color);
+    painter.circle_filled(body.center(), 1.4 * u, ui.visuals().panel_fill);
+    response.clicked()
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum Action {
+    /// Hide everything behind the master password.
+    Lock,
     Pane(PaneCmd),
     Connect(Vec<Session>),
     Files(Session),
@@ -217,6 +267,9 @@ pub struct App {
     pub master: Option<Zeroizing<String>>,
     master_tried: bool,
     locked: Option<Locked>,
+    /// Set while the screen is locked (see `lock_screen`).
+    pub screen_lock: Option<ScreenLock>,
+    last_input: std::time::Instant,
     /// The password database, while unlocked.
     pub keepass: Option<KeePass>,
     /// Saving is disabled if the file exists but could not be read.
@@ -225,6 +278,10 @@ pub struct App {
     pub settings_path: PathBuf,
     pub plugins: Vec<crate::plugin::Plugin>,
     pub plugin_problems: Vec<String>,
+    /// The login script for the tab that is about to be opened.
+    pub pending_script: Option<crate::script::LoginScript>,
+    /// Values typed for login scripts earlier in this run (no secrets).
+    pub script_last: std::collections::HashMap<String, String>,
     pub fonts: Option<SystemFonts>,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -271,12 +328,16 @@ impl App {
             master: None,
             master_tried: false,
             locked: None,
+            screen_lock: None,
+            last_input: std::time::Instant::now(),
             keepass: None,
             read_only: false,
             settings: Settings::load(&settings_path),
             settings_path,
             plugins: Vec::new(),
             plugin_problems: Vec::new(),
+            pending_script: None,
+            script_last: std::collections::HashMap::new(),
             fonts: None,
             tabs: Vec::new(),
             active: 0,
@@ -710,6 +771,7 @@ impl App {
     }
 
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
+        let script = self.pending_script.take();
         if !session.is_ssh() {
             return self.other_shell(session, ctx);
         }
@@ -723,7 +785,17 @@ impl App {
         let log = self.log_config(session);
         let terminal = self.effective(session).and_then(|session| {
             ssh::args(&session)
-                .and_then(|args| Terminal::spawn("ssh", &args, &envs, scrollback, log, ctx.clone()))
+                .and_then(|args| {
+                    Terminal::spawn_script(
+                        "ssh",
+                        &args,
+                        &envs,
+                        scrollback,
+                        log,
+                        script,
+                        ctx.clone(),
+                    )
+                })
                 .map_err(|e| format!("{e:#}"))
         });
         Content::Shell {
@@ -790,6 +862,47 @@ impl App {
         self.focus_terminal = true;
     }
 
+    /// The login-script plugin of an SSH session, when it is installed and on.
+    fn login_script_of(&self, session: &Session) -> Option<crate::plugin::Plugin> {
+        if !session.is_ssh() || session.login_script.is_empty() {
+            return None;
+        }
+        self.plugins
+            .iter()
+            .find(|p| p.manifest.protocol == session.login_script && p.is_login_script())
+            .filter(|p| self.settings.plugins_enabled.contains(&p.manifest.protocol))
+            .cloned()
+    }
+
+    fn script_dialog(
+        &self,
+        session: Session,
+        plugin: &crate::plugin::Plugin,
+        then: Vec<Session>,
+    ) -> Dialog {
+        let values = plugin
+            .manifest
+            .fields
+            .iter()
+            .map(|f| {
+                let last = (!f.secret)
+                    .then(|| {
+                        self.script_last
+                            .get(&format!("{}/{}", plugin.manifest.protocol, f.id))
+                    })
+                    .flatten();
+                Zeroizing::new(last.cloned().unwrap_or_else(|| f.default.clone()))
+            })
+            .collect();
+        Dialog::Script {
+            session,
+            plugin: plugin.manifest.protocol.clone(),
+            values,
+            then,
+            error: String::new(),
+        }
+    }
+
     pub fn connect(&mut self, session: Session, ctx: &egui::Context) {
         let content = self.shell(&session, ctx);
         self.add_tab(session, content);
@@ -826,7 +939,14 @@ impl App {
     pub fn run_now(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::Connect(sessions) => {
-                for session in sessions {
+                let mut sessions = sessions.into_iter();
+                while let Some(session) = sessions.next() {
+                    if let Some(plugin) = self.login_script_of(&session) {
+                        // Ask for its values first; the rest follow after that.
+                        self.dialog =
+                            Some(self.script_dialog(session, &plugin, sessions.collect()));
+                        break;
+                    }
                     self.connect(session, ctx);
                 }
             }
@@ -893,6 +1013,7 @@ impl App {
                     ));
                 }
             }
+            Action::Lock => self.lock_screen(),
             Action::LocalTerminal => self.connect(local_session(), ctx),
             Action::Pane(cmd) => self.pane_command(cmd, ctx),
             Action::QuickConnect => {
@@ -1109,6 +1230,13 @@ impl App {
                 if ui.button("Proxies…").clicked() {
                     actions.push(Action::Options(Page::Proxies));
                 }
+                if ui
+                    .add(egui::Button::new("Lock tabterm"))
+                    .on_hover_text("Ctrl+Shift+L")
+                    .clicked()
+                {
+                    actions.push(Action::Lock);
+                }
                 if ui.button("Master Password…").clicked() {
                     actions.push(Action::Options(Page::MasterPassword));
                 }
@@ -1228,6 +1356,15 @@ impl App {
             ) && let Some(session) = target
             {
                 actions.push(Action::Files(session));
+            }
+            if lock_button(
+                ui,
+                size + 4.0,
+                amber,
+                "Lock (Ctrl+Shift+L)",
+                self.vault.is_some(),
+            ) {
+                actions.push(Action::Lock);
             }
             if tool(ui, "⚙", gray, size, "Global Options", true) {
                 actions.push(Action::Options(Page::Credentials));
@@ -1809,6 +1946,84 @@ impl App {
         }
     }
 
+    /// Locks the screen when it has been idle for the time set in Options.
+    fn watch_idle(&mut self, ctx: &egui::Context) {
+        let active = ctx.input(|i| {
+            !i.events.is_empty()
+                || i.pointer.delta() != egui::Vec2::ZERO
+                || i.smooth_scroll_delta != egui::Vec2::ZERO
+        });
+        if active || self.screen_lock.is_some() {
+            self.last_input = std::time::Instant::now();
+        }
+        let minutes = self.settings.lock_minutes;
+        if minutes == 0 || self.vault.is_none() || self.screen_lock.is_some() {
+            return;
+        }
+        let limit = std::time::Duration::from_secs(u64::from(minutes) * 60);
+        let idle = self.last_input.elapsed();
+        if idle >= limit {
+            self.lock_screen();
+        } else {
+            ctx.request_repaint_after(limit - idle);
+        }
+    }
+
+    /// Hides the tabs behind the master password. Connections keep running.
+    pub fn lock_screen(&mut self) {
+        if self.vault.is_none() {
+            self.dialog = Some(Dialog::Message(
+                "Set a master password first (Options > Session > Master Password): \
+                 it is what unlocks tabterm again."
+                    .into(),
+            ));
+            return;
+        }
+        self.dialog = None;
+        self.sidebar_open = false;
+        self.screen_lock = Some(ScreenLock::default());
+    }
+
+    fn lock_screen_ui(&mut self, ui: &mut egui::Ui) {
+        let (Some(lock), Some(vault)) = (&mut self.screen_lock, &self.vault) else {
+            self.screen_lock = None;
+            return;
+        };
+        let mut open = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() / 3.0);
+                ui.heading("tabterm is locked");
+                ui.label("Your connections are still running. Enter the master password.");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut *lock.password)
+                        .password(true)
+                        .desired_width(260.0),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.memory(|m| m.focused().is_none()) && !enter {
+                    field.request_focus();
+                }
+                if !lock.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &lock.error);
+                }
+                if ui.button("Unlock").clicked() || enter {
+                    if vault.matches(&lock.password) {
+                        open = true;
+                    } else {
+                        lock.error = "The password is wrong.".into();
+                        lock.password = Zeroizing::default();
+                    }
+                }
+            });
+        });
+        if open {
+            self.screen_lock = None;
+            self.focus_terminal = true;
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn unlock_screen(&mut self, ui: &mut egui::Ui) {
         let Some(locked) = &mut self.locked else {
             return;
@@ -1968,6 +2183,9 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::T)) {
             actions.push(Action::LocalTerminal);
         }
+        if ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::L)) {
+            actions.push(Action::Lock);
+        }
         let (previous, next, close) = ctx.input_mut(|i| {
             (
                 // Shift first: egui ignores extra Shift when matching.
@@ -1992,6 +2210,11 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if self.locked.is_some() {
             self.unlock_screen(ui);
+            return;
+        }
+        self.watch_idle(&ctx);
+        if self.screen_lock.is_some() {
+            self.lock_screen_ui(ui);
             return;
         }
         let mut actions = Vec::new();

@@ -41,6 +41,40 @@ pub struct Manifest {
     pub windows: Command,
     /// For any system that has no table of its own.
     pub default: Command,
+    /// Empty: adds a protocol (the usual plugin). `login-script`: answers the
+    /// prompts after an SSH session has connected; see `docs/PLUGINS.md`.
+    pub kind: String,
+    /// `login-script`: what to ask for each time the session connects.
+    pub fields: Vec<Field>,
+    /// `login-script`: the prompts and the answers, in order.
+    pub steps: Vec<StepDef>,
+    /// `login-script`: seconds to wait for the whole script (default 60).
+    pub timeout_secs: u64,
+}
+
+pub const LOGIN_SCRIPT: &str = "login-script";
+
+/// A value asked for when a session with a login script connects.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Field {
+    /// Lower case letters, digits and `_`; used as `{id}` in the steps.
+    pub id: String,
+    pub label: String,
+    pub default: String,
+    /// Hidden while typing. Never saved, never logged.
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct StepDef {
+    /// Text to wait for, in the output that follows the previous step.
+    pub expect: String,
+    /// What to send, then Enter. `{id}` is replaced by the value of a field.
+    pub send: String,
+    /// Milliseconds to wait before sending (default 200).
+    pub delay_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,7 +109,16 @@ impl Plugin {
 
     /// Whether it can run on this system.
     pub fn supported(&self) -> bool {
-        !self.command().program.is_empty()
+        self.is_login_script() || !self.command().program.is_empty()
+    }
+
+    pub fn is_login_script(&self) -> bool {
+        self.manifest.kind == LOGIN_SCRIPT
+    }
+
+    /// Whether it adds an entry to the protocol list of the session window.
+    pub fn adds_protocol(&self) -> bool {
+        !self.is_login_script() && self.supported()
     }
 }
 
@@ -105,7 +148,127 @@ pub fn parse(text: &str) -> Result<Manifest> {
              (and not `ssh` or `serial`)"
         );
     }
+    check_script(&manifest)?;
     Ok(manifest)
+}
+
+fn check_script(m: &Manifest) -> Result<()> {
+    if m.kind.is_empty() {
+        if !m.fields.is_empty() || !m.steps.is_empty() {
+            bail!("`fields` and `steps` belong to `kind = \"login-script\"`");
+        }
+        return Ok(());
+    }
+    if m.kind != LOGIN_SCRIPT {
+        bail!("unknown plugin kind `{}`", m.kind);
+    }
+    if m.fields.len() > 8 {
+        bail!("at most 8 fields");
+    }
+    if m.steps.is_empty() || m.steps.len() > 16 {
+        bail!("a login script needs 1-16 steps");
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for f in &m.fields {
+        let ok = !f.id.is_empty()
+            && f.id.len() <= 24
+            && f.id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !ok {
+            bail!("field id `{}`: use a-z, 0-9 and _ (up to 24)", f.id);
+        }
+        if ids.contains(&f.id.as_str()) {
+            bail!("field id `{}` is used twice", f.id);
+        }
+        ids.push(&f.id);
+    }
+    for (n, step) in m.steps.iter().enumerate() {
+        let n = n + 1;
+        if step.expect.trim().is_empty() || step.expect.chars().count() > 200 {
+            bail!("step {n}: `expect` must have 1-200 characters");
+        }
+        if step.send.chars().count() > 200 || step.send.chars().any(char::is_control) {
+            bail!("step {n}: `send` is too long or has control characters");
+        }
+        let mut rest = step.send.as_str();
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}') else {
+                bail!("step {n}: `{{` without `}}`");
+            };
+            let name = &rest[open + 1..open + close];
+            if !ids.contains(&name) {
+                bail!("step {n}: `{{{name}}}` is not a field");
+            }
+            rest = &rest[open + close + 1..];
+        }
+        if step.delay_ms.is_some_and(|d| d > 5000) {
+            bail!("step {n}: `delay_ms` is at most 5000");
+        }
+    }
+    if m.timeout_secs > 600 {
+        bail!("`timeout_secs` is at most 600");
+    }
+    Ok(())
+}
+
+impl Plugin {
+    /// The script for one connection; `values` are in the order of the fields.
+    pub fn script(
+        &self,
+        values: &[zeroize::Zeroizing<String>],
+    ) -> Result<crate::script::LoginScript> {
+        use crate::script::{LoginScript, Step};
+        let m = &self.manifest;
+        let mut steps = Vec::new();
+        for def in &m.steps {
+            for (field, value) in m.fields.iter().zip(values) {
+                if value.chars().any(char::is_control) {
+                    bail!(
+                        "{} has characters that are not allowed",
+                        field.label_or_id()
+                    );
+                }
+            }
+            // One pass, so a value that looks like `{id}` is not filled again.
+            let mut send = String::new();
+            let mut rest = def.send.as_str();
+            while let Some(open) = rest.find('{') {
+                send.push_str(&rest[..open]);
+                let close = rest[open..].find('}').map_or(rest.len(), |c| open + c);
+                let name = &rest[open + 1..close];
+                if let Some(i) = m.fields.iter().position(|f| f.id == name) {
+                    send.push_str(values.get(i).map_or("", |v| v.as_str()));
+                }
+                rest = rest.get(close + 1..).unwrap_or("");
+            }
+            send.push_str(rest);
+            steps.push(Step {
+                expect: def.expect.clone(),
+                send: zeroize::Zeroizing::new(send),
+                delay: std::time::Duration::from_millis(def.delay_ms.unwrap_or(200)),
+            });
+        }
+        let timeout = if m.timeout_secs == 0 {
+            60
+        } else {
+            m.timeout_secs
+        };
+        Ok(LoginScript::new(
+            steps,
+            std::time::Duration::from_secs(timeout),
+        ))
+    }
+}
+
+impl Field {
+    pub fn label_or_id(&self) -> &str {
+        if self.label.is_empty() {
+            &self.id
+        } else {
+            &self.label
+        }
+    }
 }
 
 /// Reads every plugin folder; broken ones are returned as messages.
@@ -160,6 +323,12 @@ pub fn check_value(what: &str, value: &str) -> Result<()> {
 
 /// The program and arguments for a session of this plugin.
 pub fn command_for(plugin: &Plugin, session: &Session) -> Result<(String, Vec<String>)> {
+    if plugin.is_login_script() {
+        bail!(
+            "`{}` is a login script, not a protocol",
+            plugin.manifest.name
+        );
+    }
     let command = plugin.command();
     if command.program.is_empty() {
         bail!(
@@ -259,6 +428,52 @@ pub fn install_bundled(dir: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SCRIPT: &str = r#"
+name = "Bastion"
+protocol = "bastion"
+kind = "login-script"
+[[fields]]
+id = "ip"
+[[fields]]
+id = "pw"
+secret = true
+[[steps]]
+expect = "select one:"
+send = "{ip}"
+[[steps]]
+expect = "Password:"
+send = "{pw}"
+"#;
+
+    #[test]
+    fn login_script_fills_the_values() {
+        let m = parse(SCRIPT).unwrap();
+        let p = Plugin {
+            manifest: m,
+            dir: PathBuf::new(),
+        };
+        assert!(p.is_login_script() && !p.adds_protocol());
+        let values = [
+            zeroize::Zeroizing::new("10.1.1.1".to_string()),
+            zeroize::Zeroizing::new("{ip}x".to_string()),
+        ];
+        let mut script = p.script(&values).unwrap();
+        assert_eq!(
+            script.feed(b"select one: ").unwrap().send.as_str(),
+            "10.1.1.1"
+        );
+        assert_eq!(script.feed(b"Password: ").unwrap().send.as_str(), "{ip}x");
+    }
+
+    #[test]
+    fn login_script_is_checked() {
+        let unknown = SCRIPT.replace("{pw}", "{nope}");
+        assert!(parse(&unknown).is_err());
+        let early = SCRIPT.replace("login-script", "other");
+        assert!(parse(&early).is_err());
+        assert!(parse(&SCRIPT.replace("id = \"pw\"", "id = \"ip\"")).is_err());
+    }
 
     const SAMPLE: &str = r#"
 name = "Test"

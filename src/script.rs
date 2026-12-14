@@ -1,0 +1,179 @@
+//! A login script answers the prompts that come after SSH has connected, for
+//! example the menu of a bastion host ("Type to search or select one:").
+//!
+//! Steps run in order. A step waits for its `expect` text in the output that
+//! came after the previous step, then sends its text and Enter. Because only
+//! the current step is watched, a later prompt (a "Password:" that is asked
+//! before the menu) cannot trigger a step too early. The values, passwords
+//! included, live only in memory, are wiped when the script ends, and go to
+//! this one terminal and nowhere else.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use zeroize::Zeroizing;
+
+/// The last output kept for matching, in characters.
+const TAIL: usize = 4096;
+
+pub struct Step {
+    /// Text to wait for; compared without regard to case.
+    pub expect: String,
+    /// What to send (then Enter), with the values already filled in.
+    pub send: Zeroizing<String>,
+    /// Pause before sending, so the other side can switch echo off.
+    pub delay: Duration,
+}
+
+pub struct LoginScript {
+    steps: VecDeque<Step>,
+    tail: String,
+    deadline: Instant,
+    /// Escape sequence being skipped while reading the output.
+    skip: Skip,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    None,
+    Escape,
+    /// `ESC [ ...` until a letter.
+    Csi,
+    /// `ESC ] ...` until BEL or `ESC \`.
+    Osc,
+    OscEscape,
+}
+
+impl LoginScript {
+    pub fn new(steps: Vec<Step>, timeout: Duration) -> Self {
+        Self {
+            steps: steps.into(),
+            tail: String::new(),
+            deadline: Instant::now() + timeout,
+            skip: Skip::None,
+        }
+    }
+
+    /// Finished, or out of time.
+    pub fn is_over(&self) -> bool {
+        self.steps.is_empty() || Instant::now() > self.deadline
+    }
+
+    /// Takes new output. When it completes the current step, returns the step
+    /// to send.
+    pub fn feed(&mut self, bytes: &[u8]) -> Option<Step> {
+        if self.is_over() {
+            self.steps.clear();
+            return None;
+        }
+        self.append(bytes);
+        let expect = self.steps.front()?.expect.to_lowercase();
+        if self.tail.to_lowercase().contains(&expect) {
+            // Output after this point belongs to the next step.
+            self.tail.clear();
+            return self.steps.pop_front();
+        }
+        None
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        for c in String::from_utf8_lossy(bytes).chars() {
+            match self.skip {
+                Skip::None => match c {
+                    '\u{1b}' => self.skip = Skip::Escape,
+                    '\r' => {}
+                    c if c.is_control() && c != '\n' && c != '\t' => {}
+                    c => self.tail.push(c),
+                },
+                Skip::Escape => {
+                    self.skip = match c {
+                        '[' => Skip::Csi,
+                        ']' => Skip::Osc,
+                        _ => Skip::None,
+                    }
+                }
+                Skip::Csi => {
+                    if c.is_ascii_alphabetic() || c == '~' || c == '@' {
+                        self.skip = Skip::None;
+                    }
+                }
+                Skip::Osc => match c {
+                    '\u{7}' => self.skip = Skip::None,
+                    '\u{1b}' => self.skip = Skip::OscEscape,
+                    _ => {}
+                },
+                Skip::OscEscape => self.skip = Skip::None,
+            }
+        }
+        let extra = self.tail.chars().count().saturating_sub(TAIL);
+        if extra > 0 {
+            let cut = self
+                .tail
+                .char_indices()
+                .nth(extra)
+                .map_or(self.tail.len(), |(i, _)| i);
+            self.tail.drain(..cut);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(expect: &str, send: &str) -> Step {
+        Step {
+            expect: expect.into(),
+            send: Zeroizing::new(send.into()),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn script() -> LoginScript {
+        LoginScript::new(
+            vec![
+                step("select one:", "10.0.0.5"),
+                step("Username:", "root"),
+                step("Password:", "secret"),
+            ],
+            Duration::from_secs(60),
+        )
+    }
+
+    #[test]
+    fn steps_run_in_order() {
+        let mut s = script();
+        assert!(s.feed(b"Type to search or select").is_none());
+        let first = s.feed(b" one: ").unwrap();
+        assert_eq!(first.send.as_str(), "10.0.0.5");
+        assert_eq!(s.feed(b"\r\nUsername: ").unwrap().send.as_str(), "root");
+        assert_eq!(s.feed(b"Password: ").unwrap().send.as_str(), "secret");
+        assert!(s.is_over());
+    }
+
+    #[test]
+    fn an_early_password_prompt_does_not_fire_a_later_step() {
+        // The login of the bastion itself asks for a password first.
+        let mut s = script();
+        assert!(s.feed(b"user@bastion's password: ").is_none());
+        assert!(s.feed(b"Username: Password: ").is_none());
+        assert!(s.feed(b"select one: ").is_some());
+    }
+
+    #[test]
+    fn colour_codes_are_skipped() {
+        let mut s = script();
+        let step = s
+            .feed(b"\x1b[1;32mSelect\x1b[0m \x1b]0;title\x07One:")
+            .unwrap();
+        assert_eq!(step.expect, "select one:");
+    }
+
+    #[test]
+    fn out_of_time_stops() {
+        let mut s = LoginScript::new(vec![step("x", "y")], Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(s.feed(b"x").is_none());
+        assert!(s.is_over());
+    }
+}

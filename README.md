@@ -207,6 +207,13 @@ Groups in the Session Manager have a coloured icon: choose the symbol and the co
 
 Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
 
+## Lock
+
+The padlock in the toolbar (or Ctrl+Shift+L, or Options > Lock tabterm) hides
+every tab behind the master password. The connections keep running. Options >
+Session > Lock sets a time after which tabterm locks itself when you do not
+touch the keyboard or the mouse. Locking needs a master password.
+
 ## SSH keys
 
 The key file must be in **OpenSSH format** (the file starts with

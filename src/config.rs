@@ -42,6 +42,8 @@ pub struct Session {
     pub parity: String,
     pub stop_bits: u8,
     pub flow: String,
+    /// SSH: the login-script plugin that answers prompts after connecting.
+    pub login_script: String,
     /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
     #[serde(skip)]
     pub proxy_command: String,
@@ -102,6 +104,7 @@ impl Default for Session {
             parity: "none".into(),
             stop_bits: 1,
             flow: "none".into(),
+            login_script: String::new(),
             proxy_command: String::new(),
         }
     }

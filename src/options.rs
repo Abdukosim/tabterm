@@ -17,6 +17,7 @@ use crate::vault::Vault;
 pub enum Page {
     Paths,
     MasterPassword,
+    Lock,
     Credentials,
     Backup,
     Icons,
@@ -41,6 +42,7 @@ const TREE: [Group; 7] = [
         &[
             (Page::Paths, "Paths"),
             (Page::MasterPassword, "Master Password"),
+            (Page::Lock, "Lock"),
             (Page::Credentials, "Credentials"),
             (Page::Backup, "Export / Import"),
             (Page::Updates, "Updates"),
@@ -313,6 +315,7 @@ impl App {
                         match state.page {
                             Page::Paths => self.page_paths(ui),
                             Page::MasterPassword => self.page_master(ui, &mut state.master),
+                            Page::Lock => self.page_lock(ui),
                             Page::Credentials => self.page_credentials(ui, &mut state.keepass),
                             Page::Backup => {
                                 self.page_backup(ui, &mut state.export, &mut state.import)
@@ -890,6 +893,55 @@ impl App {
             "Arguments may follow the program, separated by spaces (for example \
              `bash -l`). A saved session of the type \"Local shell\" can have its own command.",
         );
+    }
+
+    fn page_lock(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Lock");
+        ui.label(
+            "Locking hides every tab behind a password screen. The connections stay \
+             open and keep running; the master password unlocks them again.",
+        );
+        if self.vault.is_none() {
+            ui.add_space(4.0);
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Locking needs a master password: set one under Master Password first.",
+            );
+        }
+        ui.add_space(6.0);
+        egui::Grid::new("lock").num_columns(2).show(ui, |ui| {
+            ui.label("Lock after");
+            ui.add(
+                egui::DragValue::new(&mut self.settings.lock_minutes)
+                    .range(0..=720)
+                    .custom_formatter(|n, _| {
+                        if n == 0.0 {
+                            "never".to_string()
+                        } else {
+                            format!("{n} min idle")
+                        }
+                    })
+                    .custom_parser(|text| {
+                        text.trim()
+                            .trim_end_matches("idle")
+                            .trim()
+                            .trim_end_matches("min")
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                    }),
+            )
+            .on_hover_text("Idle means no key press and no mouse movement. 0 = never.");
+            ui.end_row();
+        });
+        ui.add_space(6.0);
+        if ui
+            .add_enabled(self.vault.is_some(), egui::Button::new("Lock now"))
+            .on_hover_text("Ctrl+Shift+L, or the padlock in the toolbar")
+            .clicked()
+        {
+            self.lock_screen();
+        }
     }
 
     fn page_scrolling(&mut self, ui: &mut egui::Ui) {

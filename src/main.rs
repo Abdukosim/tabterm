@@ -16,6 +16,7 @@ mod panes;
 mod plugin;
 mod proxy;
 mod putty;
+mod script;
 mod serial;
 mod sessionlog;
 mod settings;

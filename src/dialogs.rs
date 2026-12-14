@@ -23,6 +23,17 @@ pub enum Dialog {
         database_password: Zeroizing<String>,
         search: String,
     },
+    /// Asks for the values of a login script (for example the address and
+    /// password of the machine behind a bastion host) before connecting.
+    Script {
+        session: Session,
+        /// Protocol id of the login-script plugin.
+        plugin: String,
+        values: Vec<Zeroizing<String>>,
+        /// More sessions to connect after this one.
+        then: Vec<Session>,
+        error: String,
+    },
     /// Asks for the database before connecting.
     Unlock {
         password: Zeroizing<String>,
@@ -151,7 +162,7 @@ impl App {
                                     );
                                     for plugin in self.plugins.iter().filter(|p| {
                                         self.settings.plugins_enabled.contains(&p.manifest.protocol)
-                                            && p.supported()
+                                            && p.adds_protocol()
                                     }) {
                                         ui.selectable_value(
                                             &mut draft.protocol,
@@ -217,6 +228,41 @@ impl App {
                         }
                         if serial {
                             self.serial_fields(ui, draft);
+                        }
+                        let scripts: Vec<(String, String)> = self
+                            .plugins
+                            .iter()
+                            .filter(|p| {
+                                p.is_login_script()
+                                    && self.settings.plugins_enabled.contains(&p.manifest.protocol)
+                            })
+                            .map(|p| (p.manifest.protocol.clone(), p.label().to_string()))
+                            .collect();
+                        if ssh && !scripts.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label("After login");
+                                let shown = scripts
+                                    .iter()
+                                    .find(|(id, _)| *id == draft.login_script)
+                                    .map_or("Nothing", |(_, label)| label.as_str());
+                                egui::ComboBox::from_id_salt("session login script")
+                                    .width(200.0)
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.login_script,
+                                            String::new(),
+                                            "Nothing",
+                                        );
+                                        for (id, label) in &scripts {
+                                            ui.selectable_value(
+                                                &mut draft.login_script,
+                                                id.clone(),
+                                                label,
+                                            );
+                                        }
+                                    });
+                            });
                         }
                         if ssh {
                             ui.horizontal(|ui| {
@@ -581,6 +627,77 @@ impl App {
                             keep = false;
                         }
                     }
+                    Dialog::Script {
+                        session,
+                        plugin,
+                        values,
+                        then,
+                        error,
+                    } => {
+                        let found = self
+                            .plugins
+                            .iter()
+                            .find(|p| p.manifest.protocol == *plugin)
+                            .cloned();
+                        let Some(found) = found else {
+                            keep = false;
+                            return;
+                        };
+                        ui.heading(found.manifest.name.as_str());
+                        ui.label(format!("Connecting to {}", session.name));
+                        let mut enter = false;
+                        egui::Grid::new("script values")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                for (i, field) in found.manifest.fields.iter().enumerate() {
+                                    ui.label(field.label_or_id());
+                                    let edit = ui.add(
+                                        egui::TextEdit::singleline(&mut *values[i])
+                                            .password(field.secret)
+                                            .desired_width(240.0),
+                                    );
+                                    if i == 0 && ui.memory(|m| m.focused().is_none()) {
+                                        edit.request_focus();
+                                    }
+                                    enter |= edit.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter));
+                                    ui.end_row();
+                                }
+                            });
+                        if !error.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Connect").clicked() || enter {
+                                match found.script(values) {
+                                    Ok(script) => {
+                                        for (field, value) in
+                                            found.manifest.fields.iter().zip(values.iter())
+                                        {
+                                            if !field.secret {
+                                                self.script_last.insert(
+                                                    format!("{plugin}/{}", field.id),
+                                                    value.to_string(),
+                                                );
+                                            }
+                                        }
+                                        self.pending_script = Some(script);
+                                        keep = false;
+                                        self.connect(session.clone(), ui.ctx());
+                                        self.pending_script = None;
+                                        let rest = std::mem::take(then);
+                                        if !rest.is_empty() {
+                                            self.run_now(Action::Connect(rest), ui.ctx());
+                                        }
+                                    }
+                                    Err(e) => *error = format!("{e:#}"),
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
                     Dialog::Unlock {
                         password,
                         error,
@@ -656,7 +773,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         // A button may have opened another dialog (for example a save error).
-        if keep && self.dialog.is_none() {
+        if keep && self.dialog.is_none() && self.screen_lock.is_none() {
             self.dialog = Some(dialog);
         }
         if self.dialog.is_none() {

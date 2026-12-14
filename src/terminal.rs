@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::script::LoginScript;
 use crate::serial::SerialLine;
 use crate::sessionlog::{LogConfig, Logger};
 use alacritty_terminal::Term;
@@ -15,6 +16,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use anyhow::{Result, anyhow};
 use eframe::egui;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use zeroize::Zeroize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -81,6 +83,19 @@ impl Terminal {
         log: Option<LogConfig>,
         ctx: egui::Context,
     ) -> Result<Self> {
+        Self::spawn_script(program, args, envs, scrollback, log, None, ctx)
+    }
+
+    /// Like `spawn`, and answers the prompts of `script` as they appear.
+    pub fn spawn_script(
+        program: &str,
+        args: &[String],
+        envs: &[(String, String)],
+        scrollback: usize,
+        log: Option<LogConfig>,
+        script: Option<LoginScript>,
+        ctx: egui::Context,
+    ) -> Result<Self> {
         let size = Size { cols: 80, rows: 24 };
         let pair = native_pty_system().openpty(size.pty())?;
         let mut command = CommandBuilder::new(program);
@@ -108,6 +123,7 @@ impl Terminal {
             size,
             scrollback,
             log,
+            script,
             ctx.clone(),
         );
 
@@ -140,6 +156,7 @@ impl Terminal {
             size,
             scrollback,
             log,
+            None,
             ctx,
         ))
     }
@@ -154,17 +171,17 @@ impl Terminal {
         size: Size,
         scrollback: usize,
         log: Option<LogConfig>,
+        mut script: Option<LoginScript>,
         ctx: egui::Context,
     ) -> Self {
         // Writing on its own thread keeps a large paste from freezing the UI.
         let (input, queue) = channel::<Vec<u8>>();
         std::thread::spawn(move || {
-            for bytes in queue {
-                if writer
-                    .write_all(&bytes)
-                    .and_then(|_| writer.flush())
-                    .is_err()
-                {
+            for mut bytes in queue {
+                let sent = writer.write_all(&bytes).and_then(|_| writer.flush());
+                // What was typed may be a password.
+                bytes.zeroize();
+                if sent.is_err() {
                     break;
                 }
             }
@@ -185,6 +202,7 @@ impl Terminal {
         let screen = term.clone();
         let status = exit.clone();
         let halt = stop.clone();
+        let answers = input.clone();
         std::thread::spawn(move || {
             let mut parser: Processor = Processor::new();
             let mut logger = log.map(Logger::new);
@@ -209,6 +227,17 @@ impl Terminal {
                             logger.feed(&buffer[..n]);
                         }
                         parser.advance(&mut *lock(&screen), &buffer[..n]);
+                        if let Some(running) = &mut script {
+                            if let Some(step) = running.feed(&buffer[..n]) {
+                                std::thread::sleep(step.delay);
+                                let mut line = step.send.as_bytes().to_vec();
+                                line.push(b'\r');
+                                let _ = answers.send(line);
+                            }
+                            if running.is_over() {
+                                script = None;
+                            }
+                        }
                         ctx.request_repaint();
                     }
                 }
