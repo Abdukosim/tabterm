@@ -43,6 +43,7 @@ pub enum Dialog {
     },
     DeleteSessions(Vec<usize>),
     CloseTab(u64),
+    CloseTabs(Vec<u64>),
     Paste {
         tab: u64,
         text: String,
@@ -474,6 +475,23 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button("Close Tab").clicked() {
                             self.close_tab(*id);
+                            keep = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Dialog::CloseTabs(ids) => {
+                    ui.label(format!(
+                        "{} tabs will be closed and some are still connected. Close them?",
+                        ids.len()
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Close Tabs").clicked() {
+                            for id in ids.clone() {
+                                self.close_tab(id);
+                            }
                             keep = false;
                         }
                         if ui.button("Cancel").clicked() {

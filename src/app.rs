@@ -62,6 +62,40 @@ pub struct Tab {
     pub id: u64,
     pub session: Session,
     pub content: Content,
+    /// Tells apart tabs of the same session: 1, 2, 3, ...
+    pub number: u32,
+}
+
+/// The name a tab has before it is numbered.
+fn tab_title(session: &Session, content: &Content) -> String {
+    match content {
+        Content::Shell { .. } | Content::Split(_) => session.name.clone(),
+        Content::Files(_) => format!("SFTP: {}", session.name),
+    }
+}
+
+/// What a tab is connected to, for its tooltip.
+fn session_detail(s: &Session) -> String {
+    if s.is_local() {
+        "Local terminal".into()
+    } else if s.is_serial() {
+        format!("{} {} baud", s.serial_port, s.baud)
+    } else if s.user.is_empty() {
+        format!("{}:{}", s.host, s.port)
+    } else {
+        format!("{}@{}:{}", s.user, s.host, s.port)
+    }
+}
+
+/// Cuts a long name for the tab; the tooltip has all of it.
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut cut: String = text.chars().take(max - 1).collect();
+        cut.push('…');
+        cut
+    }
 }
 
 const GREEN: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
@@ -104,10 +138,7 @@ impl Tab {
     }
 
     fn title(&self) -> String {
-        match self.content {
-            Content::Shell { .. } | Content::Split(_) => self.session.name.clone(),
-            Content::Files(_) => format!("SFTP: {}", self.session.name),
-        }
+        tab_title(&self.session, &self.content)
     }
 
     fn status(&self) -> (Color32, String) {
@@ -161,6 +192,7 @@ pub enum Action {
     ImportSshConfig,
     Snippet(usize),
     CloseTab(u64),
+    CloseTabs(Vec<u64>),
     Reconnect,
     Disconnect,
     Options(Page),
@@ -738,10 +770,21 @@ impl App {
 
     fn add_tab(&mut self, session: Session, content: Content) {
         self.next_id += 1;
+        // The lowest number not taken by a tab of the same name.
+        let title = tab_title(&session, &content);
+        let number = (1..)
+            .find(|n| {
+                !self
+                    .tabs
+                    .iter()
+                    .any(|t| t.number == *n && t.title() == title)
+            })
+            .unwrap_or(1);
         self.tabs.push(Tab {
             id: self.next_id,
             session,
             content,
+            number,
         });
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
@@ -918,6 +961,19 @@ impl App {
                     self.dialog = Some(Dialog::CloseTab(id));
                 } else {
                     self.close_tab(id);
+                }
+            }
+            Action::CloseTabs(ids) => {
+                if self
+                    .tabs
+                    .iter()
+                    .any(|t| ids.contains(&t.id) && t.is_running())
+                {
+                    self.dialog = Some(Dialog::CloseTabs(ids));
+                } else {
+                    for id in ids {
+                        self.close_tab(id);
+                    }
                 }
             }
             Action::Reconnect => {
@@ -1339,16 +1395,33 @@ impl App {
         }
     }
 
+    /// The names of the tabs. Tabs of one session get 1, 2, 3, ... after the name.
+    fn tab_labels(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .map(|t| {
+                let title = t.title();
+                let same = self.tabs.iter().filter(|o| o.title() == title).count();
+                if same > 1 {
+                    format!("{title} {}", t.number)
+                } else {
+                    title
+                }
+            })
+            .collect()
+    }
+
     /// The tabs, and a list of all of them for when they do not fit.
     fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let mut pick = None;
+        let labels = self.tab_labels();
         ui.horizontal(|ui| {
             ui.menu_button(egui::RichText::new("▼").size(9.0), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {
-                        for (i, tab) in self.tabs.iter().enumerate() {
-                            if ui.selectable_label(i == self.active, tab.title()).clicked() {
+                        for (i, label) in labels.iter().enumerate() {
+                            if ui.selectable_label(i == self.active, label).clicked() {
                                 pick = Some(i);
                                 ui.close();
                             }
@@ -1356,9 +1429,15 @@ impl App {
                     });
                 if self.tabs.is_empty() {
                     ui.weak("No tabs");
+                } else {
+                    ui.separator();
+                    if ui.button("Close All Tabs").clicked() {
+                        actions.push(Action::CloseTabs(self.tabs.iter().map(|t| t.id).collect()));
+                        ui.close();
+                    }
                 }
             });
-            self.tab_strip(ui, actions);
+            self.tab_strip(ui, actions, &labels);
         });
         if let Some(i) = pick {
             self.active = i;
@@ -1366,7 +1445,7 @@ impl App {
         }
     }
 
-    fn tab_strip(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn tab_strip(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, labels: &[String]) {
         // The wheel scrolls the tabs sideways, and a tab that is chosen (or opened)
         // is brought into view.
         let wheel = if ui.rect_contains_pointer(ui.max_rect()) {
@@ -1378,86 +1457,175 @@ impl App {
         let seen = (self.active, self.tabs.len());
         let changed = ui.data_mut(|d| d.get_temp::<(usize, usize)>(seen_id)) != Some(seen);
         ui.data_mut(|d| d.insert_temp(seen_id, seen));
-        egui::ScrollArea::horizontal()
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                if wheel != 0.0 {
-                    ui.scroll_with_delta(egui::vec2(wheel, 0.0));
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 1.0;
-                    let visuals = ui.visuals().clone();
-                    for (i, tab) in self.tabs.iter().enumerate() {
-                        let current = i == self.active;
-                        // The current tab shares the colour of the terminal's
-                        // frame; the others sink into the bar.
-                        let fill = if current {
-                            visuals.panel_fill
-                        } else {
-                            visuals.faint_bg_color
-                        };
-                        let frame = egui::Frame::new()
-                            .fill(fill)
-                            .corner_radius(egui::CornerRadius {
-                                nw: 3,
-                                ne: 3,
-                                sw: 0,
-                                se: 0,
-                            })
-                            .inner_margin(egui::Margin::symmetric(8, 3))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                let (dot, _) =
-                                    ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
-                                ui.painter()
-                                    .circle_filled(dot.center(), 3.5, tab.status().0);
-                                let mut text = egui::RichText::new(tab.title());
-                                if current {
-                                    text = text.strong();
-                                }
-                                let title = ui.add(
-                                    egui::Label::new(text)
-                                        .selectable(false)
-                                        .sense(Sense::click()),
-                                );
-                                let close = ui.add(
-                                    egui::Button::new(egui::RichText::new("×").size(14.0))
-                                        .frame(false)
-                                        .small(),
-                                );
-                                (title, close)
-                            });
-                        let (title, close) = frame.inner;
-                        if current && changed {
-                            ui.scroll_to_rect(frame.response.rect, None);
-                        }
-                        if current {
-                            let rect = frame.response.rect;
-                            ui.painter().hline(
-                                rect.x_range(),
-                                rect.top() + 1.0,
-                                egui::Stroke::new(2.0, visuals.selection.bg_fill),
+
+        // Arrow buttons appear when the tabs do not fit.
+        let layout_id = ui.make_persistent_id("tabs layout");
+        let (overflow, offset) = ui
+            .data_mut(|d| d.get_temp::<(bool, f32)>(layout_id))
+            .unwrap_or((false, 0.0));
+        let mut jump = None;
+        if overflow {
+            if ui
+                .add(egui::Button::new("<").frame(false).small())
+                .on_hover_text("Scroll tabs left")
+                .clicked()
+            {
+                jump = Some((offset - 240.0).max(0.0));
+            }
+            if ui
+                .add(egui::Button::new(">").frame(false).small())
+                .on_hover_text("Scroll tabs right")
+                .clicked()
+            {
+                jump = Some(offset + 240.0);
+            }
+        }
+
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        let mut area = egui::ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(x) = jump {
+            area = area.horizontal_scroll_offset(x);
+        }
+        let out = area.show(ui, |ui| {
+            if wheel != 0.0 {
+                ui.scroll_with_delta(egui::vec2(wheel, 0.0));
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let visuals = ui.visuals().clone();
+                let radius = egui::CornerRadius {
+                    nw: 5,
+                    ne: 5,
+                    sw: 0,
+                    se: 0,
+                };
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    let current = i == self.active;
+                    // Painted under the tab once its size and hover are known.
+                    let back = ui.painter().add(egui::Shape::Noop);
+                    let frame = egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot, _) =
+                                ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot.center(), 3.5, tab.status().0);
+                            let mut text = egui::RichText::new(shorten(&labels[i], 24));
+                            if current {
+                                text = text.strong();
+                            } else {
+                                text = text.color(visuals.weak_text_color());
+                            }
+                            let title = ui.add(
+                                egui::Label::new(text)
+                                    .selectable(false)
+                                    .sense(Sense::click()),
                             );
-                        }
-                        // Only the title selects: a click area over the whole tab
-                        // would lie on top of the close button.
-                        if title.clicked() {
-                            self.active = i;
-                            self.focus_terminal = true;
-                        }
-                        if title.middle_clicked() || close.clicked() {
+                            let close = ui.add(
+                                egui::Button::new(egui::RichText::new("×").size(14.0))
+                                    .frame(false)
+                                    .small(),
+                            );
+                            (title, close)
+                        });
+                    let (title, close) = frame.inner;
+                    let rect = frame.response.rect;
+                    let hovered = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .is_some_and(|p| rect.contains(p));
+                    // The current tab shares the colour of the terminal's frame;
+                    // the others sink into the bar and light up under the mouse.
+                    let fill = if current {
+                        visuals.panel_fill
+                    } else if hovered {
+                        visuals.widgets.hovered.weak_bg_fill
+                    } else {
+                        visuals.faint_bg_color
+                    };
+                    ui.painter()
+                        .set(back, egui::Shape::rect_filled(rect, radius, fill));
+                    if current {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                rect.left_top(),
+                                egui::vec2(rect.width(), 2.0),
+                            ),
+                            radius,
+                            visuals.selection.bg_fill,
+                        );
+                    }
+                    if current && changed {
+                        ui.scroll_to_rect(rect, None);
+                    }
+                    // Only the title selects: a click area over the whole tab
+                    // would lie on top of the close button.
+                    if title.clicked() || title.secondary_clicked() {
+                        self.active = i;
+                        self.focus_terminal = true;
+                    }
+                    if title.middle_clicked() || close.clicked() {
+                        actions.push(Action::CloseTab(tab.id));
+                    }
+                    let title = title.on_hover_text(format!(
+                        "{}\n{}",
+                        labels[i],
+                        session_detail(&tab.session)
+                    ));
+                    title.context_menu(|ui| {
+                        if ui.button("Close Tab").clicked() {
                             actions.push(Action::CloseTab(tab.id));
+                            ui.close();
                         }
-                    }
-                    if ui
-                        .add(egui::Button::new("+").frame(false))
-                        .on_hover_text("Quick Connect")
-                        .clicked()
-                    {
-                        actions.push(Action::QuickConnect);
-                    }
-                });
+                        if ui
+                            .add_enabled(ids.len() > 1, egui::Button::new("Close Other Tabs"))
+                            .clicked()
+                        {
+                            actions.push(Action::CloseTabs(
+                                ids.iter().copied().filter(|id| *id != tab.id).collect(),
+                            ));
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                i + 1 < ids.len(),
+                                egui::Button::new("Close Tabs to the Right"),
+                            )
+                            .clicked()
+                        {
+                            actions.push(Action::CloseTabs(ids[i + 1..].to_vec()));
+                            ui.close();
+                        }
+                        if ui.button("Close All Tabs").clicked() {
+                            actions.push(Action::CloseTabs(ids.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("New Tab (same session)").clicked() {
+                            actions.push(match tab.content {
+                                Content::Files(_) => Action::Files(tab.session.clone()),
+                                _ => Action::Connect(vec![tab.session.clone()]),
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Reconnect").clicked() {
+                            actions.push(Action::Reconnect);
+                            ui.close();
+                        }
+                    });
+                }
+                if ui
+                    .add(egui::Button::new("+").frame(false))
+                    .on_hover_text("Quick Connect")
+                    .clicked()
+                {
+                    actions.push(Action::QuickConnect);
+                }
             });
+        });
+        let overflow = out.content_size.x > out.inner_rect.width() + 1.0;
+        ui.data_mut(|d| d.insert_temp(layout_id, (overflow, out.state.clamped_offset().x)));
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {

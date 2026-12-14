@@ -72,6 +72,12 @@ On Debian or Ubuntu the window system libraries are needed at run time
 | Shift+Insert | Paste |
 | Shift+PageUp / PageDown | Scroll back |
 
+Right-click a tab for Close Tab, Close Other Tabs, Close Tabs to the Right,
+Close All Tabs, New Tab (same session) and Reconnect. Several tabs of one
+session are numbered: `server 1`, `server 2`, `server 3`. When the tabs do not
+fit, use the mouse wheel, the `<` `>` buttons or the list button on the left.
+
+
 ## SFTP
 
 Menus (Local, Mark, Files, Commands, Remote), sortable Name / Size / Changed /

@@ -310,10 +310,14 @@ impl KeePass {
     fn commit(
         &mut self,
         before: Vec<u8>,
-        db: Database,
+        mut db: Database,
         id: EntryId,
         password: Option<&str>,
     ) -> Result<String> {
+        // The library saves KDBX 4.1 only; a 4.0 file (KeePassXC's default for
+        // older databases) is raised to it first. Only the minor version moves.
+        db.upgrade()
+            .context("cannot raise the database to KDBX 4.1")?;
         let mut image = Vec::new();
         db.save(&mut image, key(&self.password, &self.key_file)?)?;
 
