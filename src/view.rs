@@ -91,6 +91,13 @@ pub fn show(
         confirm_paste: None,
         clicked: false,
     };
+    let view_keys: crate::keybind::ViewKeys = ui
+        .ctx()
+        .data(|d| d.get_temp(egui::Id::NULL))
+        .unwrap_or_else(|| crate::keybind::ViewKeys {
+            copy: crate::keybind::Combo::parse("ctrl+shift+c"),
+            paste: crate::keybind::Combo::parse("ctrl+shift+v"),
+        });
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
         .ctx()
@@ -240,11 +247,11 @@ pub fn show(
                     modifiers: mods,
                     ..
                 } => {
-                    if mods.ctrl && mods.shift && key == Key::C {
+                    if view_keys.copy.is_some_and(|c| c.matches(mods, key)) {
                         if let Some(text) = terminal.screen().selection_to_string() {
                             ui.ctx().copy_text(text);
                         }
-                    } else if (mods.ctrl && mods.shift && key == Key::V)
+                    } else if view_keys.paste.is_some_and(|c| c.matches(mods, key))
                         || (mods.shift && key == Key::Insert)
                     {
                         ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);

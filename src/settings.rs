@@ -130,6 +130,8 @@ pub struct Settings {
     pub log_keep_days: u32,
     /// Lines of history kept on screen per tab.
     pub scrollback: u32,
+    /// Changed keyboard shortcuts: action id to text like `ctrl+shift+t`, or `none`.
+    pub keys: std::collections::BTreeMap<String, String>,
     /// Lock the screen after this many idle minutes (0 = never).
     pub lock_minutes: u32,
     /// Size of the text of menus, toolbar and dialogs.
@@ -163,6 +165,7 @@ impl Default for Settings {
             log_keep_days: 7,
             scrollback: 2000,
             lock_minutes: 0,
+            keys: Default::default(),
             ui_font_size: 13.0,
             list_font_size: 13.0,
         }

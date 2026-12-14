@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use crate::app::App;
 use crate::backup;
 use crate::dialogs::{MIN_PASSWORD, secret};
+use crate::keybind;
 use crate::keystore::KeePass;
 use crate::settings::{Proxy, ProxyKind};
 use crate::theme;
@@ -121,6 +122,10 @@ struct FileForm {
     password: Zeroizing<String>,
     repeat: Zeroizing<String>,
     with_settings: bool,
+    /// Export: the sessions and settings. Import: not used.
+    with_config: bool,
+    /// Export: the KeePass database. Import: restore it when the file has one.
+    with_db: bool,
     message: String,
     failed: bool,
 }
@@ -172,11 +177,14 @@ impl OptionsState {
             master: MasterForm::default(),
             export: FileForm {
                 path: home_file("tabterm-export.json"),
+                with_config: true,
+                with_db: true,
                 ..Default::default()
             },
             import: FileForm {
                 path: home_file("tabterm-export.json"),
                 with_settings: true,
+                with_db: true,
                 ..Default::default()
             },
             proxy: None,
@@ -228,8 +236,116 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
                 }
             });
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+    ui.label(RichText::new("Shortcuts you can change").strong());
+    let capture_id = ui.make_persistent_id("key capture");
+    let note_id = ui.make_persistent_id("key note");
+    let mut capturing: Option<String> = ui.data(|d| d.get_temp(capture_id));
+    let mut note: String = ui.data(|d| d.get_temp(note_id)).unwrap_or_default();
+    // The key that was pressed while one is being asked for.
+    let pressed = capturing.is_some().then(|| {
+        ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some((*key, *modifiers)),
+                _ => None,
+            })
+        })
+    });
+    if let (Some(id), Some(Some((key, mods)))) = (capturing.clone(), pressed) {
+        if key == egui::Key::Escape && !mods.any() {
+            capturing = None;
+            note.clear();
+        } else {
+            let combo = keybind::Combo {
+                ctrl: mods.ctrl,
+                shift: mods.shift,
+                alt: mods.alt,
+                key,
+            };
+            let function_key = matches!(
+                key,
+                egui::Key::F1
+                    | egui::Key::F2
+                    | egui::Key::F3
+                    | egui::Key::F4
+                    | egui::Key::F5
+                    | egui::Key::F6
+                    | egui::Key::F7
+                    | egui::Key::F8
+                    | egui::Key::F9
+                    | egui::Key::F10
+                    | egui::Key::F11
+                    | egui::Key::F12
+            );
+            if !(mods.ctrl || mods.alt || function_key) {
+                note = "Use Ctrl or Alt together with a key, so that typing is not caught.".into();
+            } else if let Some(other) = keybind::taken_by(&settings.keys, &id, &combo) {
+                note = format!("{} is already used for {other}.", combo.label());
+            } else {
+                if combo.text() == keybind::default_of(&id) {
+                    settings.keys.remove(&id);
+                } else {
+                    settings.keys.insert(id, combo.text());
+                }
+                capturing = None;
+                note.clear();
+            }
+        }
+    }
     egui::Grid::new("keys")
+        .num_columns(4)
+        .spacing([16.0, 6.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for (id, name, default) in keybind::ACTIONS {
+                ui.label(name);
+                let current = keybind::combo(&settings.keys, id);
+                let asking = capturing.as_deref() == Some(id);
+                let text = if asking {
+                    "Press the keys…".to_string()
+                } else {
+                    current.map_or("Off".to_string(), |c| c.label())
+                };
+                if ui
+                    .add_sized(
+                        [170.0, 22.0],
+                        egui::Button::new(RichText::new(text).monospace()).selected(asking),
+                    )
+                    .on_hover_text("Click, then press the new shortcut. Esc cancels.")
+                    .clicked()
+                {
+                    capturing = (!asking).then(|| id.to_string());
+                    note.clear();
+                }
+                if ui
+                    .add_enabled(settings.keys.contains_key(id), egui::Button::new("Default"))
+                    .on_hover_text(
+                        keybind::Combo::parse(default).map_or(String::new(), |c| c.label()),
+                    )
+                    .clicked()
+                {
+                    settings.keys.remove(id);
+                }
+                if ui
+                    .add_enabled(current.is_some(), egui::Button::new("Off"))
+                    .clicked()
+                {
+                    settings.keys.insert(id.to_string(), "none".into());
+                }
+                ui.end_row();
+            }
+        });
+    if !note.is_empty() {
+        ui.colored_label(ui.visuals().warn_fg_color, &note);
+    }
+    ui.add_space(10.0);
+    ui.label(RichText::new("Fixed").strong());
+    egui::Grid::new("fixed keys")
         .num_columns(2)
         .spacing([24.0, 4.0])
         .striped(true)
@@ -241,14 +357,10 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
                 ("Next pane", "prefix  o"),
                 ("Close pane", "prefix  x"),
                 ("Zoom pane (toggle)", "prefix  z"),
-                ("New local terminal", "prefix  c, or Ctrl+Shift+T"),
+                ("New local terminal", "prefix  c"),
                 ("Next / previous tab", "prefix  n / p"),
                 ("Go to tab 1-9", "prefix  1 ... 9"),
-                ("Next tab", "Ctrl+Tab"),
-                ("Previous tab", "Ctrl+Shift+Tab"),
-                ("Close tab", "Ctrl+Shift+W"),
-                ("Copy selected text", "Ctrl+Shift+C"),
-                ("Paste", "Ctrl+Shift+V"),
+                ("Paste", "Shift+Insert"),
                 ("Edit file in SFTP", "F4"),
                 ("View file in SFTP", "F3"),
                 ("Save in the editor", "Ctrl+S"),
@@ -258,6 +370,15 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
                 ui.end_row();
             }
         });
+    ui.data_mut(|d| {
+        match capturing {
+            Some(id) => {
+                d.insert_temp(capture_id, id);
+            }
+            None => d.remove::<String>(capture_id),
+        }
+        d.insert_temp(note_id, note);
+    });
 }
 
 fn page_about(ui: &mut egui::Ui) {
@@ -686,11 +807,29 @@ impl App {
     fn page_backup(&mut self, ui: &mut egui::Ui, export: &mut FileForm, import: &mut FileForm) {
         page_title(ui, "Export / Import");
         ui.label(
-            "Saves the sessions, groups, proxies and settings in one file, to move them to \
-             another computer. Passwords are not in it: they stay in the KeePass database.",
+            "Saves the sessions, groups, proxies and settings, and the KeePass database with \
+             the passwords, in one file, to move them to another computer.",
         );
         ui.add_space(8.0);
         ui.label(RichText::new("Export").strong());
+        ui.checkbox(
+            &mut export.with_config,
+            "Sessions, groups, proxies and settings",
+        );
+        let has_db = !self.settings.keepass_database.trim().is_empty();
+        ui.add_enabled_ui(has_db, |ui| {
+            ui.checkbox(&mut export.with_db, "KeePass database (the passwords)")
+                .on_disabled_hover_text("No KeePass database is set up.");
+        });
+        let with_db = has_db && export.with_db;
+        if with_db {
+            ui.weak(
+                "The database stays locked by its own master password. The export is \
+                 encrypted too, so it needs a password below. The KeePass key file, if you \
+                 use one, is not included: copy it yourself.",
+            );
+        }
+        ui.add_space(4.0);
         egui::Grid::new("export")
             .num_columns(2)
             .spacing([12.0, 8.0])
@@ -703,12 +842,22 @@ impl App {
                     secret(ui, "Repeat", &mut export.repeat);
                 }
             });
-        ui.weak("A password is optional; with it the file is encrypted.");
+        ui.weak(if with_db {
+            "The password is required: it encrypts the whole file."
+        } else {
+            "A password is optional; with it the file is encrypted."
+        });
         ui.horizontal(|ui| {
             if ui.button("Export").clicked() {
                 let path = PathBuf::from(export.path.trim());
                 let password = (!export.password.is_empty()).then(|| export.password.as_str());
-                let result = if export.path.trim().is_empty() {
+                let result = if !export.with_config && !with_db {
+                    Err(anyhow::anyhow!("Choose what to export."))
+                } else if with_db && password.is_none() {
+                    Err(anyhow::anyhow!(
+                        "Enter a password: the file holds the KeePass database."
+                    ))
+                } else if export.path.trim().is_empty() {
                     Err(anyhow::anyhow!("Enter the file name."))
                 } else if path.exists() {
                     Err(anyhow::anyhow!(
@@ -720,7 +869,17 @@ impl App {
                 } else if password.is_some() && *export.password != *export.repeat {
                     Err(anyhow::anyhow!("The passwords differ."))
                 } else {
-                    backup::export(&path, &self.store, &self.settings, password)
+                    let db = std::path::PathBuf::from(self.settings.keepass_database.trim());
+                    backup::export(
+                        &path,
+                        &self.store,
+                        &self.settings,
+                        backup::Parts {
+                            config: export.with_config,
+                            keepass: with_db.then_some(db.as_path()),
+                        },
+                        password,
+                    )
                 };
                 export.failed = result.is_err();
                 export.message = match result {
@@ -747,9 +906,14 @@ impl App {
             &mut import.with_settings,
             "Also take over the program settings",
         );
+        ui.checkbox(
+            &mut import.with_db,
+            "Restore the KeePass database, if the file has one",
+        );
         ui.weak(
-            "Only sessions that are missing are added; nothing is deleted. \
-             The location of the KeePass database is not changed.",
+            "Only sessions that are missing are added; nothing is deleted. A restored \
+             database is saved as a new file next to the sessions file; it is used only \
+             when none is set up yet.",
         );
         if ui.button("Import").clicked() {
             let path = PathBuf::from(import.path.trim());
@@ -763,20 +927,43 @@ impl App {
                 backup::import(&path, &import.password)
             };
             match result {
-                Ok(found) => {
+                Ok(mut found) => {
+                    let database = found.keepass.take();
                     let merged = backup::merge(
                         &mut self.store,
                         &mut self.settings,
                         found,
                         import.with_settings,
                     );
+                    let mut restored = String::new();
+                    if let (true, Some((name, bytes))) = (import.with_db, database) {
+                        let dir = self.path.with_file_name("keepass");
+                        restored = match backup::restore_keepass(
+                            &dir,
+                            &mut self.settings,
+                            &name,
+                            &bytes,
+                        ) {
+                            Ok((path, true)) => {
+                                format!(
+                                    " KeePass database saved as {} and now in use.",
+                                    path.display()
+                                )
+                            }
+                            Ok((path, false)) => format!(
+                                " KeePass database saved as {} (not switched on: another one is in use).",
+                                path.display()
+                            ),
+                            Err(e) => format!(" The KeePass database was not restored: {e:#}"),
+                        };
+                    }
                     self.save();
                     self.save_settings();
                     self.apply_theme(ui.ctx());
                     self.apply_font(ui.ctx());
                     import.failed = false;
                     import.message = format!(
-                        "Added {} session(s) and {} prox(ies); skipped {}.",
+                        "Added {} session(s) and {} prox(ies); skipped {}.{restored}",
                         merged.sessions, merged.proxies, merged.skipped
                     );
                     import.password = Zeroizing::default();
@@ -909,31 +1096,30 @@ impl App {
             );
         }
         ui.add_space(6.0);
-        egui::Grid::new("lock").num_columns(2).show(ui, |ui| {
-            ui.label("Lock after");
-            ui.add(
-                egui::DragValue::new(&mut self.settings.lock_minutes)
-                    .range(0..=720)
-                    .custom_formatter(|n, _| {
-                        if n == 0.0 {
-                            "never".to_string()
-                        } else {
-                            format!("{n} min idle")
-                        }
-                    })
-                    .custom_parser(|text| {
-                        text.trim()
-                            .trim_end_matches("idle")
-                            .trim()
-                            .trim_end_matches("min")
-                            .trim()
-                            .parse::<f64>()
-                            .ok()
-                    }),
-            )
-            .on_hover_text("Idle means no key press and no mouse movement. 0 = never.");
-            ui.end_row();
-        });
+        ui.label("Lock after");
+        // A long slider: drag it and the minutes change.
+        ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(200.0, 520.0);
+        ui.add(
+            egui::Slider::new(&mut self.settings.lock_minutes, 0..=240)
+                .clamping(egui::SliderClamping::Never)
+                .custom_formatter(|n, _| {
+                    if n == 0.0 {
+                        "never".to_string()
+                    } else {
+                        format!("{n} min idle")
+                    }
+                })
+                .custom_parser(|text| {
+                    text.trim()
+                        .trim_end_matches("idle")
+                        .trim()
+                        .trim_end_matches("min")
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                }),
+        )
+        .on_hover_text("Idle means no key press and no mouse movement. 0 = never.");
         ui.add_space(6.0);
         if ui
             .add_enabled(self.vault.is_some(), egui::Button::new("Lock now"))
@@ -986,11 +1172,32 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut typed)
                     .hint_text("Plugin folder or plugin.toml (or drop it here)")
-                    .desired_width(380.0),
+                    .desired_width(300.0),
             );
             if ui.button("Install").clicked() && !typed.trim().is_empty() {
                 sources.push(std::path::PathBuf::from(typed.trim()));
                 typed.clear();
+            }
+            if ui
+                .button("Load file…")
+                .on_hover_text("Choose a plugin.toml")
+                .clicked()
+                && let Some(file) = rfd::FileDialog::new()
+                    .set_title("Choose a plugin file")
+                    .add_filter("Plugin", &["toml"])
+                    .pick_file()
+            {
+                sources.push(file);
+            }
+            if ui
+                .button("Load folder…")
+                .on_hover_text("Choose a folder that has a plugin.toml")
+                .clicked()
+                && let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose a plugin folder")
+                    .pick_folder()
+            {
+                sources.push(folder);
             }
             if ui
                 .button("Install examples")
@@ -1113,39 +1320,113 @@ impl App {
         page_title(ui, "Snippets");
         ui.label(
             "Commands you use often. Pick one in the Snippets menu to type it into the \
-             active terminal. They are saved as plain text: do not put passwords here.",
+             active terminal. Write a name like Linux/Disk usage to put it in a submenu. \
+             They are saved as plain text: do not put passwords here.",
         );
         ui.add_space(6.0);
-        let mut remove = None;
-        for (i, snippet) in self.settings.snippets.iter_mut().enumerate() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+        let sel_id = ui.make_persistent_id("snippet selected");
+        let snippets = &mut self.settings.snippets;
+        let mut sel: usize = ui.data(|d| d.get_temp(sel_id)).unwrap_or(0);
+        sel = sel.min(snippets.len().saturating_sub(1));
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(230.0);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(218.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if snippets.is_empty() {
+                                ui.weak("No snippets yet.");
+                            }
+                            for (i, snippet) in snippets.iter().enumerate() {
+                                let name = if snippet.name.trim().is_empty() {
+                                    "(no name)"
+                                } else {
+                                    snippet.name.as_str()
+                                };
+                                if ui.selectable_label(sel == i, name).clicked() {
+                                    sel = i;
+                                }
+                            }
+                        });
+                });
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut snippet.name)
-                            .hint_text("Name")
-                            .desired_width(200.0),
-                    );
-                    ui.checkbox(&mut snippet.enter, "Press Enter");
-                    if ui.button("Remove").clicked() {
-                        remove = Some(i);
+                    if ui.button("Add").clicked() {
+                        snippets.push(crate::settings::Snippet {
+                            name: "New snippet".into(),
+                            ..Default::default()
+                        });
+                        sel = snippets.len() - 1;
+                    }
+                    let has = !snippets.is_empty();
+                    if ui.add_enabled(has, egui::Button::new("Copy")).clicked() {
+                        let mut copy = snippets[sel].clone();
+                        copy.name.push_str(" copy");
+                        snippets.insert(sel + 1, copy);
+                        sel += 1;
+                    }
+                    if ui.add_enabled(has, egui::Button::new("Delete")).clicked() {
+                        snippets.remove(sel);
+                        sel = sel.saturating_sub(1);
                     }
                 });
+                ui.horizontal(|ui| {
+                    let has = !snippets.is_empty();
+                    if ui
+                        .add_enabled(has && sel > 0, egui::Button::new("Move up"))
+                        .clicked()
+                    {
+                        snippets.swap(sel, sel - 1);
+                        sel -= 1;
+                    }
+                    if ui
+                        .add_enabled(
+                            has && sel + 1 < snippets.len(),
+                            egui::Button::new("Move down"),
+                        )
+                        .clicked()
+                    {
+                        snippets.swap(sel, sel + 1);
+                        sel += 1;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                let Some(snippet) = snippets.get_mut(sel) else {
+                    ui.weak("Add a snippet to edit it here.");
+                    return;
+                };
+                ui.label("Name");
                 ui.add(
-                    egui::TextEdit::multiline(&mut snippet.text)
-                        .hint_text("Command")
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(2)
+                    egui::TextEdit::singleline(&mut snippet.name)
+                        .hint_text("Name, or Group/Name for a submenu")
                         .desired_width(f32::INFINITY),
                 );
+                ui.add_space(4.0);
+                ui.label("Command");
+                ui.add(
+                    egui::TextEdit::multiline(&mut snippet.text)
+                        .hint_text("What is typed into the terminal")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(8)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                ui.checkbox(&mut snippet.enter, "Press Enter after the text");
+                let lines = snippet.text.lines().count();
+                ui.weak(match (lines, snippet.enter) {
+                    (0, _) => "Nothing is sent yet.".to_string(),
+                    (1, true) => "Sends 1 line and runs it.".to_string(),
+                    (1, false) => "Types 1 line; you press Enter.".to_string(),
+                    (n, true) => format!("Sends {n} lines and runs them."),
+                    (n, false) => format!("Types {n} lines; you press Enter."),
+                });
             });
-        }
-        if let Some(i) = remove {
-            self.settings.snippets.remove(i);
-        }
-        if ui.button("Add").clicked() {
-            self.settings.snippets.push(Default::default());
-        }
+        });
+        ui.data_mut(|d| d.insert_temp(sel_id, sel));
     }
 
     fn page_icons(&mut self, ui: &mut egui::Ui) {

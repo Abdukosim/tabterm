@@ -139,6 +139,13 @@ mouse or the arrow keys and Enter, and tabterm connects with that entry's
 host, port, user and password. The host comes from the entry's URL (for
 example `ssh://10.0.0.5:2222`), or from its title if the URL is empty.
 
+### One login for many sessions
+
+Create one KeePass entry (for example your PAM or domain account) and pick it in
+the sessions, leaving *User* empty: its user name is used. To set it on many
+sessions at once, right click a group > *Login for All Sessions...*. Change the
+password once in that entry and every session follows.
+
 ## Master password
 
 *Global Options > Master Password* encrypts `sessions.json` with Argon2id and
@@ -163,10 +170,12 @@ tabterm run a command.
 ## Export and import
 
 *Global Options > Export / Import* writes sessions, groups, proxies and
-settings to one JSON file, optionally encrypted with its own password.
-Passwords are not included: they stay in KeePass. Import only adds what is
-missing and skips entries with unsafe host names; the location of the KeePass
-database on the new computer is kept.
+settings and/or the KeePass database (the passwords) to one JSON file. Both
+boxes are ticked by default. A file that contains the database always needs an
+export password and is encrypted with it; the KeePass key file is not included.
+On import the database is restored into a `keepass` folder next to the sessions
+file and never overwrites an existing file. Import only adds what is missing and
+skips entries with unsafe host names.
 
 ## Split panes (like tmux)
 
@@ -209,6 +218,8 @@ Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolba
 
 ## Lock
 
+The idle time is set with a slider in *Options > Lock*. Shortcuts can be changed in *Options > Keyboard*.
+
 The padlock in the toolbar (or Ctrl+Shift+L, or Options > Lock tabterm) hides
 every tab behind the master password. The connections keep running. Options >
 Session > Lock sets a time after which tabterm locks itself when you do not
@@ -228,7 +239,7 @@ File > "Import from ~/.ssh/config" adds the plain `Host` entries (HostName, User
 
 ## Snippets
 
-Options > Global > Snippets keeps commands you type often. The "Snippets" menu types the chosen one into the active terminal (with Enter, if you set so). Snippets are saved as plain text and are part of the exported settings, so do not put passwords in them.
+Options > Global > Snippets keeps commands you type often. The "Snippets" menu types the chosen one into the active terminal (with Enter, if you set so). A name like `Linux/Disk usage` puts the snippet in a submenu. Snippets are saved as plain text and are part of the exported settings, so do not put passwords in them.
 
 ## X11 forwarding
 

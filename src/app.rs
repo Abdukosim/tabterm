@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use crate::config::{Loaded, Session, Store};
 use crate::dialogs::Dialog;
 use crate::fonts::SystemFonts;
+use crate::keybind;
 use crate::keystore::KeePass;
 use crate::offer::Offer;
 use crate::options::{OptionsState, Page};
@@ -235,6 +236,8 @@ pub enum Action {
     /// New folder under a parent, optionally taking sessions with it.
     NewFolder(String, Vec<usize>),
     EditFolder(String),
+    /// One KeePass login for all sessions of a group.
+    GroupLogin(String),
     DeleteFolder(String),
     QuickConnect,
     Import,
@@ -629,6 +632,17 @@ impl App {
     /// The session as `ssh` should see it, with the program wide options.
     fn effective(&self, session: &Session) -> Result<Session, String> {
         let mut session = session.clone();
+        // A shared login: the user name comes from the KeePass entry.
+        if session.user.trim().is_empty()
+            && !session.keepass_entry.is_empty()
+            && let Some(keepass) = &self.keepass
+            && let Some(found) = keepass
+                .entries()
+                .into_iter()
+                .find(|e| e.id == session.keepass_entry)
+        {
+            session.user = found.user;
+        }
         session.legacy_algorithms |= self.settings.legacy_ssh;
         let proxy = proxy::find(&self.settings.proxies, &session).map_err(|e| format!("{e:#}"))?;
         if let Some(proxy) = proxy {
@@ -927,6 +941,9 @@ impl App {
             Action::Reconnect => {
                 self.needs_unlock(self.tabs.get(self.active).map(|t| &t.session).into_iter())
             }
+            Action::GroupLogin(_) => {
+                self.keepass.is_none() && !self.settings.keepass_database.is_empty()
+            }
             _ => false,
         };
         if locked {
@@ -1001,6 +1018,15 @@ impl App {
                     name: folder.clone(),
                     old: Some(folder),
                     members: Vec::new(),
+                });
+            }
+            Action::GroupLogin(folder) => {
+                self.dialog = Some(Dialog::GroupLogin {
+                    folder,
+                    entry: String::new(),
+                    search: String::new(),
+                    script: "keep".into(),
+                    clear_user: true,
                 });
             }
             Action::DeleteFolder(folder) => {
@@ -1260,14 +1286,54 @@ impl App {
                     .tabs
                     .get(self.active)
                     .is_some_and(|t| t.content.terminal().is_some());
-                for (i, snippet) in self.settings.snippets.iter().enumerate() {
+                // "Group/Name" goes into a submenu called Group.
+                let mut groups: Vec<&str> = Vec::new();
+                for snippet in &self.settings.snippets {
+                    if let Some((group, _)) = snippet.name.split_once('/')
+                        && !group.is_empty()
+                        && !groups.contains(&group)
+                    {
+                        groups.push(group);
+                    }
+                }
+                let mut send = |ui: &mut egui::Ui, i: usize, label: &str| {
+                    let snippet = &self.settings.snippets[i];
+                    let mut tip = snippet.text.clone();
+                    if tip.chars().count() > 300 {
+                        tip = tip.chars().take(300).collect::<String>() + "…";
+                    }
                     if ui
-                        .add_enabled(can_send, egui::Button::new(&snippet.name))
-                        .on_hover_text(&snippet.text)
+                        .add_enabled(can_send, egui::Button::new(label))
+                        .on_hover_text(tip)
                         .clicked()
                     {
                         actions.push(Action::Snippet(i));
                         ui.close();
+                    }
+                };
+                for group in groups {
+                    ui.menu_button(group, |ui| {
+                        for (i, snippet) in self.settings.snippets.iter().enumerate() {
+                            if let Some((g, name)) = snippet.name.split_once('/')
+                                && g == group
+                            {
+                                send(ui, i, name.trim());
+                            }
+                        }
+                    });
+                }
+                for (i, snippet) in self.settings.snippets.iter().enumerate() {
+                    let grouped = snippet
+                        .name
+                        .split_once('/')
+                        .is_some_and(|(g, _)| !g.is_empty());
+                    if !grouped {
+                        let label = if snippet.name.trim().is_empty() {
+                            "(no name)"
+                        } else {
+                            snippet.name.as_str()
+                        };
+                        send(ui, i, label);
                     }
                 }
                 if self.settings.snippets.is_empty() {
@@ -1276,6 +1342,7 @@ impl App {
                 ui.separator();
                 if ui.button("Edit Snippets…").clicked() {
                     actions.push(Action::Options(Page::Snippets));
+                    ui.close();
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -2178,22 +2245,25 @@ impl App {
         if self.dialog.is_some() {
             return;
         }
-        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         self.pane_keys(ctx, actions);
-        if ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::T)) {
-            actions.push(Action::LocalTerminal);
+        let mut list: Vec<(&'static str, keybind::Combo)> =
+            ["new_local", "lock", "close_tab", "next_tab", "prev_tab"]
+                .into_iter()
+                .filter_map(|id| keybind::combo(&self.settings.keys, id).map(|c| (id, c)))
+                .collect();
+        keybind::by_weight(&mut list);
+        let (mut previous, mut next, mut close) = (false, false, false);
+        for (id, combo) in list {
+            if ctx.input_mut(|i| i.consume_key(combo.modifiers(), combo.key)) {
+                match id {
+                    "new_local" => actions.push(Action::LocalTerminal),
+                    "lock" => actions.push(Action::Lock),
+                    "close_tab" => close = true,
+                    "next_tab" => next = true,
+                    _ => previous = true,
+                }
+            }
         }
-        if ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::L)) {
-            actions.push(Action::Lock);
-        }
-        let (previous, next, close) = ctx.input_mut(|i| {
-            (
-                // Shift first: egui ignores extra Shift when matching.
-                i.consume_key(ctrl_shift, Key::Tab),
-                i.consume_key(Modifiers::CTRL, Key::Tab),
-                i.consume_key(ctrl_shift, Key::W),
-            )
-        });
         let n = self.tabs.len();
         if n > 0 && (previous || next) {
             self.active = (self.active + if next { 1 } else { n - 1 }) % n;
@@ -2212,6 +2282,12 @@ impl eframe::App for App {
             self.unlock_screen(ui);
             return;
         }
+        // The terminal view reads its copy and paste keys from here.
+        let view_keys = keybind::ViewKeys {
+            copy: keybind::combo(&self.settings.keys, "copy"),
+            paste: keybind::combo(&self.settings.keys, "paste"),
+        };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, view_keys));
         self.watch_idle(&ctx);
         if self.screen_lock.is_some() {
             self.lock_screen_ui(ui);

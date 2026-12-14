@@ -7,6 +7,7 @@ mod config;
 mod dialogs;
 mod fonts;
 mod icons;
+mod keybind;
 mod keys;
 mod keystore;
 mod manager;

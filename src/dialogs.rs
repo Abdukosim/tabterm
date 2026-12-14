@@ -23,6 +23,17 @@ pub enum Dialog {
         database_password: Zeroizing<String>,
         search: String,
     },
+    /// Gives every session of a group the same KeePass login (and, if wanted,
+    /// the same login script), so a changed password is changed in one place.
+    GroupLogin {
+        folder: String,
+        entry: String,
+        search: String,
+        /// `keep`, empty for none, or the protocol id of a login script.
+        script: String,
+        /// Empty the user name too, so that the entry's one is used.
+        clear_user: bool,
+    },
     /// Asks for the values of a login script (for example the address and
     /// password of the machine behind a bastion host) before connecting.
     Script {
@@ -627,6 +638,134 @@ impl App {
                             keep = false;
                         }
                     }
+                    Dialog::GroupLogin {
+                        folder,
+                        entry,
+                        search,
+                        script,
+                        clear_user,
+                    } => {
+                        let count = self
+                            .store
+                            .sessions
+                            .iter()
+                            .filter(|s| in_group(&s.folder, folder))
+                            .count();
+                        ui.heading("Login for the whole group");
+                        ui.label(format!(
+                            "Sets the KeePass entry of all {count} SSH session(s) in \"{folder}\" \
+                             and its subgroups. Change the password of that entry once, and \
+                             every one of them uses it."
+                        ));
+                        ui.add_space(4.0);
+                        let entries = self
+                            .keepass
+                            .as_ref()
+                            .map(|k| k.entries())
+                            .unwrap_or_default();
+                        let describe = |e: &crate::keystore::Found| {
+                            if e.user.is_empty() {
+                                e.title.clone()
+                            } else {
+                                format!("{} ({})", e.title, e.user)
+                            }
+                        };
+                        let shown = entries
+                            .iter()
+                            .find(|e| e.id == *entry)
+                            .map_or("Choose an entry".to_string(), describe);
+                        egui::Grid::new("group login")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                ui.label("Find");
+                                ui.add(
+                                    egui::TextEdit::singleline(search)
+                                        .hint_text("narrows the list below")
+                                        .desired_width(270.0),
+                                );
+                                ui.end_row();
+                                ui.label("Entry");
+                                egui::ComboBox::from_id_salt("group login entry")
+                                    .width(270.0)
+                                    .truncate()
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        let wanted = search.to_lowercase();
+                                        for e in &entries {
+                                            let text = describe(e);
+                                            if text.to_lowercase().contains(&wanted) {
+                                                ui.selectable_value(entry, e.id.clone(), text);
+                                            }
+                                        }
+                                    });
+                                ui.end_row();
+                                let scripts: Vec<(String, String)> = self
+                                    .plugins
+                                    .iter()
+                                    .filter(|p| p.is_login_script())
+                                    .map(|p| (p.manifest.protocol.clone(), p.label().to_string()))
+                                    .collect();
+                                if !scripts.is_empty() {
+                                    ui.label("After login");
+                                    let now = match script.as_str() {
+                                        "keep" => "Keep as it is".to_string(),
+                                        "" => "Nothing".to_string(),
+                                        id => scripts
+                                            .iter()
+                                            .find(|(p, _)| p == id)
+                                            .map_or(id.to_string(), |(_, l)| l.clone()),
+                                    };
+                                    egui::ComboBox::from_id_salt("group login script")
+                                        .width(270.0)
+                                        .selected_text(now)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                script,
+                                                "keep".to_string(),
+                                                "Keep as it is",
+                                            );
+                                            ui.selectable_value(script, String::new(), "Nothing");
+                                            for (id, label) in &scripts {
+                                                ui.selectable_value(script, id.clone(), label);
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
+                            });
+                        ui.checkbox(
+                            clear_user,
+                            "Use the user name of the entry (empty the session's)",
+                        );
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !entry.is_empty() && count > 0,
+                                    egui::Button::new("Apply"),
+                                )
+                                .clicked()
+                            {
+                                for s in self
+                                    .store
+                                    .sessions
+                                    .iter_mut()
+                                    .filter(|s| s.is_ssh() && in_group(&s.folder, folder))
+                                {
+                                    s.keepass_entry.clone_from(entry);
+                                    if *clear_user {
+                                        s.user.clear();
+                                    }
+                                    if script != "keep" {
+                                        s.login_script.clone_from(script);
+                                    }
+                                }
+                                self.save();
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
                     Dialog::Script {
                         session,
                         plugin,
@@ -999,6 +1138,14 @@ impl App {
             ui.weak("Replaces the password of that entry; the old one goes to its history.");
         }
     }
+}
+
+/// Whether a session's group is `folder` or inside it.
+fn in_group(session_folder: &str, folder: &str) -> bool {
+    session_folder == folder
+        || session_folder
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// A PuTTY private key (.ppk); the system OpenSSH cannot use it.

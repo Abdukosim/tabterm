@@ -176,6 +176,15 @@ impl App {
                 if ui.button("Name and Icon…").clicked() {
                     actions.push(Action::EditFolder(folder.clone()));
                 }
+                if ui
+                    .button("Login for All Sessions…")
+                    .on_hover_text(
+                        "One KeePass login (and login script) for every session in the group",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::GroupLogin(folder.clone()));
+                }
                 if ui.button("Delete Group").clicked() {
                     actions.push(Action::DeleteFolder(folder.clone()));
                 }
