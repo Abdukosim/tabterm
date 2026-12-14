@@ -95,516 +95,559 @@ impl App {
         };
         let mut keep = true;
         let mut quit = false;
-        let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
-            ui.set_width(if matches!(dialog, Dialog::Options(_)) {
-                780.0
-            } else {
-                390.0
-            });
-            match &mut dialog {
-                Dialog::Edit {
-                    index,
-                    draft,
-                    port,
-                    error,
-                    new_password,
-                    database_password,
-                    search,
-                } => {
-                    ui.heading(if index.is_some() {
-                        "Session Properties"
-                    } else {
-                        "New Session"
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Protocol");
-                        let shown = if draft.is_ssh() {
-                            "SSH".to_string()
-                        } else if draft.is_serial() {
-                            "Serial".to_string()
-                        } else if draft.is_local() {
-                            "Local shell".to_string()
+        // The default modal frame uses the narrow menu margin; dialogs need air.
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(14));
+        let modal = egui::Modal::new(egui::Id::unique("dialog"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(if matches!(dialog, Dialog::Options(_)) {
+                    780.0
+                } else {
+                    390.0
+                });
+                match &mut dialog {
+                    Dialog::Edit {
+                        index,
+                        draft,
+                        port,
+                        error,
+                        new_password,
+                        database_password,
+                        search,
+                    } => {
+                        ui.heading(if index.is_some() {
+                            "Session Properties"
                         } else {
-                            self.plugins
-                                .iter()
-                                .find(|p| p.manifest.protocol == draft.protocol)
-                                .map_or(draft.protocol.clone(), |p| p.label().to_string())
-                        };
-                        egui::ComboBox::from_id_salt("session protocol")
-                            .width(200.0)
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut draft.protocol, String::new(), "SSH");
-                                ui.selectable_value(&mut draft.protocol, "serial".into(), "Serial");
-                                ui.selectable_value(
-                                    &mut draft.protocol,
-                                    "local".into(),
-                                    "Local shell",
-                                );
-                                for plugin in self.plugins.iter().filter(|p| {
-                                    self.settings.plugins_enabled.contains(&p.manifest.protocol)
-                                        && p.supported()
-                                }) {
-                                    ui.selectable_value(
-                                        &mut draft.protocol,
-                                        plugin.manifest.protocol.clone(),
-                                        plugin.label(),
-                                    );
-                                }
-                            });
-                    });
-                    let (ssh, serial, local) =
-                        (draft.is_ssh(), draft.is_serial(), draft.is_local());
-                    egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
-                        for (label, value, hint, show) in [
-                            ("Name", &mut draft.name, "same as host", true),
-                            ("Group", &mut draft.folder, "e.g. Office/Linux", true),
-                            ("Host", &mut draft.host, "", !serial && !local),
-                            ("Port", &mut *port, "22", !serial && !local),
-                            ("User", &mut draft.user, "", !serial && !local),
-                            ("Command", &mut draft.command, "default shell", local),
-                            (
-                                "Key file",
-                                &mut draft.identity_file,
-                                "OpenSSH private key",
-                                ssh,
-                            ),
-                            ("Jump host", &mut draft.jump_host, "user@bastion:22", ssh),
-                        ] {
-                            if !show {
-                                continue;
-                            }
-                            ui.label(label);
-                            ui.add(
-                                egui::TextEdit::singleline(value)
-                                    .hint_text(hint)
-                                    .desired_width(270.0),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                    if serial {
-                        self.serial_fields(ui, draft);
-                    }
-                    if ssh {
+                            "New Session"
+                        });
                         ui.horizontal(|ui| {
-                            ui.label("Proxy");
-                            let shown = if draft.proxy.is_empty() {
-                                "None"
+                            ui.label("Protocol");
+                            let shown = if draft.is_ssh() {
+                                "SSH".to_string()
+                            } else if draft.is_serial() {
+                                "Serial".to_string()
+                            } else if draft.is_local() {
+                                "Local shell".to_string()
                             } else {
-                                draft.proxy.as_str()
+                                self.plugins
+                                    .iter()
+                                    .find(|p| p.manifest.protocol == draft.protocol)
+                                    .map_or(draft.protocol.clone(), |p| p.label().to_string())
                             };
-                            egui::ComboBox::from_id_salt("session proxy")
+                            egui::ComboBox::from_id_salt("session protocol")
                                 .width(200.0)
                                 .selected_text(shown)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut draft.proxy, String::new(), "None");
-                                    for proxy in &self.settings.proxies {
+                                    ui.selectable_value(&mut draft.protocol, String::new(), "SSH");
+                                    ui.selectable_value(
+                                        &mut draft.protocol,
+                                        "serial".into(),
+                                        "Serial",
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.protocol,
+                                        "local".into(),
+                                        "Local shell",
+                                    );
+                                    for plugin in self.plugins.iter().filter(|p| {
+                                        self.settings.plugins_enabled.contains(&p.manifest.protocol)
+                                            && p.supported()
+                                    }) {
                                         ui.selectable_value(
-                                            &mut draft.proxy,
-                                            proxy.name.clone(),
-                                            &proxy.name,
+                                            &mut draft.protocol,
+                                            plugin.manifest.protocol.clone(),
+                                            plugin.label(),
                                         );
                                     }
                                 });
                         });
-                        ui.checkbox(
-                            &mut draft.legacy_algorithms,
-                            "Allow legacy algorithms (old switches, less secure)",
-                        );
-                        ui.checkbox(
-                            &mut draft.x11,
-                            "Forward X11 (run graphical programs through X.Org)",
-                        )
-                        .on_hover_text(
-                            "Needs an X server on this computer: Linux has one; on Windows \
+                        let (ssh, serial, local) =
+                            (draft.is_ssh(), draft.is_serial(), draft.is_local());
+                        let mut browse_key = false;
+                        egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
+                            for (label, value, hint, show) in [
+                                ("Name", &mut draft.name, "same as host", true),
+                                ("Group", &mut draft.folder, "e.g. Office/Linux", true),
+                                ("Host", &mut draft.host, "", !serial && !local),
+                                ("Port", &mut *port, "22", !serial && !local),
+                                ("User", &mut draft.user, "", !serial && !local),
+                                ("Command", &mut draft.command, "default shell", local),
+                                (
+                                    "Key file",
+                                    &mut draft.identity_file,
+                                    "OpenSSH private key",
+                                    ssh,
+                                ),
+                                ("Jump host", &mut draft.jump_host, "user@bastion:22", ssh),
+                            ] {
+                                if !show {
+                                    continue;
+                                }
+                                ui.label(label);
+                                if label == "Key file" {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(value)
+                                                .hint_text(hint)
+                                                .desired_width(192.0),
+                                        );
+                                        if ui.button("Browse…").clicked() {
+                                            browse_key = true;
+                                        }
+                                    });
+                                } else {
+                                    ui.add(
+                                        egui::TextEdit::singleline(value)
+                                            .hint_text(hint)
+                                            .desired_width(270.0),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        if browse_key && let Some(file) = pick_key_file() {
+                            draft.identity_file = file;
+                        }
+                        if ssh && is_putty_key(&draft.identity_file) {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                "This is a PuTTY .ppk key. OpenSSH cannot read it: in PuTTYgen \
+                             choose Conversions > Export OpenSSH key, then pick that file.",
+                            );
+                        }
+                        if serial {
+                            self.serial_fields(ui, draft);
+                        }
+                        if ssh {
+                            ui.horizontal(|ui| {
+                                ui.label("Proxy");
+                                let shown = if draft.proxy.is_empty() {
+                                    "None"
+                                } else {
+                                    draft.proxy.as_str()
+                                };
+                                egui::ComboBox::from_id_salt("session proxy")
+                                    .width(200.0)
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.proxy,
+                                            String::new(),
+                                            "None",
+                                        );
+                                        for proxy in &self.settings.proxies {
+                                            ui.selectable_value(
+                                                &mut draft.proxy,
+                                                proxy.name.clone(),
+                                                &proxy.name,
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.checkbox(
+                                &mut draft.legacy_algorithms,
+                                "Allow legacy algorithms (old switches, less secure)",
+                            );
+                            ui.checkbox(
+                                &mut draft.x11,
+                                "Forward X11 (run graphical programs through X.Org)",
+                            )
+                            .on_hover_text(
+                                "Needs an X server on this computer: Linux has one; on Windows \
                          install VcXsrv or X410 and start it first.",
-                        );
-                        ui.add_enabled(
+                            );
+                            ui.add_enabled(
                         draft.x11,
                         egui::Checkbox::new(
                             &mut draft.x11_trusted,
                             "Trusted forwarding (ssh -Y): the server may use your X server freely",
                         ),
                     );
+                            ui.separator();
+                            self.password_section(
+                                ui,
+                                draft,
+                                new_password,
+                                database_password,
+                                search,
+                                error,
+                            );
+                        }
                         ui.separator();
-                        self.password_section(
-                            ui,
-                            draft,
-                            new_password,
-                            database_password,
-                            search,
-                            error,
-                        );
-                    }
-                    ui.separator();
-                    if !error.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            let mut s = draft.clone();
-                            s.host = s.host.trim().into();
-                            s.user = s.user.trim().into();
-                            s.jump_host = s.jump_host.trim().into();
-                            s.folder = normalize_folder(&s.folder);
-                            s.name = s.name.trim().into();
-                            if s.name.is_empty() {
-                                s.name = s.host.clone();
-                            }
-                            if s.is_serial() && s.name.is_empty() {
-                                s.name = s.serial_port.clone();
-                            }
-                            if s.is_local() && s.name.is_empty() {
-                                s.name = "Local".into();
-                            }
-                            if port.trim().is_empty() && (s.is_serial() || s.is_local()) {
-                                *port = "0".into();
-                            }
-                            match port.trim().parse::<u16>() {
-                                Ok(p) if p > 0 || s.is_serial() || s.is_local() => {
-                                    if s.is_ssh() || !s.is_serial() && !s.is_local() {
-                                        s.port = p;
-                                    }
-                                    let checked = s.check().and_then(|_| {
-                                        if s.is_ssh() {
-                                            self.save_password(&mut s, new_password)
-                                        } else {
-                                            Ok(())
+                        if !error.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked() {
+                                let mut s = draft.clone();
+                                s.host = s.host.trim().into();
+                                s.user = s.user.trim().into();
+                                s.jump_host = s.jump_host.trim().into();
+                                s.folder = normalize_folder(&s.folder);
+                                s.name = s.name.trim().into();
+                                if s.name.is_empty() {
+                                    s.name = s.host.clone();
+                                }
+                                if s.is_serial() && s.name.is_empty() {
+                                    s.name = s.serial_port.clone();
+                                }
+                                if s.is_local() && s.name.is_empty() {
+                                    s.name = "Local".into();
+                                }
+                                if port.trim().is_empty() && (s.is_serial() || s.is_local()) {
+                                    *port = "0".into();
+                                }
+                                match port.trim().parse::<u16>() {
+                                    Ok(p) if p > 0 || s.is_serial() || s.is_local() => {
+                                        if s.is_ssh() || !s.is_serial() && !s.is_local() {
+                                            s.port = p;
                                         }
-                                    });
-                                    match checked {
-                                        Ok(()) => {
-                                            draft.keepass_entry.clone_from(&s.keepass_entry);
-                                            match *index {
-                                                Some(i) if i < self.store.sessions.len() => {
-                                                    self.store.sessions[i] = s
-                                                }
-                                                _ => self.store.sessions.push(s),
+                                        let checked = s.check().and_then(|_| {
+                                            if s.is_ssh() {
+                                                self.save_password(&mut s, new_password)
+                                            } else {
+                                                Ok(())
                                             }
-                                            self.save();
-                                            keep = false;
+                                        });
+                                        match checked {
+                                            Ok(()) => {
+                                                draft.keepass_entry.clone_from(&s.keepass_entry);
+                                                match *index {
+                                                    Some(i) if i < self.store.sessions.len() => {
+                                                        self.store.sessions[i] = s
+                                                    }
+                                                    _ => self.store.sessions.push(s),
+                                                }
+                                                self.save();
+                                                keep = false;
+                                            }
+                                            Err(e) => *error = format!("{e:#}"),
                                         }
-                                        Err(e) => *error = format!("{e:#}"),
+                                    }
+                                    _ => *error = "Port must be 1-65535".into(),
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Folder {
+                        old,
+                        name,
+                        icon,
+                        members,
+                    } => {
+                        ui.heading(if old.is_some() {
+                            "Group Name and Icon"
+                        } else {
+                            "New Group"
+                        });
+                        if !members.is_empty() {
+                            ui.label(format!(
+                                "{} selected session(s) will move here.",
+                                members.len()
+                            ));
+                        }
+                        ui.label("Name (use / for subgroups)");
+                        let field = ui.text_edit_singleline(name);
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.memory(|m| m.focused().is_none()) && !enter {
+                            field.request_focus();
+                        }
+                        let mut look = Look::parse(icon);
+                        let icon_dir = icons::dir_of(&self.path);
+                        ui.label("Icon");
+                        ui.horizontal_wrapped(|ui| {
+                            let color = match look.glyph {
+                                Glyph::Char(_) => look.color,
+                                Glyph::Image(_) => Look::default().color,
+                            };
+                            for choice in icons::GLYPHS {
+                                let chosen = look.glyph == Glyph::Char((*choice).to_string());
+                                let text = egui::RichText::new(*choice).size(20.0).color(color);
+                                if ui.add(egui::Button::selectable(chosen, text)).clicked() {
+                                    look.glyph = Glyph::Char((*choice).to_string());
+                                    look.color = color;
+                                }
+                            }
+                        });
+                        ui.label("Color");
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, color) in icons::COLORS {
+                                let chosen =
+                                    look.color == *color && matches!(look.glyph, Glyph::Char(_));
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(22.0, 22.0),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().rect_filled(rect.shrink(2.0), 3.0, *color);
+                                if chosen {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        3.0,
+                                        egui::Stroke::new(2.0, ui.visuals().text_color()),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                if response.on_hover_text(*label).clicked() {
+                                    look.color = *color;
+                                    if matches!(look.glyph, Glyph::Image(_)) {
+                                        look.glyph = Look::default().glyph;
                                     }
                                 }
-                                _ => *error = "Port must be 1-65535".into(),
+                            }
+                        });
+                        let imported = icons::list(&icon_dir);
+                        if imported.is_empty() {
+                            ui.weak("Your own PNG or SVG icons: Options > Icons.");
+                        } else {
+                            ui.label("Imported");
+                            ui.horizontal_wrapped(|ui| {
+                                for name in &imported {
+                                    let chosen = look.glyph == Glyph::Image(name.clone());
+                                    let picture = egui::Image::new(format!(
+                                        "file://{}",
+                                        icon_dir.join(name).display()
+                                    ))
+                                    .fit_to_exact_size(egui::vec2(22.0, 22.0));
+                                    let button = egui::Button::image(picture).selected(chosen);
+                                    if ui.add(button).on_hover_text(name).clicked() {
+                                        look.glyph = Glyph::Image(name.clone());
+                                    }
+                                }
+                            });
+                        }
+                        *icon = look.to_text();
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked() || enter {
+                                let new = normalize_folder(name);
+                                if !new.is_empty() {
+                                    match old {
+                                        Some(old) => self.store.rename_folder(old, &new),
+                                        None => {
+                                            if !self.store.folders.contains(&new) {
+                                                self.store.folders.push(new.clone());
+                                            }
+                                            self.store.move_sessions(members, &new);
+                                        }
+                                    }
+                                    if Look::parse(icon) == Look::default() {
+                                        self.store.icons.remove(&new);
+                                    } else {
+                                        self.store.icons.insert(new, icon.clone());
+                                    }
+                                    self.save();
+                                    keep = false;
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::QuickConnect { target, error } => {
+                        ui.heading("Quick Connect");
+                        let field = ui.add(
+                            egui::TextEdit::singleline(target)
+                                .hint_text("user@host:port")
+                                .desired_width(f32::INFINITY),
+                        );
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.memory(|m| m.focused().is_none()) && !enter {
+                            field.request_focus();
+                        }
+                        if *error {
+                            ui.colored_label(ui.visuals().error_fg_color, "Invalid address");
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Connect").clicked() || enter {
+                                match ssh::parse_target(target).filter(|s| ssh::args(s).is_ok()) {
+                                    Some(s) => {
+                                        self.connect(s, ui.ctx());
+                                        keep = false;
+                                    }
+                                    None => *error = true,
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::DeleteSessions(indices) => {
+                        match indices.as_slice() {
+                            [i] => {
+                                let name = self.store.sessions.get(*i).map(|s| s.name.as_str());
+                                ui.label(format!(
+                                    "Delete session \"{}\"?",
+                                    name.unwrap_or_default()
+                                ));
+                            }
+                            many => {
+                                ui.label(format!("Delete {} sessions?", many.len()));
                             }
                         }
-                        if ui.button("Cancel").clicked() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Delete").clicked() {
+                                indices.sort_unstable();
+                                // From the end so the earlier indices stay valid.
+                                for &i in indices.iter().rev() {
+                                    if i >= self.store.sessions.len() {
+                                        continue;
+                                    }
+                                    // Keep the group even if it is now empty.
+                                    let folder = self.store.sessions.remove(i).folder;
+                                    if !folder.is_empty() && !self.store.folders.contains(&folder) {
+                                        self.store.folders.push(folder);
+                                    }
+                                }
+                                self.clear_selection();
+                                self.save();
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::CloseTab(id) => {
+                        ui.label("The tab is still connected or transferring. Close it?");
+                        ui.horizontal(|ui| {
+                            if ui.button("Close Tab").clicked() {
+                                self.close_tab(*id);
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::CloseTabs(ids) => {
+                        ui.label(format!(
+                            "{} tabs will be closed and some are still connected. Close them?",
+                            ids.len()
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui.button("Close Tabs").clicked() {
+                                for id in ids.clone() {
+                                    self.close_tab(id);
+                                }
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Paste { tab, text } => {
+                        ui.heading(format!("Paste {} lines?", text.trim_end().lines().count()));
+                        egui::ScrollArea::vertical()
+                            .max_height(180.0)
+                            .show(ui, |ui| ui.monospace(text.as_str()));
+                        ui.horizontal(|ui| {
+                            if ui.button("Paste").clicked() {
+                                if let Some(t) = self
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.id == *tab)
+                                    .and_then(|t| t.content.terminal())
+                                {
+                                    view::paste(t, text);
+                                }
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Quit => {
+                        let n = self.tabs.iter().filter(|t| t.is_running()).count();
+                        ui.label(format!("{n} tab(s) still connected. Exit anyway?"));
+                        ui.horizontal(|ui| {
+                            if ui.button("Exit").clicked() {
+                                quit = true;
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Message(text) => {
+                        ui.label(text.as_str());
+                        if ui.button("OK").clicked() {
                             keep = false;
                         }
-                    });
-                }
-                Dialog::Folder {
-                    old,
-                    name,
-                    icon,
-                    members,
-                } => {
-                    ui.heading(if old.is_some() {
-                        "Group Name and Icon"
-                    } else {
-                        "New Group"
-                    });
-                    if !members.is_empty() {
-                        ui.label(format!(
-                            "{} selected session(s) will move here.",
-                            members.len()
-                        ));
                     }
-                    ui.label("Name (use / for subgroups)");
-                    let field = ui.text_edit_singleline(name);
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.memory(|m| m.focused().is_none()) && !enter {
-                        field.request_focus();
-                    }
-                    let mut look = Look::parse(icon);
-                    let icon_dir = icons::dir_of(&self.path);
-                    ui.label("Icon");
-                    ui.horizontal_wrapped(|ui| {
-                        let color = match look.glyph {
-                            Glyph::Char(_) => look.color,
-                            Glyph::Image(_) => Look::default().color,
-                        };
-                        for choice in icons::GLYPHS {
-                            let chosen = look.glyph == Glyph::Char((*choice).to_string());
-                            let text = egui::RichText::new(*choice).size(20.0).color(color);
-                            if ui.add(egui::Button::selectable(chosen, text)).clicked() {
-                                look.glyph = Glyph::Char((*choice).to_string());
-                                look.color = color;
-                            }
+                    Dialog::Unlock {
+                        password,
+                        error,
+                        then,
+                    } => {
+                        ui.heading("Unlock KeePass");
+                        ui.label(self.settings.keepass_database.as_str());
+                        ui.label("Database password");
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut **password)
+                                .password(true)
+                                .desired_width(f32::INFINITY),
+                        );
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.memory(|m| m.focused().is_none()) && !enter {
+                            field.request_focus();
                         }
-                    });
-                    ui.label("Color");
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, color) in icons::COLORS {
-                            let chosen =
-                                look.color == *color && matches!(look.glyph, Glyph::Char(_));
-                            let (rect, response) = ui
-                                .allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-                            ui.painter().rect_filled(rect.shrink(2.0), 3.0, *color);
-                            if chosen {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    3.0,
-                                    egui::Stroke::new(2.0, ui.visuals().text_color()),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if response.on_hover_text(*label).clicked() {
-                                look.color = *color;
-                                if matches!(look.glyph, Glyph::Image(_)) {
-                                    look.glyph = Look::default().glyph;
+                        if !error.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                        }
+                        ui.horizontal(|ui| {
+                            let mut go = false;
+                            if ui.button("Unlock").clicked() || enter {
+                                let path = std::path::Path::new(&self.settings.keepass_database);
+                                let key_file = &self.settings.keepass_key_file;
+                                match KeePass::open(path, password, key_file) {
+                                    Ok(keepass) => {
+                                        self.keepass = Some(keepass);
+                                        self.keepass_unlocked();
+                                        go = true;
+                                    }
+                                    Err(e) => {
+                                        *error = format!("{e:#}");
+                                        *password = Zeroizing::default();
+                                    }
                                 }
                             }
-                        }
-                    });
-                    let imported = icons::list(&icon_dir);
-                    if imported.is_empty() {
-                        ui.weak("Your own PNG or SVG icons: Options > Icons.");
-                    } else {
-                        ui.label("Imported");
-                        ui.horizontal_wrapped(|ui| {
-                            for name in &imported {
-                                let chosen = look.glyph == Glyph::Image(name.clone());
-                                let picture = egui::Image::new(format!(
-                                    "file://{}",
-                                    icon_dir.join(name).display()
-                                ))
-                                .fit_to_exact_size(egui::vec2(22.0, 22.0));
-                                let button = egui::Button::image(picture).selected(chosen);
-                                if ui.add(button).on_hover_text(name).clicked() {
-                                    look.glyph = Glyph::Image(name.clone());
+                            if ui.button("Connect without it").clicked() {
+                                go = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                            if go {
+                                keep = false;
+                                if let Some(action) = then.take() {
+                                    self.run_now(*action, ui.ctx());
                                 }
                             }
                         });
                     }
-                    *icon = look.to_text();
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() || enter {
-                            let new = normalize_folder(name);
-                            if !new.is_empty() {
-                                match old {
-                                    Some(old) => self.store.rename_folder(old, &new),
-                                    None => {
-                                        if !self.store.folders.contains(&new) {
-                                            self.store.folders.push(new.clone());
-                                        }
-                                        self.store.move_sessions(members, &new);
-                                    }
-                                }
-                                if Look::parse(icon) == Look::default() {
-                                    self.store.icons.remove(&new);
-                                } else {
-                                    self.store.icons.insert(new, icon.clone());
-                                }
-                                self.save();
-                                keep = false;
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::QuickConnect { target, error } => {
-                    ui.heading("Quick Connect");
-                    let field = ui.add(
-                        egui::TextEdit::singleline(target)
-                            .hint_text("user@host:port")
-                            .desired_width(f32::INFINITY),
-                    );
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.memory(|m| m.focused().is_none()) && !enter {
-                        field.request_focus();
+                    Dialog::Options(state) => {
+                        keep = self.options_ui(ui, state);
                     }
-                    if *error {
-                        ui.colored_label(ui.visuals().error_fg_color, "Invalid address");
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Connect").clicked() || enter {
-                            match ssh::parse_target(target).filter(|s| ssh::args(s).is_ok()) {
-                                Some(s) => {
-                                    self.connect(s, ui.ctx());
-                                    keep = false;
-                                }
-                                None => *error = true,
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
+                    Dialog::About => {
+                        ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));
+                        ui.label("Tabbed SSH session manager. MIT OR Apache-2.0.");
+                        ui.label(
+                            "No telemetry. Passwords are saved only in your KeePass database.",
+                        );
+                        ui.label(format!("Sessions file: {}", self.path.display()));
+                        if ui.button("OK").clicked() {
                             keep = false;
-                        }
-                    });
-                }
-                Dialog::DeleteSessions(indices) => {
-                    match indices.as_slice() {
-                        [i] => {
-                            let name = self.store.sessions.get(*i).map(|s| s.name.as_str());
-                            ui.label(format!("Delete session \"{}\"?", name.unwrap_or_default()));
-                        }
-                        many => {
-                            ui.label(format!("Delete {} sessions?", many.len()));
                         }
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Delete").clicked() {
-                            indices.sort_unstable();
-                            // From the end so the earlier indices stay valid.
-                            for &i in indices.iter().rev() {
-                                if i >= self.store.sessions.len() {
-                                    continue;
-                                }
-                                // Keep the group even if it is now empty.
-                                let folder = self.store.sessions.remove(i).folder;
-                                if !folder.is_empty() && !self.store.folders.contains(&folder) {
-                                    self.store.folders.push(folder);
-                                }
-                            }
-                            self.clear_selection();
-                            self.save();
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
                 }
-                Dialog::CloseTab(id) => {
-                    ui.label("The tab is still connected or transferring. Close it?");
-                    ui.horizontal(|ui| {
-                        if ui.button("Close Tab").clicked() {
-                            self.close_tab(*id);
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::CloseTabs(ids) => {
-                    ui.label(format!(
-                        "{} tabs will be closed and some are still connected. Close them?",
-                        ids.len()
-                    ));
-                    ui.horizontal(|ui| {
-                        if ui.button("Close Tabs").clicked() {
-                            for id in ids.clone() {
-                                self.close_tab(id);
-                            }
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Paste { tab, text } => {
-                    ui.heading(format!("Paste {} lines?", text.trim_end().lines().count()));
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .show(ui, |ui| ui.monospace(text.as_str()));
-                    ui.horizontal(|ui| {
-                        if ui.button("Paste").clicked() {
-                            if let Some(t) = self
-                                .tabs
-                                .iter()
-                                .find(|t| t.id == *tab)
-                                .and_then(|t| t.content.terminal())
-                            {
-                                view::paste(t, text);
-                            }
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Quit => {
-                    let n = self.tabs.iter().filter(|t| t.is_running()).count();
-                    ui.label(format!("{n} tab(s) still connected. Exit anyway?"));
-                    ui.horizontal(|ui| {
-                        if ui.button("Exit").clicked() {
-                            quit = true;
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Message(text) => {
-                    ui.label(text.as_str());
-                    if ui.button("OK").clicked() {
-                        keep = false;
-                    }
-                }
-                Dialog::Unlock {
-                    password,
-                    error,
-                    then,
-                } => {
-                    ui.heading("Unlock KeePass");
-                    ui.label(self.settings.keepass_database.as_str());
-                    ui.label("Database password");
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut **password)
-                            .password(true)
-                            .desired_width(f32::INFINITY),
-                    );
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.memory(|m| m.focused().is_none()) && !enter {
-                        field.request_focus();
-                    }
-                    if !error.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                    }
-                    ui.horizontal(|ui| {
-                        let mut go = false;
-                        if ui.button("Unlock").clicked() || enter {
-                            let path = std::path::Path::new(&self.settings.keepass_database);
-                            let key_file = &self.settings.keepass_key_file;
-                            match KeePass::open(path, password, key_file) {
-                                Ok(keepass) => {
-                                    self.keepass = Some(keepass);
-                                    self.keepass_unlocked();
-                                    go = true;
-                                }
-                                Err(e) => {
-                                    *error = format!("{e:#}");
-                                    *password = Zeroizing::default();
-                                }
-                            }
-                        }
-                        if ui.button("Connect without it").clicked() {
-                            go = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                        if go {
-                            keep = false;
-                            if let Some(action) = then.take() {
-                                self.run_now(*action, ui.ctx());
-                            }
-                        }
-                    });
-                }
-                Dialog::Options(state) => {
-                    keep = self.options_ui(ui, state);
-                }
-                Dialog::About => {
-                    ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));
-                    ui.label("Tabbed SSH session manager. MIT OR Apache-2.0.");
-                    ui.label("No telemetry. Passwords are saved only in your KeePass database.");
-                    ui.label(format!("Sessions file: {}", self.path.display()));
-                    if ui.button("OK").clicked() {
-                        keep = false;
-                    }
-                }
-            }
-        });
+            });
         if modal.should_close() {
             keep = false;
         }
@@ -839,4 +882,25 @@ impl App {
             ui.weak("Replaces the password of that entry; the old one goes to its history.");
         }
     }
+}
+
+/// A PuTTY private key (.ppk); the system OpenSSH cannot use it.
+fn is_putty_key(path: &str) -> bool {
+    std::path::Path::new(path.trim())
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ppk"))
+}
+
+/// Lets the user pick a private key file; starts in `~/.ssh` when it exists.
+fn pick_key_file() -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_title("Choose an OpenSSH private key");
+    if let Some(dirs) = directories::UserDirs::new() {
+        let ssh = dirs.home_dir().join(".ssh");
+        dialog = dialog.set_directory(if ssh.is_dir() {
+            ssh
+        } else {
+            dirs.home_dir().to_path_buf()
+        });
+    }
+    dialog.pick_file().map(|p| p.to_string_lossy().into_owned())
 }

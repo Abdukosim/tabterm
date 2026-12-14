@@ -187,7 +187,7 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
     style.spacing.interact_size.y = (size + 11.0).max(22.0);
-    style.spacing.menu_margin = Margin::symmetric(2, 2);
+    style.spacing.menu_margin = Margin::symmetric(4, 4);
     style.spacing.window_margin = Margin::same(10);
     style.spacing.indent = 16.0;
     // Bars that are always there, like in a Qt program.

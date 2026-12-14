@@ -207,6 +207,14 @@ Groups in the Session Manager have a coloured icon: choose the symbol and the co
 
 Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
 
+## SSH keys
+
+The key file must be in **OpenSSH format** (the file starts with
+`-----BEGIN OPENSSH PRIVATE KEY-----` or `-----BEGIN RSA PRIVATE KEY-----`).
+PuTTY `.ppk` keys do not work: open the key in PuTTYgen and choose
+Conversions > Export OpenSSH key. Use **Browse...** in the session window to
+pick the file.
+
 ## Import from ~/.ssh/config
 
 File > "Import from ~/.ssh/config" adds the plain `Host` entries (HostName, User, Port, IdentityFile, ProxyJump, ForwardX11) to the group "ssh config". Patterns such as `Host *` are skipped, and hosts already present are not added twice.
