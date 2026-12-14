@@ -789,6 +789,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -3326,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "tabterm"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

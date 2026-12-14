@@ -179,6 +179,10 @@ One tab can hold several terminals. Press the prefix key (default Ctrl+B), relea
 
 The same commands are in the View menu, and the dividers can be dragged. A new pane starts the same session again (for SSH: a new connection). If you use real tmux on the servers, change the prefix to Ctrl+A or Ctrl+Space (or switch it off) in Options > Terminal > Keyboard.
 
+## Memory and graphics
+
+The window is drawn with OpenGL, which needs much less memory than DirectX 12 or Vulkan. If OpenGL cannot start (for example in a remote desktop session) tabterm starts itself again with the DirectX 12/Vulkan renderer. To choose by hand set the environment variable `TABTERM_RENDERER` to `glow` (OpenGL) or `wgpu`.
+
 ## Local terminal
 
 File > New Local Terminal (or Ctrl+Shift+T, or the first toolbar button) opens a shell of this computer in a tab: `$SHELL` on Linux, `cmd.exe` on Windows. Options > Profiles > Command sets another program (PowerShell, WSL, zsh...). A saved session with the Protocol "Local shell" can have its own command.

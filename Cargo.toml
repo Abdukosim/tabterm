@@ -1,6 +1,6 @@
 [package]
 name = "tabterm"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"
@@ -17,6 +17,7 @@ directories = "6"
 eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
     "default_fonts",
+    "glow",
     "wayland",
     "wgpu",
     "x11",

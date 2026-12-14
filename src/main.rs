@@ -47,6 +47,14 @@ fn main() -> eframe::Result {
         }
         std::process::exit(askpass::run(prompt));
     }
+    // OpenGL needs much less memory than the DirectX 12 / Vulkan path. If it cannot
+    // start (a remote desktop, an old driver), the program starts itself again
+    // with the other renderer. TABTERM_RENDERER=glow or wgpu chooses by hand.
+    let forced = std::env::var("TABTERM_RENDERER").ok();
+    let renderer = match forced.as_deref() {
+        Some("wgpu") => eframe::Renderer::Wgpu,
+        _ => eframe::Renderer::Glow,
+    };
     // Less memory: no Vulkan loader on Windows (DX12 is enough), and the small
     // graphics chip where there are two.
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
@@ -61,6 +69,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         wgpu_options,
+        renderer,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("tabterm")
             .with_app_id("tabterm")
@@ -68,9 +77,23 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "tabterm",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-    )
+    );
+    if result.is_err()
+        && forced.is_none()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        eprintln!("OpenGL did not start; trying the other renderer");
+        let status = std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .env("TABTERM_RENDERER", "wgpu")
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            return Ok(());
+        }
+    }
+    result
 }
