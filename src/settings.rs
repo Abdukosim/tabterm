@@ -159,7 +159,7 @@ impl Default for Settings {
             log_dir: String::new(),
             log_max_mb: 5,
             log_keep_days: 7,
-            scrollback: 5000,
+            scrollback: 2000,
             ui_font_size: 13.0,
             list_font_size: 13.0,
         }

@@ -942,7 +942,7 @@ impl App {
             }
             if ui
                 .button("Install examples")
-                .on_hover_text("RDP (FreeRDP or mstsc) and Telnet")
+                .on_hover_text("A Telnet plugin, to see how a plugin looks")
                 .clicked()
             {
                 note = match crate::plugin::install_bundled(&dir) {

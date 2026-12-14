@@ -189,7 +189,7 @@ A session can use the Protocol "Serial" instead of SSH: choose the port (COM3, `
 
 ## Plugins
 
-Plugins add protocols such as RDP or Telnet by starting a program in a tab. They are switched on in Options > Plugins. How to write and install one: [docs/PLUGINS.md](docs/PLUGINS.md).
+Plugins add protocols such as Telnet or your own tool by starting a program in a tab. They are switched on in Options > Plugins. How to write and install one: [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Icons and font size
 

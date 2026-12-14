@@ -239,10 +239,7 @@ pub fn remove(dir: &Path, protocol: &str) {
 }
 
 /// Plugins shipped inside the program, offered as examples.
-pub const BUNDLED: &[(&str, &str)] = &[
-    ("rdp", include_str!("../plugins/rdp/plugin.toml")),
-    ("telnet", include_str!("../plugins/telnet/plugin.toml")),
-];
+pub const BUNDLED: &[(&str, &str)] = &[("telnet", include_str!("../plugins/telnet/plugin.toml"))];
 
 pub fn install_bundled(dir: &Path) -> Result<usize> {
     let mut count = 0;

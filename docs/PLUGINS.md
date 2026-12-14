@@ -71,7 +71,7 @@ Options > Plugins:
 * **Install** takes a plugin folder or a lone `plugin.toml`: type the path, or
   drop it on the window. It is copied to the `plugins` folder beside the
   sessions file (Options > Global > Paths shows where that is).
-* **Install examples** adds the bundled RDP and Telnet plugins.
+* **Install examples** adds a bundled Telnet plugin, to see how a plugin looks.
 * Or copy the folder into `plugins` yourself and reopen Options.
 
 A new plugin is **off**. Tick its checkbox to switch it on; its protocol then

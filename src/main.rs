@@ -47,7 +47,20 @@ fn main() -> eframe::Result {
         }
         std::process::exit(askpass::run(prompt));
     }
+    // Less memory: no Vulkan loader on Windows (DX12 is enough), and the small
+    // graphics chip where there are two.
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        if std::env::var_os("WGPU_POWER_PREF").is_none() {
+            setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
+        }
+        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            setup.instance_descriptor.backends =
+                eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL;
+        }
+    }
     let options = eframe::NativeOptions {
+        wgpu_options,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("tabterm")
             .with_app_id("tabterm")

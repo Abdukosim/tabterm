@@ -1339,10 +1339,51 @@ impl App {
         }
     }
 
+    /// The tabs, and a list of all of them for when they do not fit.
     fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            ui.menu_button(egui::RichText::new("▼").size(9.0), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        for (i, tab) in self.tabs.iter().enumerate() {
+                            if ui.selectable_label(i == self.active, tab.title()).clicked() {
+                                pick = Some(i);
+                                ui.close();
+                            }
+                        }
+                    });
+                if self.tabs.is_empty() {
+                    ui.weak("No tabs");
+                }
+            });
+            self.tab_strip(ui, actions);
+        });
+        if let Some(i) = pick {
+            self.active = i;
+            self.focus_terminal = true;
+        }
+    }
+
+    fn tab_strip(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        // The wheel scrolls the tabs sideways, and a tab that is chosen (or opened)
+        // is brought into view.
+        let wheel = if ui.rect_contains_pointer(ui.max_rect()) {
+            ui.input(|i| i.smooth_scroll_delta.y)
+        } else {
+            0.0
+        };
+        let seen_id = ui.make_persistent_id("tabs seen");
+        let seen = (self.active, self.tabs.len());
+        let changed = ui.data_mut(|d| d.get_temp::<(usize, usize)>(seen_id)) != Some(seen);
+        ui.data_mut(|d| d.insert_temp(seen_id, seen));
         egui::ScrollArea::horizontal()
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
+                if wheel != 0.0 {
+                    ui.scroll_with_delta(egui::vec2(wheel, 0.0));
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     let visuals = ui.visuals().clone();
@@ -1387,6 +1428,9 @@ impl App {
                                 (title, close)
                             });
                         let (title, close) = frame.inner;
+                        if current && changed {
+                            ui.scroll_to_rect(frame.response.rect, None);
+                        }
                         if current {
                             let rect = frame.response.rect;
                             ui.painter().hline(
