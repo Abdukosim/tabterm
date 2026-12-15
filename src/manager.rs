@@ -185,6 +185,14 @@ impl App {
                 {
                     actions.push(Action::GroupLogin(folder.clone()));
                 }
+                if !self.settings.gateways.is_empty()
+                    && ui
+                        .button("Gateway for All Sessions…")
+                        .on_hover_text("Send every session in the group through one gateway")
+                        .clicked()
+                {
+                    actions.push(Action::GroupGateway(folder.clone()));
+                }
                 if ui.button("Delete Group").clicked() {
                     actions.push(Action::DeleteFolder(folder.clone()));
                 }

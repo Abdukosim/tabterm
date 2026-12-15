@@ -25,6 +25,11 @@ pub enum Dialog {
     },
     /// Gives every session of a group the same KeePass login (and, if wanted,
     /// the same login script), so a changed password is changed in one place.
+    /// Sends every session of a group through one gateway (or none).
+    GroupGateway {
+        folder: String,
+        gateway: String,
+    },
     GroupLogin {
         folder: String,
         entry: String,
@@ -245,6 +250,50 @@ impl App {
                         if serial {
                             self.serial_fields(ui, draft);
                         }
+                        let gateways: Vec<String> = self
+                            .settings
+                            .gateways
+                            .iter()
+                            .filter(|g| {
+                                self.plugins.iter().any(|p| {
+                                    p.is_gateway()
+                                        && p.manifest.protocol == g.plugin
+                                        && self.settings.plugins_enabled.contains(&g.plugin)
+                                })
+                            })
+                            .map(|g| g.name.clone())
+                            .collect();
+                        if ssh && (!gateways.is_empty() || !draft.gateway.is_empty()) {
+                            ui.horizontal(|ui| {
+                                ui.label("Through");
+                                egui::ComboBox::from_id_salt("through gateway")
+                                    .selected_text(if draft.gateway.is_empty() {
+                                        "Nothing (direct)"
+                                    } else {
+                                        draft.gateway.as_str()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.gateway,
+                                            String::new(),
+                                            "Nothing (direct)",
+                                        );
+                                        for name in &gateways {
+                                            ui.selectable_value(
+                                                &mut draft.gateway,
+                                                name.clone(),
+                                                name,
+                                            );
+                                        }
+                                    });
+                            });
+                            if !draft.gateway.is_empty() {
+                                ui.weak(
+                                    "Host, User and the password below belong to the machine \
+                                     itself; the server is set in Options > Connection.",
+                                );
+                            }
+                        }
                         let scripts: Vec<(String, String)> = self
                             .plugins
                             .iter()
@@ -254,7 +303,7 @@ impl App {
                             })
                             .map(|p| (p.manifest.protocol.clone(), p.label().to_string()))
                             .collect();
-                        if ssh && !scripts.is_empty() {
+                        if ssh && draft.gateway.is_empty() && !scripts.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.label("After login");
                                 let shown = scripts
@@ -667,6 +716,55 @@ impl App {
                         if ui.button("OK").clicked() {
                             keep = false;
                         }
+                    }
+                    Dialog::GroupGateway { folder, gateway } => {
+                        let count = self
+                            .store
+                            .sessions
+                            .iter()
+                            .filter(|s| in_group(&s.folder, folder) && s.is_ssh())
+                            .count();
+                        ui.heading("Gateway for the whole group");
+                        ui.label(format!(
+                            "Sends all {count} SSH session(s) in \"{folder}\" and its subgroups \
+                             through one server, or connects them directly."
+                        ));
+                        let names: Vec<String> = self
+                            .settings
+                            .gateways
+                            .iter()
+                            .map(|g| g.name.clone())
+                            .collect();
+                        ui.horizontal(|ui| {
+                            ui.label("Through");
+                            egui::ComboBox::from_id_salt("group gateway")
+                                .selected_text(if gateway.is_empty() {
+                                    "Nothing (direct)"
+                                } else {
+                                    gateway.as_str()
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(gateway, String::new(), "Nothing (direct)");
+                                    for name in &names {
+                                        ui.selectable_value(gateway, name.clone(), name);
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button("Apply").clicked() {
+                                let folder = folder.clone();
+                                for s in &mut self.store.sessions {
+                                    if s.is_ssh() && in_group(&s.folder, &folder) {
+                                        s.gateway.clone_from(gateway);
+                                    }
+                                }
+                                self.save();
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
                     }
                     Dialog::GroupLogin {
                         folder,

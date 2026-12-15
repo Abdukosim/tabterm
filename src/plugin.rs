@@ -53,6 +53,7 @@ pub struct Manifest {
 }
 
 pub const LOGIN_SCRIPT: &str = "login-script";
+pub const GATEWAY: &str = "gateway";
 
 /// A value asked for when a session with a login script connects.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -82,6 +83,11 @@ pub struct StepDef {
     pub send: String,
     /// Milliseconds to wait before sending (default 200).
     pub delay_ms: Option<u64>,
+    /// The prompt only counts when the output since the last step also has
+    /// this text (`{id}` is filled in).
+    pub require: String,
+    /// Sent instead of `send` when the output does not have `require`.
+    pub otherwise: String,
     /// Only when another field has a value: `id=value`.
     pub when: String,
     /// The prompt may not appear; skipped when the next one comes first.
@@ -92,6 +98,24 @@ pub struct StepDef {
 pub struct Plugin {
     pub manifest: Manifest,
     pub dir: PathBuf,
+}
+
+/// `text` with `{id}` replaced by the value of that field, in one pass so a
+/// value that looks like `{id}` is not filled again.
+fn fill(text: &str, fields: &[Field], values: &[zeroize::Zeroizing<String>]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').map_or(rest.len(), |c| open + c);
+        let name = &rest[open + 1..close];
+        if let Some(i) = fields.iter().position(|f| f.id == name) {
+            out.push_str(values.get(i).map_or("", |v| v.as_str()));
+        }
+        rest = rest.get(close + 1..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether a condition like `mode=vault` holds; empty always holds.
@@ -140,16 +164,22 @@ impl Plugin {
 
     /// Whether it can run on this system.
     pub fn supported(&self) -> bool {
-        self.is_login_script() || !self.command().program.is_empty()
+        self.is_login_script() || self.is_gateway() || !self.command().program.is_empty()
     }
 
     pub fn is_login_script(&self) -> bool {
         self.manifest.kind == LOGIN_SCRIPT
     }
 
+    /// A gateway: sessions go through a bastion with its own menu. The steps
+    /// may use `{target}` (the host of the session), `{user}` and `{password}`.
+    pub fn is_gateway(&self) -> bool {
+        self.manifest.kind == GATEWAY
+    }
+
     /// Whether it adds an entry to the protocol list of the session window.
     pub fn adds_protocol(&self) -> bool {
-        !self.is_login_script() && self.supported()
+        !self.is_login_script() && !self.is_gateway() && self.supported()
     }
 }
 
@@ -179,6 +209,23 @@ pub fn parse(text: &str) -> Result<Manifest> {
              (and not `ssh` or `serial`)"
         );
     }
+    let mut manifest = manifest;
+    if manifest.kind == GATEWAY {
+        if !manifest.fields.is_empty() {
+            bail!("a gateway has no `fields`: its steps use {{target}}, {{user}} and {{password}}");
+        }
+        let field = |id: &str, secret: bool| Field {
+            id: id.into(),
+            label: id.into(),
+            secret,
+            ..Field::default()
+        };
+        manifest.fields = vec![
+            field("target", false),
+            field("user", false),
+            field("password", true),
+        ];
+    }
     check_script(&manifest)?;
     Ok(manifest)
 }
@@ -186,11 +233,11 @@ pub fn parse(text: &str) -> Result<Manifest> {
 fn check_script(m: &Manifest) -> Result<()> {
     if m.kind.is_empty() {
         if !m.fields.is_empty() || !m.steps.is_empty() {
-            bail!("`fields` and `steps` belong to `kind = \"login-script\"`");
+            bail!("`fields` and `steps` belong to `kind = \"login-script\"` or `\"gateway\"`");
         }
         return Ok(());
     }
-    if m.kind != LOGIN_SCRIPT {
+    if m.kind != LOGIN_SCRIPT && m.kind != GATEWAY {
         bail!("unknown plugin kind `{}`", m.kind);
     }
     if m.fields.len() > 8 {
@@ -252,6 +299,22 @@ fn check_script(m: &Manifest) -> Result<()> {
             }
             rest = &rest[open + close + 1..];
         }
+        for (what, text) in [("require", &step.require), ("otherwise", &step.otherwise)] {
+            let mut rest = text.as_str();
+            if text.chars().count() > 200 || text.chars().any(char::is_control) {
+                bail!("step {n}: `{what}` is too long or has control characters");
+            }
+            while let Some(open) = rest.find('{') {
+                let Some(close) = rest[open..].find('}') else {
+                    bail!("step {n}: `{{` without `}}`");
+                };
+                let name = &rest[open + 1..open + close];
+                if !ids.contains(&name) {
+                    bail!("step {n}: `{{{name}}}` is not a field");
+                }
+                rest = &rest[open + close + 1..];
+            }
+        }
         if step.delay_ms.is_some_and(|d| d > 5000) {
             bail!("step {n}: `delay_ms` is at most 5000");
         }
@@ -283,19 +346,9 @@ impl Plugin {
                     );
                 }
             }
-            // One pass, so a value that looks like `{id}` is not filled again.
-            let mut send = String::new();
-            let mut rest = def.send.as_str();
-            while let Some(open) = rest.find('{') {
-                send.push_str(&rest[..open]);
-                let close = rest[open..].find('}').map_or(rest.len(), |c| open + c);
-                let name = &rest[open + 1..close];
-                if let Some(i) = m.fields.iter().position(|f| f.id == name) {
-                    send.push_str(values.get(i).map_or("", |v| v.as_str()));
-                }
-                rest = rest.get(close + 1..).unwrap_or("");
-            }
-            send.push_str(rest);
+            let send = fill(&def.send, &m.fields, values);
+            let require = fill(&def.require, &m.fields, values);
+            let otherwise = fill(&def.otherwise, &m.fields, values);
             let secret = m.fields.iter().any(|f| {
                 (f.secret || f.source == "keepass-password")
                     && def.send.contains(&format!("{{{}}}", f.id))
@@ -304,6 +357,8 @@ impl Plugin {
                 expect: def.expect.clone(),
                 secret,
                 optional: def.optional,
+                require,
+                otherwise: zeroize::Zeroizing::new(otherwise),
                 send: zeroize::Zeroizing::new(send),
                 delay: std::time::Duration::from_millis(def.delay_ms.unwrap_or(200)),
             });

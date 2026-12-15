@@ -10,7 +10,7 @@ use crate::backup;
 use crate::dialogs::{MIN_PASSWORD, secret};
 use crate::keybind;
 use crate::keystore::KeePass;
-use crate::settings::{Proxy, ProxyKind};
+use crate::settings::{Gateway, Proxy, ProxyKind};
 use crate::theme;
 use crate::vault::Vault;
 
@@ -27,6 +27,8 @@ pub enum Page {
     Logging,
     SshOptions,
     Proxies,
+    /// Gateways from plugins (a bastion with its own menu).
+    Gateways,
     Updates,
     Plugins,
     About,
@@ -72,7 +74,7 @@ const TREE: [Group; 7] = [
 ];
 
 /// The category tree on the left, like the one of PuTTY.
-fn category_tree(ui: &mut egui::Ui, page: &mut Page) {
+fn category_tree(ui: &mut egui::Ui, page: &mut Page, gateways: Option<&str>) {
     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
         for (group, pages) in TREE {
             if pages.len() == 1 {
@@ -82,7 +84,9 @@ fn category_tree(ui: &mut egui::Ui, page: &mut Page) {
                 }
                 continue;
             }
-            let holds = pages.iter().any(|(p, _)| p == page);
+            let extra = gateways.filter(|_| group == "Connection");
+            let holds = pages.iter().any(|(p, _)| p == page)
+                || (extra.is_some() && *page == Page::Gateways);
             egui::CollapsingHeader::new(RichText::new(group).strong())
                 .id_salt(("options group", group))
                 .default_open(true)
@@ -92,6 +96,11 @@ fn category_tree(ui: &mut egui::Ui, page: &mut Page) {
                         if ui.selectable_label(*page == p, name).clicked() {
                             *page = p;
                         }
+                    }
+                    if let Some(name) = extra
+                        && ui.selectable_label(*page == Page::Gateways, name).clicked()
+                    {
+                        *page = Page::Gateways;
                     }
                 });
         }
@@ -130,6 +139,17 @@ struct FileForm {
     failed: bool,
 }
 
+struct GatewayEdit {
+    index: Option<usize>,
+    draft: Gateway,
+    port: String,
+    sftp_port: String,
+    /// A new password to save into KeePass for the gateway.
+    password: Zeroizing<String>,
+    search: String,
+    error: String,
+}
+
 struct ProxyEdit {
     /// `None` for a new proxy.
     index: Option<usize>,
@@ -147,6 +167,8 @@ pub struct OptionsState {
     import: FileForm,
     proxy: Option<ProxyEdit>,
     proxy_selected: Option<usize>,
+    gateway: Option<GatewayEdit>,
+    gateway_selected: Option<usize>,
 }
 
 fn home_file(name: &str) -> String {
@@ -189,6 +211,8 @@ impl OptionsState {
             },
             proxy: None,
             proxy_selected: None,
+            gateway: None,
+            gateway_selected: None,
         }
     }
 }
@@ -394,6 +418,42 @@ fn page_about(ui: &mut egui::Ui) {
     ui.label("License: MIT OR Apache-2.0");
 }
 
+/// A drop-down with the entries of the KeePass database.
+fn entry_picker(
+    ui: &mut egui::Ui,
+    id: &str,
+    entries: &[crate::keystore::Found],
+    value: &mut String,
+    search: &str,
+    none: &str,
+) {
+    let describe = |title: &str, user: &str| {
+        if user.is_empty() {
+            title.to_string()
+        } else {
+            format!("{title} ({user})")
+        }
+    };
+    let current = entries
+        .iter()
+        .find(|e| e.id == *value)
+        .map_or_else(|| none.to_string(), |e| describe(&e.title, &e.user));
+    egui::ComboBox::from_id_salt(id)
+        .width(280.0)
+        .truncate()
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), none);
+            let wanted = search.to_lowercase();
+            for entry in entries {
+                let text = describe(&entry.title, &entry.user);
+                if text.to_lowercase().contains(&wanted) {
+                    ui.selectable_value(value, entry.id.clone(), text);
+                }
+            }
+        });
+}
+
 fn page_title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(18.0).strong());
     ui.add_space(4.0);
@@ -403,6 +463,7 @@ impl App {
     /// Draws the dialog; returns false when it should close.
     pub fn options_ui(&mut self, ui: &mut egui::Ui, state: &mut OptionsState) -> bool {
         let mut keep = true;
+        let gateway_label = self.gateway_label();
         ui.horizontal_top(|ui| {
             egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
@@ -420,7 +481,9 @@ impl App {
                         .min_scrolled_height(400.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.vertical(|ui| category_tree(ui, &mut state.page));
+                            ui.vertical(|ui| {
+                                category_tree(ui, &mut state.page, gateway_label.as_deref())
+                            });
                         });
                 });
             ui.add_space(6.0);
@@ -449,6 +512,11 @@ impl App {
                             Page::Proxies => {
                                 self.page_proxies(ui, &mut state.proxy, &mut state.proxy_selected)
                             }
+                            Page::Gateways => self.page_gateways(
+                                ui,
+                                &mut state.gateway,
+                                &mut state.gateway_selected,
+                            ),
                             Page::Updates => self.page_updates(ui),
                             Page::Plugins => self.page_plugins(ui),
                             Page::About => page_about(ui),
@@ -1860,6 +1928,385 @@ impl App {
                 ui.end_row();
             });
         ui.weak("The proxy password is taken from this KeePass entry.");
+    }
+
+    /// The gateway plugins that are installed and switched on.
+    fn gateway_plugins(&self) -> Vec<&crate::plugin::Plugin> {
+        self.plugins
+            .iter()
+            .filter(|p| {
+                p.is_gateway() && self.settings.plugins_enabled.contains(&p.manifest.protocol)
+            })
+            .collect()
+    }
+
+    /// The name of the gateway page in the tree; none without a gateway plugin.
+    fn gateway_label(&self) -> Option<String> {
+        match self.gateway_plugins().as_slice() {
+            [] => None,
+            [one] => Some(one.label().to_string()),
+            _ => Some("Gateways".to_string()),
+        }
+    }
+
+    fn page_gateways(
+        &mut self,
+        ui: &mut egui::Ui,
+        edit: &mut Option<GatewayEdit>,
+        selected: &mut Option<usize>,
+    ) {
+        let title = self.gateway_label().unwrap_or_else(|| "Gateways".into());
+        page_title(ui, &title);
+        let plugins: Vec<(String, String)> = self
+            .gateway_plugins()
+            .iter()
+            .map(|p| (p.manifest.protocol.clone(), p.label().to_string()))
+            .collect();
+        if plugins.is_empty() {
+            ui.label("No gateway plugin is installed and switched on (Options > Plugins).");
+            return;
+        }
+        ui.label(
+            "A gateway is a bastion server that you log in to first. A session goes \
+             through it when you choose it in the session properties. The login is kept \
+             in KeePass: change the password there once and all sessions follow.",
+        );
+        ui.add_space(6.0);
+        if let Some(form) = edit {
+            if !self.gateway_form(ui, form, &plugins) {
+                *edit = None;
+            }
+            return;
+        }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_min_height(120.0);
+            ui.set_width(ui.available_width());
+            if self.settings.gateways.is_empty() {
+                ui.weak("No servers yet.");
+            }
+            egui::Grid::new("gateway list")
+                .num_columns(3)
+                .striped(true)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    if !self.settings.gateways.is_empty() {
+                        ui.weak("Name");
+                        ui.weak("Type");
+                        ui.weak("Server");
+                        ui.end_row();
+                    }
+                    for (i, gateway) in self.settings.gateways.iter().enumerate() {
+                        if ui
+                            .selectable_label(*selected == Some(i), &gateway.name)
+                            .clicked()
+                        {
+                            *selected = Some(i);
+                        }
+                        let kind = plugins
+                            .iter()
+                            .find(|(id, _)| *id == gateway.plugin)
+                            .map_or(gateway.plugin.as_str(), |(_, l)| l.as_str());
+                        ui.label(kind);
+                        ui.label(format!("{}:{}", gateway.host, gateway.port));
+                        ui.end_row();
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Add…").clicked() {
+                let draft = Gateway {
+                    plugin: plugins[0].0.clone(),
+                    ..Gateway::default()
+                };
+                *edit = Some(GatewayEdit {
+                    index: None,
+                    port: draft.port.to_string(),
+                    sftp_port: draft.sftp_port.to_string(),
+                    draft,
+                    password: Zeroizing::default(),
+                    search: String::new(),
+                    error: String::new(),
+                });
+            }
+            let current = selected.filter(|&i| i < self.settings.gateways.len());
+            if ui
+                .add_enabled(current.is_some(), egui::Button::new("Edit…"))
+                .clicked()
+                && let Some(i) = current
+            {
+                let draft = self.settings.gateways[i].clone();
+                *edit = Some(GatewayEdit {
+                    index: Some(i),
+                    port: draft.port.to_string(),
+                    sftp_port: draft.sftp_port.to_string(),
+                    draft,
+                    password: Zeroizing::default(),
+                    search: String::new(),
+                    error: String::new(),
+                });
+            }
+            if ui
+                .add_enabled(current.is_some(), egui::Button::new("Delete"))
+                .clicked()
+                && let Some(i) = current
+            {
+                let gone = self.settings.gateways.remove(i).name;
+                // Sessions must not go on to connect to a gateway that is gone.
+                for session in &mut self.store.sessions {
+                    if session.gateway == gone {
+                        session.gateway.clear();
+                    }
+                }
+                self.save();
+                self.save_settings();
+                *selected = None;
+            }
+        });
+    }
+
+    /// The form of one gateway. Returns false when it is finished.
+    fn gateway_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        form: &mut GatewayEdit,
+        plugins: &[(String, String)],
+    ) -> bool {
+        let mut keep = true;
+        ui.label(
+            RichText::new(if form.index.is_some() {
+                "Edit Server"
+            } else {
+                "New Server"
+            })
+            .strong(),
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("gateway form")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut form.draft.name).desired_width(280.0));
+                ui.end_row();
+                if plugins.len() > 1 {
+                    ui.label("Type");
+                    let shown = plugins
+                        .iter()
+                        .find(|(id, _)| *id == form.draft.plugin)
+                        .map_or("", |(_, l)| l.as_str());
+                    egui::ComboBox::from_id_salt("gateway type")
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (id, label) in plugins {
+                                ui.selectable_value(&mut form.draft.plugin, id.clone(), label);
+                            }
+                        });
+                    ui.end_row();
+                }
+                ui.label("Address");
+                ui.add(egui::TextEdit::singleline(&mut form.draft.host).desired_width(280.0));
+                ui.end_row();
+                ui.label("Port");
+                ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(80.0));
+                ui.end_row();
+                ui.label("Login");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.draft.user)
+                        .hint_text("or the user of the KeePass entry")
+                        .desired_width(280.0),
+                );
+                ui.end_row();
+            });
+        match &self.keepass {
+            None => {
+                ui.weak(
+                    "Unlock the KeePass database (Credentials) to choose or save the \
+                     password of this server.",
+                );
+            }
+            Some(keepass) => {
+                let entries = keepass.entries();
+                let writable = keepass.writable();
+                egui::Grid::new("gateway password")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Find");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.search)
+                                .hint_text("narrows the lists")
+                                .desired_width(280.0),
+                        );
+                        ui.end_row();
+                        ui.label("KeePass entry");
+                        entry_picker(
+                            ui,
+                            "gateway entry",
+                            &entries,
+                            &mut form.draft.keepass_entry,
+                            &form.search,
+                            "None",
+                        );
+                        ui.end_row();
+                        ui.label("Password");
+                        ui.add_enabled(
+                            writable,
+                            egui::TextEdit::singleline(&mut *form.password)
+                                .password(true)
+                                .hint_text(if form.draft.keepass_entry.is_empty() {
+                                    "type to save it"
+                                } else {
+                                    "leave empty to keep it"
+                                })
+                                .desired_width(280.0),
+                        );
+                        ui.end_row();
+                    });
+            }
+        }
+        ui.add_space(6.0);
+        ui.strong("Files (SFTP)");
+        ui.weak(
+            "Files may use another address, port and login. Leave empty to use the \
+             address and the entry above. In the login, {user} is the user of the \
+             session and {target} its host.",
+        );
+        egui::Grid::new("gateway sftp")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Address");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.draft.sftp_host)
+                        .hint_text("same as above")
+                        .desired_width(280.0),
+                );
+                ui.end_row();
+                ui.label("Port");
+                ui.add(egui::TextEdit::singleline(&mut form.sftp_port).desired_width(80.0));
+                ui.end_row();
+                ui.label("Login");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.draft.sftp_user)
+                        .hint_text("the user of the session")
+                        .desired_width(280.0),
+                );
+                ui.end_row();
+                if let Some(keepass) = &self.keepass {
+                    let entries = keepass.entries();
+                    ui.label("KeePass entry");
+                    entry_picker(
+                        ui,
+                        "gateway sftp entry",
+                        &entries,
+                        &mut form.draft.sftp_entry,
+                        &form.search,
+                        "Same as the server",
+                    );
+                    ui.end_row();
+                }
+            });
+        note(ui, &form.error, true);
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                self.save_gateway(form);
+                if form.error.is_empty() {
+                    keep = false;
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                keep = false;
+            }
+        });
+        keep
+    }
+
+    /// Checks the form, saves a new password into KeePass and the gateway into
+    /// the settings. Leaves `form.error` empty when it worked.
+    fn save_gateway(&mut self, form: &mut GatewayEdit) {
+        form.error.clear();
+        let mut draft = form.draft.clone();
+        draft.name = draft.name.trim().to_string();
+        draft.host = draft.host.trim().to_string();
+        draft.user = draft.user.trim().to_string();
+        draft.sftp_host = draft.sftp_host.trim().to_string();
+        draft.sftp_user = draft.sftp_user.trim().to_string();
+        let taken = self
+            .settings
+            .gateways
+            .iter()
+            .enumerate()
+            .any(|(i, g)| g.name == draft.name && Some(i) != form.index);
+        let ports = (
+            form.port.trim().parse::<u16>(),
+            form.sftp_port.trim().parse::<u16>(),
+        );
+        let problem = if draft.name.is_empty() {
+            Some("Enter a name.".to_string())
+        } else if taken {
+            Some("A server with this name exists.".to_string())
+        } else if draft.host.is_empty() {
+            Some("Enter the address.".to_string())
+        } else if crate::plugin::check_value("The address", &draft.host).is_err()
+            || (!draft.sftp_host.is_empty()
+                && crate::plugin::check_value("The files address", &draft.sftp_host).is_err())
+        {
+            Some("The address has characters that are not allowed.".to_string())
+        } else if draft.user.chars().any(char::is_control)
+            || draft.sftp_user.chars().any(char::is_control)
+        {
+            Some("The login has characters that are not allowed.".to_string())
+        } else {
+            match ports {
+                (Ok(a), Ok(b)) if a > 0 && b > 0 => {
+                    draft.port = a;
+                    draft.sftp_port = b;
+                    None
+                }
+                _ => Some("Ports must be 1-65535.".to_string()),
+            }
+        };
+        if let Some(problem) = problem {
+            form.error = problem;
+            return;
+        }
+        if !form.password.is_empty() {
+            let tag = self.settings.keepass_tag.trim().to_string();
+            let Some(keepass) = self.keepass.as_mut() else {
+                form.error = "Unlock the KeePass database to save the password.".into();
+                return;
+            };
+            let url = format!("ssh://{}:{}", draft.host, draft.port);
+            match keepass.store(
+                &draft.keepass_entry,
+                &draft.name,
+                &draft.user,
+                &url,
+                &form.password,
+                &tag,
+            ) {
+                Ok(id) => draft.keepass_entry = id,
+                Err(e) => {
+                    form.error = format!("{e:#}");
+                    return;
+                }
+            }
+            form.password = Zeroizing::default();
+        }
+        match form.index {
+            Some(i) if i < self.settings.gateways.len() => {
+                let old = self.settings.gateways[i].name.clone();
+                for s in &mut self.store.sessions {
+                    if s.gateway == old {
+                        s.gateway.clone_from(&draft.name);
+                    }
+                }
+                self.save();
+                self.settings.gateways[i] = draft;
+            }
+            _ => self.settings.gateways.push(draft),
+        }
+        self.save_settings();
     }
 
     fn page_updates(&mut self, ui: &mut egui::Ui) {

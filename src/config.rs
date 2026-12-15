@@ -48,6 +48,8 @@ pub struct Session {
     pub script_values: BTreeMap<String, String>,
     /// KeePass entry that gives the login script its user name and password.
     pub script_entry: String,
+    /// Name of the gateway (Options > Connection) the session goes through.
+    pub gateway: String,
     /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
     #[serde(skip)]
     pub proxy_command: String,
@@ -111,6 +113,7 @@ impl Default for Session {
             login_script: String::new(),
             script_values: BTreeMap::new(),
             script_entry: String::new(),
+            gateway: String::new(),
             proxy_command: String::new(),
         }
     }

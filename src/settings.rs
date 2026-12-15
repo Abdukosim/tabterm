@@ -66,6 +66,47 @@ impl Default for Snippet {
     }
 }
 
+/// A gateway (a bastion with its own menu, from a gateway plugin) that
+/// sessions can be reached through.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gateway {
+    pub name: String,
+    /// The `protocol` of the gateway plugin that knows its menu.
+    pub plugin: String,
+    pub host: String,
+    pub port: u16,
+    /// Empty: the user name of the KeePass entry.
+    pub user: String,
+    /// KeePass entry that holds the login (and the password) for the gateway.
+    pub keepass_entry: String,
+    /// Where files are fetched through the gateway; empty: same as `host`.
+    pub sftp_host: String,
+    pub sftp_port: u16,
+    /// Login for files; `{user}` and `{target}` are filled in. Empty: the
+    /// user of the session.
+    pub sftp_user: String,
+    /// Empty: the entry of the gateway.
+    pub sftp_entry: String,
+}
+
+impl Default for Gateway {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            plugin: String::new(),
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            keepass_entry: String::new(),
+            sftp_host: String::new(),
+            sftp_port: 22,
+            sftp_user: String::new(),
+            sftp_entry: String::new(),
+        }
+    }
+}
+
 /// A proxy server that sessions can go through.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -108,6 +149,7 @@ pub struct Settings {
     /// Old key exchange, ciphers and host keys for every session.
     pub legacy_ssh: bool,
     pub proxies: Vec<Proxy>,
+    pub gateways: Vec<Gateway>,
     /// Commands for the Snippets menu. Saved as plain text: no passwords here.
     pub snippets: Vec<Snippet>,
     /// Protocols of the plugins that are switched on.
@@ -152,6 +194,7 @@ impl Default for Settings {
             sidebar_pinned: true,
             legacy_ssh: false,
             proxies: Vec::new(),
+            gateways: Vec::new(),
             snippets: Vec::new(),
             plugins_enabled: Vec::new(),
             local_shell: String::new(),

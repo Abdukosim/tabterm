@@ -27,6 +27,9 @@ pub struct Step {
     pub secret: bool,
     /// May be missing: skipped when the text of the step after it appears.
     pub optional: bool,
+    /// Must also be in the output since the last step, else `otherwise` is sent.
+    pub require: String,
+    pub otherwise: Zeroizing<String>,
 }
 
 pub struct LoginScript {
@@ -125,9 +128,14 @@ impl LoginScript {
         self.skip_optional();
         let expect = self.steps.front()?.expect.to_lowercase();
         if self.tail.to_lowercase().contains(&expect) {
+            let lower = self.tail.to_lowercase();
             // Output after this point belongs to the next step.
             self.tail.clear();
-            return self.steps.pop_front();
+            let mut step = self.steps.pop_front()?;
+            if !step.require.is_empty() && !lower.contains(&step.require.to_lowercase()) {
+                step.send = std::mem::take(&mut step.otherwise);
+            }
+            return Some(step);
         }
         None
     }
@@ -140,11 +148,20 @@ impl LoginScript {
     fn skip_optional(&mut self) {
         loop {
             let tail = self.tail.to_lowercase();
-            let skip = match (self.steps.front(), self.steps.get(1)) {
-                (Some(a), Some(b)) => {
-                    a.optional
-                        && !tail.contains(&a.expect.to_lowercase())
-                        && tail.contains(&b.expect.to_lowercase())
+            let skip = match self.steps.front() {
+                Some(a) if a.optional && !tail.contains(&a.expect.to_lowercase()) => {
+                    // A later prompt came first: up to the first step that must happen.
+                    let mut later = false;
+                    for step in self.steps.iter().skip(1) {
+                        if tail.contains(&step.expect.to_lowercase()) {
+                            later = true;
+                            break;
+                        }
+                        if !step.optional {
+                            break;
+                        }
+                    }
+                    later
                 }
                 _ => false,
             };
@@ -182,6 +199,8 @@ mod tests {
             delay: Duration::ZERO,
             secret: false,
             optional: false,
+            require: String::new(),
+            otherwise: Zeroizing::default(),
         }
     }
 
@@ -230,6 +249,37 @@ mod tests {
         );
         assert_eq!(s.feed(b"Username: ").unwrap().send.as_str(), "root");
         assert_eq!(s.take_skipped(), vec!["select one:".to_string()]);
+    }
+
+    #[test]
+    fn an_account_menu_picks_the_user_or_manual_login() {
+        let menu = |user: &str| {
+            LoginScript::new(
+                vec![
+                    step("select one:", "10.0.0.5"),
+                    Step {
+                        optional: true,
+                        require: user.into(),
+                        otherwise: Zeroizing::new("M".into()),
+                        ..step("select one:", user)
+                    },
+                    step("Username:", "root"),
+                ],
+                Duration::from_secs(60),
+            )
+        };
+        let text =
+            b"Multiple user selection found;\nM <Manual Login>\n1 root (Vault)\nselect one: ";
+        let mut s = menu("root");
+        assert!(s.feed(b"select one: ").is_some());
+        assert_eq!(s.feed(text).unwrap().send.as_str(), "root");
+        let mut s = menu("admin");
+        s.feed(b"select one: ");
+        assert_eq!(s.feed(text).unwrap().send.as_str(), "M");
+        // No menu at all: the step is skipped.
+        let mut s = menu("root");
+        s.feed(b"select one: ");
+        assert_eq!(s.feed(b"Username: ").unwrap().send.as_str(), "root");
     }
 
     #[test]

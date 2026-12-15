@@ -167,6 +167,45 @@ A field or a step with `when = "field_id=value"` is only used when that field
 has that value. A step with `optional = true` may not appear at all: it is
 skipped when the prompt of the step after it comes first.
 
+## Gateways
+
+`kind = "gateway"` is a login script for a bastion server (a PAM) that has a
+menu of its own. Sessions go through it: in the session properties the
+*Through* list names a server from *Options > Connection > <plugin name>*
+(address, port, login and password from KeePass, and a separate address, port
+and login for files). The session itself holds the machine: its host, user and
+KeePass password. A gateway has no `fields`; the steps may use `{target}` (the
+host of the session), `{user}` and `{password}`:
+
+```toml
+kind = "gateway"
+
+[[steps]]
+expect = "select one:"
+send = "{target}"
+
+[[steps]]                    # an account menu that only some machines have
+expect = "select one:"
+require = "{user}"           # the menu must list the user ...
+send = "{user}"
+otherwise = "M"              # ... else this is sent
+optional = true
+
+[[steps]]
+expect = "Username:"
+send = "{user}"
+optional = true
+
+[[steps]]
+expect = "Password:"
+send = "{password}"
+optional = true
+```
+
+Change the password of the gateway once in KeePass and every session follows.
+A group can be sent through a gateway at once: right click it > *Gateway for
+All Sessions...*.
+
 ## When a login script does not work
 
 *View > Connection Log* (or right click a tab) shows what the server printed while connecting and which steps were found. Passwords are never written there. Reconnect, new tabs of the same session and split panes run the script too.

@@ -298,14 +298,27 @@ pub fn merge(
             merged.proxies += 1;
         }
     }
+    for gateway in &theirs.gateways {
+        let safe = [&gateway.host, &gateway.sftp_host]
+            .iter()
+            .all(|h| h.is_empty() || crate::plugin::check_value("host", h).is_ok());
+        if safe
+            && !gateway.host.is_empty()
+            && !settings.gateways.iter().any(|g| g.name == gateway.name)
+        {
+            settings.gateways.push(gateway.clone());
+        }
+    }
     if with_settings {
         let proxies = std::mem::take(&mut settings.proxies);
+        let gateways = std::mem::take(&mut settings.gateways);
         let (database, key_file) = (
             std::mem::take(&mut settings.keepass_database),
             std::mem::take(&mut settings.keepass_key_file),
         );
         *settings = Settings {
             proxies,
+            gateways,
             keepass_database: database,
             keepass_key_file: key_file,
             font_size: theirs.font_size.clamp(8.0, 32.0),

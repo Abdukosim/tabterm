@@ -15,7 +15,7 @@ use crate::offer::Offer;
 use crate::options::{OptionsState, Page};
 use crate::panes::{Dir, Pane, Panes};
 use crate::sessionlog::LogConfig;
-use crate::settings::Settings;
+use crate::settings::{Gateway, Settings};
 use crate::sftp_view::{SftpView, ViewEvent};
 use crate::terminal::Terminal;
 use crate::theme;
@@ -238,6 +238,7 @@ pub enum Action {
     EditFolder(String),
     /// One KeePass login for all sessions of a group.
     GroupLogin(String),
+    GroupGateway(String),
     DeleteFolder(String),
     QuickConnect,
     Import,
@@ -625,11 +626,98 @@ impl App {
             && sessions.any(|s| {
                 !s.keepass_entry.is_empty()
                     || (!s.script_entry.is_empty() && !s.login_script.is_empty())
+                    || self.gateway_needs_keepass(s)
                     || proxy::find(&self.settings.proxies, s)
                         .ok()
                         .flatten()
                         .is_some_and(|p| !p.user.is_empty() && !p.keepass_entry.is_empty())
             })
+    }
+
+    /// A session that names a gateway that cannot be used (removed, or its
+    /// plugin is missing or off). Says so, and the session must not connect
+    /// directly instead.
+    fn gateway_missing(&mut self, session: &Session) -> bool {
+        if session.gateway.is_empty() || !session.is_ssh() || self.gateway_of(session).is_some() {
+            return false;
+        }
+        self.dialog = Some(Dialog::Message(format!(
+            "\"{}\" goes through the gateway \"{}\", which is not available: it was \
+             removed, or its plugin is missing or switched off (Options > Plugins).",
+            session.name, session.gateway
+        )));
+        true
+    }
+
+    /// Whether the gateway of a session has a login kept in KeePass.
+    fn gateway_needs_keepass(&self, session: &Session) -> bool {
+        !session.gateway.is_empty()
+            && self
+                .settings
+                .gateways
+                .iter()
+                .any(|g| g.name == session.gateway && !g.keepass_entry.is_empty())
+    }
+
+    /// The gateway of an SSH session and its plugin, when both exist and the
+    /// plugin is switched on.
+    fn gateway_of(&self, session: &Session) -> Option<(Gateway, crate::plugin::Plugin)> {
+        if !session.is_ssh() || session.gateway.is_empty() {
+            return None;
+        }
+        let gateway = self
+            .settings
+            .gateways
+            .iter()
+            .find(|g| g.name == session.gateway)?;
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.protocol == gateway.plugin && p.is_gateway())
+            .filter(|p| self.settings.plugins_enabled.contains(&p.manifest.protocol))?;
+        Some((gateway.clone(), plugin.clone()))
+    }
+
+    /// The session as it is reached: through its gateway, when it has one.
+    fn routed(&self, session: &Session) -> Session {
+        let Some((gateway, _)) = self.gateway_of(session) else {
+            return session.clone();
+        };
+        let mut routed = session.clone();
+        routed.host = gateway.host;
+        routed.port = gateway.port;
+        routed.user = gateway.user;
+        routed.keepass_entry = gateway.keepass_entry;
+        routed.identity_file.clear();
+        routed.jump_host.clear();
+        routed.login_script.clear();
+        routed.gateway.clear();
+        routed
+    }
+
+    /// The session for the file window: the gateway has its own address.
+    fn routed_files(&self, session: &Session) -> Session {
+        let Some((gateway, _)) = self.gateway_of(session) else {
+            return session.clone();
+        };
+        let user = self.effective(session).map_or(String::new(), |s| s.user);
+        let mut routed = self.routed(session);
+        if !gateway.sftp_host.trim().is_empty() {
+            routed.host = gateway.sftp_host;
+        }
+        routed.port = gateway.sftp_port;
+        if !gateway.sftp_entry.is_empty() {
+            routed.keepass_entry = gateway.sftp_entry;
+        }
+        routed.user = if gateway.sftp_user.trim().is_empty() {
+            user
+        } else {
+            gateway
+                .sftp_user
+                .replace("{user}", &user)
+                .replace("{target}", &session.host)
+        };
+        routed
     }
 
     /// The session as `ssh` should see it, with the program wide options.
@@ -795,18 +883,15 @@ impl App {
         {
             // Reconnect, a new tab of the same session, a split pane.
             let values = self.script_values(session, &plugin);
-            if values
-                .iter()
-                .enumerate()
-                .all(|(i, v)| !v.is_empty() || !plugin.field_active(i, &values))
-            {
+            if Self::script_ready(&plugin, &values) {
                 script = plugin.script(&values).ok();
             }
         }
         if !session.is_ssh() {
             return self.other_shell(session, ctx);
         }
-        let offer = self.offer(session);
+        let routed = self.routed(session);
+        let offer = self.offer(&routed);
         let mut envs = offer.as_ref().map_or(&[][..], Offer::envs).to_vec();
         if session.x11 && cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
             // The usual address of VcXsrv and X410.
@@ -814,7 +899,7 @@ impl App {
         }
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
         let log = self.log_config(session);
-        let terminal = self.effective(session).and_then(|session| {
+        let terminal = self.effective(&routed).and_then(|session| {
             ssh::args(&session)
                 .and_then(|args| {
                     Terminal::spawn_script(
@@ -859,8 +944,12 @@ impl App {
         if !session.is_ssh() {
             return None;
         }
-        let offer = self.offer(session);
-        match self.effective(session) {
+        if self.gateway_missing(session) {
+            return None;
+        }
+        let session = self.routed_files(session);
+        let offer = self.offer(&session);
+        match self.effective(&session) {
             Ok(session) => Some(Content::Files(Box::new(SftpView::open(
                 &session, offer, ctx,
             )))),
@@ -895,6 +984,9 @@ impl App {
 
     /// The login-script plugin of an SSH session, when it is installed and on.
     fn login_script_of(&self, session: &Session) -> Option<crate::plugin::Plugin> {
+        if let Some((_, plugin)) = self.gateway_of(session) {
+            return Some(plugin);
+        }
         if !session.is_ssh() || session.login_script.is_empty() {
             return None;
         }
@@ -912,6 +1004,24 @@ impl App {
         session: &Session,
         plugin: &crate::plugin::Plugin,
     ) -> Vec<Zeroizing<String>> {
+        if plugin.is_gateway() {
+            // The target and the login of the machine itself.
+            let user = self.effective(session).map_or(String::new(), |s| s.user);
+            let password = (!session.keepass_entry.is_empty())
+                .then(|| {
+                    self.keepass
+                        .as_ref()
+                        .and_then(|k| k.password(&session.keepass_entry))
+                })
+                .flatten()
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            return vec![
+                Zeroizing::new(session.host.clone()),
+                Zeroizing::new(user),
+                Zeroizing::new(password),
+            ];
+        }
         let entry = (!session.script_entry.is_empty())
             .then(|| {
                 self.keepass.as_ref().and_then(|k| {
@@ -960,6 +1070,16 @@ impl App {
             .collect()
     }
 
+    /// Whether every value the script needs is known. A gateway can do
+    /// without a password (a vault account needs none).
+    fn script_ready(plugin: &crate::plugin::Plugin, values: &[Zeroizing<String>]) -> bool {
+        values.iter().enumerate().all(|(i, v)| {
+            !v.is_empty()
+                || !plugin.field_active(i, values)
+                || (plugin.is_gateway() && plugin.manifest.fields[i].secret)
+        })
+    }
+
     /// The script, when the session's settings give every value; otherwise
     /// the dialog that asks for the missing ones.
     fn script_or_dialog(
@@ -969,10 +1089,7 @@ impl App {
         then: Vec<Session>,
     ) -> Result<crate::script::LoginScript, Box<Dialog>> {
         let values = self.script_values(&session, plugin);
-        if values
-            .iter()
-            .enumerate()
-            .all(|(i, v)| !v.is_empty() || !plugin.field_active(i, &values))
+        if Self::script_ready(plugin, &values)
             && let Ok(script) = plugin.script(&values)
         {
             return Ok(script);
@@ -1027,6 +1144,9 @@ impl App {
             Action::Connect(sessions) => {
                 let mut sessions = sessions.into_iter();
                 while let Some(session) = sessions.next() {
+                    if self.gateway_missing(&session) {
+                        break;
+                    }
                     if let Some(plugin) = self.login_script_of(&session) {
                         match self.script_or_dialog(session.clone(), &plugin, Vec::new()) {
                             Ok(script) => {
@@ -1099,6 +1219,12 @@ impl App {
                     name: folder.clone(),
                     old: Some(folder),
                     members: Vec::new(),
+                });
+            }
+            Action::GroupGateway(folder) => {
+                self.dialog = Some(Dialog::GroupGateway {
+                    folder,
+                    gateway: String::new(),
                 });
             }
             Action::GroupLogin(folder) => {
