@@ -65,6 +65,12 @@ pub struct Tab {
     pub content: Content,
     /// Tells apart tabs of the same session: 1, 2, 3, ...
     pub number: u32,
+    /// A name the user gave the tab.
+    pub custom: Option<String>,
+    /// Automatic reconnects done since the connection last held.
+    pub retries: u32,
+    /// When the next automatic reconnect is due.
+    pub retry_at: Option<std::time::Instant>,
 }
 
 /// The name a tab has before it is numbered.
@@ -139,10 +145,25 @@ impl Tab {
     }
 
     fn title(&self) -> String {
-        tab_title(&self.session, &self.content)
+        self.custom
+            .clone()
+            .unwrap_or_else(|| tab_title(&self.session, &self.content))
     }
 
     fn status(&self) -> (Color32, String) {
+        if let Some(at) = self.retry_at {
+            let secs = at
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+                + 1;
+            return (
+                Color32::from_rgb(230, 170, 40),
+                format!(
+                    "Connection lost, trying again in {secs} s ({}/{AUTO_TRIES})",
+                    self.retries + 1
+                ),
+            );
+        }
         match &self.content {
             Content::Shell { terminal, .. } => terminal_status(terminal),
             Content::Split(p) => p
@@ -160,6 +181,12 @@ impl Tab {
         }
     }
 }
+
+/// How often a lost connection is tried again, and how long to wait between.
+const AUTO_TRIES: u32 = 5;
+const AUTO_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// A connection that held this long was really lost, not refused.
+const AUTO_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Commands for the panes of the active tab.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,6 +275,10 @@ pub enum Action {
     CloseTab(u64),
     CloseTabs(Vec<u64>),
     Reconnect,
+    /// Asks for a new name for a tab.
+    Rename(u64),
+    /// Opens the properties of the session of a tab.
+    SessionSettings(u64),
     /// Shows what the active tab printed while connecting.
     ShowLog(u64),
     Disconnect,
@@ -307,7 +338,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// A running check for a newer version.
     update_rx: Option<std::sync::mpsc::Receiver<Result<Option<Release>, String>>>,
-    update_manual: bool,
+    update_last: std::time::Instant,
     update_note: String,
     pub update_available: Option<Release>,
     update_hidden: bool,
@@ -358,7 +389,7 @@ impl App {
             quick_host: String::new(),
             dialog: None,
             update_rx: None,
-            update_manual: false,
+            update_last: std::time::Instant::now(),
             update_note: String::new(),
             update_available: None,
             update_hidden: false,
@@ -389,7 +420,7 @@ impl App {
             }
         }
         if app.settings.check_updates {
-            app.start_update_check(&cc.egui_ctx, false);
+            app.start_update_check(&cc.egui_ctx);
         }
         egui_extras::install_image_loaders(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -499,10 +530,70 @@ impl App {
         }
     }
 
-    pub fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+    /// Connects a tab again when its ssh was cut off (exit code 255).
+    fn auto_reconnect(&mut self, ctx: &egui::Context) {
+        if !self.settings.auto_reconnect {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let mut due = None;
+        let mut waiting = false;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            let Content::Shell {
+                terminal: Ok(t), ..
+            } = &tab.content
+            else {
+                tab.retry_at = None;
+                continue;
+            };
+            if !tab.session.is_ssh() {
+                continue;
+            }
+            match t.exit_code() {
+                None => {
+                    if t.age() > std::time::Duration::from_secs(60) {
+                        tab.retries = 0;
+                    }
+                    tab.retry_at = None;
+                }
+                Some(255) => match tab.retry_at {
+                    None if tab.retries < AUTO_TRIES
+                        && (t.age() >= AUTO_MIN_AGE || tab.retries > 0) =>
+                    {
+                        tab.retry_at = Some(now + AUTO_WAIT);
+                        waiting = true;
+                    }
+                    Some(at) if at <= now => due = due.or(Some(i)),
+                    Some(_) => waiting = true,
+                    None => {}
+                },
+                Some(_) => tab.retry_at = None,
+            }
+        }
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        let Some(i) = due else {
+            return;
+        };
+        let locked = self.needs_unlock(std::iter::once(&self.tabs[i].session));
+        if self.dialog.is_some() || locked {
+            // Nobody can answer a question now: ask again a little later.
+            self.tabs[i].retry_at = Some(now + AUTO_WAIT);
+            return;
+        }
+        self.tabs[i].retries += 1;
+        self.tabs[i].retry_at = None;
+        let before = self.active;
+        self.active = i;
+        self.run_now(Action::Reconnect, ctx);
+        self.active = before.min(self.tabs.len().saturating_sub(1));
+    }
+
+    pub fn start_update_check(&mut self, ctx: &egui::Context) {
         if self.update_rx.is_none() {
             self.update_rx = Some(crate::update::check(ctx.clone()));
-            self.update_manual = manual;
+            self.update_last = std::time::Instant::now();
             self.update_note.clear();
         }
     }
@@ -525,9 +616,9 @@ impl App {
                             env!("CARGO_PKG_VERSION")
                         );
                     }
-                    // A silent start-up check stays silent when it fails.
-                    Err(e) if self.update_manual => self.update_note = e,
-                    Err(_) => {}
+                    // A silent check shows nothing on screen, but Options →
+                    // Updates tells why it failed.
+                    Err(e) => self.update_note = format!("The check failed. {e}"),
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -735,6 +826,7 @@ impl App {
             session.user = found.user;
         }
         session.legacy_algorithms |= self.settings.legacy_ssh;
+        session.keepalive = self.settings.keepalive;
         let proxy = proxy::find(&self.settings.proxies, &session).map_err(|e| format!("{e:#}"))?;
         if let Some(proxy) = proxy {
             session.proxy_command = proxy::command(proxy).map_err(|e| format!("{e:#}"))?;
@@ -977,6 +1069,9 @@ impl App {
             session,
             content,
             number,
+            custom: None,
+            retries: 0,
+            retry_at: None,
         });
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
@@ -1179,6 +1274,29 @@ impl App {
                     ..Default::default()
                 };
                 self.dialog = Some(Dialog::edit(None, draft));
+            }
+            Action::Rename(id) => {
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+                    self.dialog = Some(Dialog::Rename {
+                        tab: id,
+                        text: tab.custom.clone().unwrap_or_default(),
+                    });
+                }
+            }
+            Action::SessionSettings(id) => {
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+                    let session = tab.session.clone();
+                    let index = self
+                        .store
+                        .sessions
+                        .iter()
+                        .position(|s| s.name == session.name && s.host == session.host);
+                    self.dialog = Some(match index {
+                        Some(i) => Dialog::edit(Some(i), self.store.sessions[i].clone()),
+                        // Not a saved session (Quick Connect): offer to save it.
+                        None => Dialog::edit(None, session),
+                    });
+                }
             }
             Action::Edit(i) => {
                 if let Some(s) = self.store.sessions.get(i) {
@@ -2208,6 +2326,7 @@ impl App {
             return;
         };
         let id = tab.id;
+        let mut menu = None;
         match &mut tab.content {
             Content::Shell {
                 terminal: Ok(terminal),
@@ -2223,6 +2342,7 @@ impl App {
                 if let Some(text) = output.confirm_paste {
                     self.dialog = Some(Dialog::Paste { tab: id, text });
                 }
+                menu = output.menu;
             }
             Content::Shell {
                 terminal: Err(error),
@@ -2236,6 +2356,7 @@ impl App {
                 if let Some(text) = shown.confirm_paste {
                     self.dialog = Some(Dialog::Paste { tab: id, text });
                 }
+                menu = shown.menu;
             }
             Content::Files(files) => {
                 let event = ui.push_id(id, |ui| files.show(ui, !blocked)).inner;
@@ -2243,6 +2364,15 @@ impl App {
                     actions.push(Action::Connect(vec![tab.session.clone()]));
                 }
             }
+        }
+        match menu {
+            Some(view::Menu::Split(side)) => actions.push(Action::Pane(PaneCmd::Split(side))),
+            Some(view::Menu::ClosePane) => actions.push(Action::Pane(PaneCmd::Close)),
+            Some(view::Menu::Rename) => actions.push(Action::Rename(id)),
+            Some(view::Menu::Settings) => actions.push(Action::SessionSettings(id)),
+            Some(view::Menu::Reconnect) => actions.push(Action::Reconnect),
+            Some(view::Menu::Log) => actions.push(Action::ShowLog(id)),
+            None => {}
         }
     }
 
@@ -2519,6 +2649,7 @@ impl eframe::App for App {
         let view_keys = keybind::ViewKeys {
             copy: keybind::combo(&self.settings.keys, "copy"),
             paste: keybind::combo(&self.settings.keys, "paste"),
+            right_paste: self.settings.right_click_paste,
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, view_keys));
         self.watch_idle(&ctx);
@@ -2529,6 +2660,14 @@ impl eframe::App for App {
         let mut actions = Vec::new();
         self.open_keepass_with_master();
         self.poll_update();
+        self.auto_reconnect(&ctx);
+        // A program left open for days looks again now and then.
+        if self.settings.check_updates
+            && self.update_rx.is_none()
+            && self.update_last.elapsed() > std::time::Duration::from_secs(6 * 3600)
+        {
+            self.start_update_check(&ctx);
+        }
 
         // Background tabs must keep receiving transfer results.
         for tab in &mut self.tabs {

@@ -31,6 +31,8 @@ pub struct Combo {
 pub struct ViewKeys {
     pub copy: Option<Combo>,
     pub paste: Option<Combo>,
+    /// Right click pastes instead of opening the menu.
+    pub right_paste: bool,
 }
 
 impl Combo {

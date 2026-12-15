@@ -70,6 +70,7 @@ pub struct Terminal {
     exit: Arc<Mutex<Option<u32>>>,
     size: Size,
     conn: Arc<Mutex<ConnLog>>,
+    started: std::time::Instant,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -294,6 +295,7 @@ impl Terminal {
             exit,
             size,
             conn,
+            started: std::time::Instant::now(),
         }
     }
 
@@ -316,6 +318,11 @@ impl Terminal {
 
     pub fn exit_code(&self) -> Option<u32> {
         *lock(&self.exit)
+    }
+
+    /// How long this connection has existed.
+    pub fn age(&self) -> std::time::Duration {
+        self.started.elapsed()
     }
 
     pub fn is_running(&self) -> bool {

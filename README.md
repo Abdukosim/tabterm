@@ -42,8 +42,14 @@ bug reports are welcome.
 - Uses the system OpenSSH client, so `~/.ssh/config`, agents, jump hosts and
   host key checking work as usual
 - Imports saved PuTTY sessions (host, port, user, OpenSSH key path)
-- Select to copy, right-click to paste, confirmation for multi-line pastes
-- Optional legacy algorithms per session for old network devices
+- Select to copy; right-click opens a menu (Copy, Paste, split, Rename Tab,
+  Session Settings, Reconnect, Connection Log); middle click and Shift+Insert
+  paste; confirmation for multi-line pastes (Options > Scrolling: right click
+  can paste instead)
+- Optional legacy algorithms per session for old network devices, and an
+  "Extra SSH options" box (`Name=Value` lines) for odd servers
+- Keep-alive probes (default every 30 s) and automatic reconnect of SSH tabs
+  whose connection was lost (Options > Connection > SSH2 Options)
 - No telemetry. The only network request of tabterm itself is the optional
   check for a new version (see below). Passwords are kept only in your KeePass
   database.
@@ -255,7 +261,9 @@ Every session writes a plain-text log (no colours, one timestamp per line) to a 
 ## Updates
 
 At start (switchable) tabterm asks the GitHub releases API for the latest
-version, using the system `curl`, and shows a notice if there is a newer one.
+version, using the system `curl` (on Windows PowerShell is tried next, which
+follows the company proxy), and shows a notice if there is a newer one. It looks
+again every 6 hours and *Check for Updates* shows why a check failed.
 It never downloads or installs anything by itself. *Global Options > Check for
 Updates* has a "Check now" button and the switch.
 

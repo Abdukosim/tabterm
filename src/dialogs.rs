@@ -75,6 +75,11 @@ pub enum Dialog {
         tab: u64,
         text: String,
     },
+    /// A new name for a tab.
+    Rename {
+        tab: u64,
+        text: String,
+    },
     Options(Box<OptionsState>),
     Quit,
     Message(String),
@@ -360,6 +365,21 @@ impl App {
                                 &mut draft.legacy_algorithms,
                                 "Allow legacy algorithms (old switches, less secure)",
                             );
+                            if draft.is_ssh() {
+                                ui.label("Extra SSH options (one Name=Value per line)");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut draft.ssh_options)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("KexAlgorithms=+diffie-hellman-group1-sha1"),
+                                )
+                                .on_hover_text(
+                                    "Passed to ssh as -o options, for old or unusual servers. \
+                                     Options that run programs (ProxyCommand, LocalCommand, ...) \
+                                     are refused.",
+                                );
+                            }
                             ui.checkbox(
                                 &mut draft.x11,
                                 "Forward X11 (run graphical programs through X.Org)",
@@ -666,6 +686,32 @@ impl App {
                                     .and_then(|t| t.content.terminal())
                                 {
                                     view::paste(t, text);
+                                }
+                                keep = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Rename { tab, text } => {
+                        ui.heading("Rename Tab");
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(text)
+                                .hint_text("New name")
+                                .desired_width(260.0),
+                        );
+                        if !edit.has_focus() && !edit.lost_focus() {
+                            edit.request_focus();
+                        }
+                        let enter =
+                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.weak("Empty: use the name of the session again.");
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() || enter {
+                                let name = text.trim().to_string();
+                                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == *tab) {
+                                    t.custom = (!name.is_empty()).then_some(name);
                                 }
                                 keep = false;
                             }

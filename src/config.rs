@@ -50,6 +50,11 @@ pub struct Session {
     pub script_entry: String,
     /// Name of the gateway (Options > Connection) the session goes through.
     pub gateway: String,
+    /// Extra `ssh -o` options, one `Name=Value` per line.
+    pub ssh_options: String,
+    /// Set when connecting: seconds between keep-alive probes (0 = off).
+    #[serde(skip)]
+    pub keepalive: u32,
     /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
     #[serde(skip)]
     pub proxy_command: String,
@@ -114,6 +119,8 @@ impl Default for Session {
             script_values: BTreeMap::new(),
             script_entry: String::new(),
             gateway: String::new(),
+            ssh_options: String::new(),
+            keepalive: 0,
             proxy_command: String::new(),
         }
     }

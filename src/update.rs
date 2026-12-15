@@ -10,7 +10,6 @@ use std::sync::mpsc::{Receiver, channel};
 
 use serde::Deserialize;
 
-const REPO: &str = "Abdukosim/tabterm";
 /// Release pages are only opened under this address.
 const PAGE_PREFIX: &str = "https://github.com/Abdukosim/tabterm/";
 
@@ -65,15 +64,45 @@ pub fn parse(json: &str, current: &str) -> Result<Option<Release>, String> {
     }))
 }
 
-fn fetch() -> Result<String, String> {
+const API: &str = concat!(
+    "https://api.github.com/repos/",
+    "Abdukosim/tabterm",
+    "/releases/latest"
+);
+
+fn run(mut command: Command) -> Result<String, String> {
+    command
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command.output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let err = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        return Err(format!(
+            "exit code {}: {}",
+            output.status.code().unwrap_or(-1),
+            err.chars().take(160).collect::<String>()
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|_| "unexpected answer".into())
+}
+
+fn with_curl() -> Result<String, String> {
     let mut command = Command::new("curl");
     command
         .args([
             "--silent",
+            "--show-error",
             "--fail",
             "--location",
             "--max-time",
-            "15",
+            "20",
             "--proto",
             "=https",
             "--user-agent",
@@ -81,23 +110,38 @@ fn fetch() -> Result<String, String> {
             "--header",
             "Accept: application/vnd.github+json",
         ])
-        .arg(format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
+        .arg(API);
+    run(command)
+}
+
+/// Windows PowerShell follows the system proxy and the company's
+/// certificates, which `curl` does not: the better second try on a work PC.
+#[cfg(windows)]
+fn with_powershell() -> Result<String, String> {
+    let script = format!(
+        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+         $p = [System.Net.WebRequest]::GetSystemWebProxy(); \
+         $p.Credentials = [System.Net.CredentialCache]::DefaultCredentials; \
+         [System.Net.WebRequest]::DefaultWebProxy = $p; \
+         (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Headers @{{'User-Agent'='tabterm/{}'; 'Accept'='application/vnd.github+json'}} -Uri '{API}').Content",
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    run(command)
+}
+
+fn fetch() -> Result<String, String> {
+    let first = with_curl();
+    match first {
+        Ok(text) => Ok(text),
+        #[cfg(windows)]
+        Err(first) => {
+            with_powershell().map_err(|second| format!("curl: {first}; PowerShell: {second}"))
+        }
+        #[cfg(not(windows))]
+        Err(first) => Err(format!("curl: {first}")),
     }
-    let output = command
-        .output()
-        .map_err(|_| "curl is not installed".to_string())?;
-    if !output.status.success() {
-        return Err("no release information (offline, or none published)".into());
-    }
-    String::from_utf8(output.stdout).map_err(|_| "unexpected answer".into())
 }
 
 /// Checks in the background; the answer arrives on the channel.

@@ -51,6 +51,8 @@ pub struct Panes {
 pub struct Shown {
     /// Text that needs confirmation before it is pasted.
     pub confirm_paste: Option<String>,
+    /// A command of the right-click menu.
+    pub menu: Option<view::Menu>,
 }
 
 struct Frame<'a> {
@@ -311,6 +313,9 @@ fn leaf(ui: &mut Ui, pane: &mut Pane, rect: Rect, frame: &mut Frame) {
             }
             if let Some(text) = output.confirm_paste {
                 frame.shown.confirm_paste = Some(text);
+            }
+            if output.menu.is_some() {
+                frame.shown.menu = output.menu;
             }
         }
         Err(error) => {

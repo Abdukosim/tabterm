@@ -1,6 +1,6 @@
 [package]
 name = "tabterm"
-version = "0.6.12"
+version = "0.6.13"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"

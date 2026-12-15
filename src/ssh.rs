@@ -61,6 +61,51 @@ fn supported(kind: &str, wanted: &str) -> String {
         .join(",")
 }
 
+/// Options that could run a program or read another file, which a pasted
+/// session could abuse. Everything else is the user's own choice.
+const FORBIDDEN: [&str; 12] = [
+    "proxycommand",
+    "localcommand",
+    "permitlocalcommand",
+    "knownhostscommand",
+    "remotecommand",
+    "include",
+    "match",
+    "proxyjump",
+    "pkcs11provider",
+    "securitykeyprovider",
+    "xauthlocation",
+    "sendenv",
+];
+
+/// The lines of "Extra SSH options" as `Name=Value` arguments for `-o`.
+pub fn extra_options(text: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.chars().any(char::is_control) {
+            bail!("invalid SSH option: {line:?}");
+        }
+        let (name, value) = line
+            .split_once(['=', ' ', '\t'])
+            .map_or((line, ""), |(n, v)| {
+                (n, v.trim_start_matches(['=', ' ', '\t']))
+            });
+        let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric());
+        if !ok || value.is_empty() {
+            bail!("SSH option must look like Name=Value: {line:?}");
+        }
+        if FORBIDDEN.contains(&name.to_ascii_lowercase().as_str()) {
+            bail!("the SSH option {name} is not allowed here");
+        }
+        out.push(format!("{name}={value}"));
+    }
+    Ok(out)
+}
+
 pub fn args(session: &Session) -> Result<Vec<String>> {
     if session.host.is_empty() {
         bail!("host name is empty");
@@ -90,6 +135,17 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
     }
     if session.x11 {
         args.push(if session.x11_trusted { "-Y" } else { "-X" }.into());
+    }
+    for option in extra_options(&session.ssh_options)? {
+        args.extend(["-o".into(), option]);
+    }
+    if session.keepalive > 0 {
+        args.extend([
+            "-o".into(),
+            format!("ServerAliveInterval={}", session.keepalive),
+            "-o".into(),
+            "ServerAliveCountMax=4".into(),
+        ]);
     }
     if session.legacy_algorithms {
         // `+` appends to the defaults, modern algorithms stay preferred.
@@ -185,6 +241,43 @@ mod tests {
         s.host = "host".into();
         s.user = "-x".into();
         assert!(args(&s).is_err());
+    }
+
+    #[test]
+    fn extra_options_are_checked() {
+        let ok = extra_options(
+            "# comment\nKexAlgorithms=+diffie-hellman-group1-sha1\nCompression yes\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            [
+                "KexAlgorithms=+diffie-hellman-group1-sha1",
+                "Compression=yes"
+            ]
+        );
+        assert!(extra_options("ProxyCommand=calc").is_err());
+        assert!(extra_options("localcommand = calc").is_err());
+        assert!(extra_options("Include=/etc/x").is_err());
+        assert!(extra_options("Compression").is_err());
+        assert!(extra_options("-oFoo=bar").is_err());
+    }
+
+    #[test]
+    fn keepalive_is_added() {
+        let mut s = parse_target("host").unwrap();
+        assert!(
+            !args(&s)
+                .unwrap()
+                .iter()
+                .any(|a| a.starts_with("ServerAlive"))
+        );
+        s.keepalive = 30;
+        assert!(
+            args(&s)
+                .unwrap()
+                .contains(&"ServerAliveInterval=30".to_string())
+        );
     }
 
     #[test]

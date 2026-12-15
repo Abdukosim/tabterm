@@ -1211,6 +1211,18 @@ impl App {
             ui.end_row();
         });
         ui.weak("A new size applies to new tabs. The scroll bar is on the right of the terminal.");
+        ui.add_space(10.0);
+        ui.strong("Mouse");
+        let changed = ui
+            .checkbox(
+                &mut self.settings.right_click_paste,
+                "Right click pastes (instead of opening a menu)",
+            )
+            .changed();
+        ui.weak("Middle click always pastes. Shift+Insert pastes with either setting.");
+        if changed {
+            self.save_settings();
+        }
     }
 
     fn page_plugins(&mut self, ui: &mut egui::Ui) {
@@ -1674,6 +1686,35 @@ impl App {
         );
         ui.weak("A single session can also enable this in its properties.");
         ui.weak("SSH protocol 1 is not supported by OpenSSH any more.");
+        ui.add_space(10.0);
+        ui.strong("Keeping connections alive");
+        let mut changed = changed;
+        ui.horizontal(|ui| {
+            ui.label("Send a keep-alive every");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut self.settings.keepalive)
+                        .range(0..=600)
+                        .suffix(" s"),
+                )
+                .changed();
+            ui.label("(0 = off)");
+        });
+        ui.weak(
+            "Firewalls and bank networks drop idle connections. A probe now and then keeps \
+             them open, and ends a dead one after four missed probes.",
+        );
+        changed |= ui
+            .checkbox(
+                &mut self.settings.auto_reconnect,
+                "Connect again when a connection that worked is lost",
+            )
+            .changed();
+        ui.weak(
+            "Up to 5 tries, 5 seconds apart, for tabs that were connected for at least 20 \
+             seconds. A login script runs again. For a shell that survives a lost \
+             connection, run tmux or screen on the server.",
+        );
         if changed {
             self.save_settings();
         }
@@ -2333,7 +2374,7 @@ impl App {
                 .add_enabled(!busy, egui::Button::new("Check now"))
                 .clicked()
             {
-                self.start_update_check(ui.ctx(), true);
+                self.start_update_check(ui.ctx());
             }
             if busy {
                 ui.spinner();

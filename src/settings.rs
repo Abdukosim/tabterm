@@ -148,6 +148,12 @@ pub struct Settings {
     pub sidebar_pinned: bool,
     /// Old key exchange, ciphers and host keys for every session.
     pub legacy_ssh: bool,
+    /// Seconds between keep-alive probes of SSH sessions (0 = off).
+    pub keepalive: u32,
+    /// Connect again when an SSH connection is lost.
+    pub auto_reconnect: bool,
+    /// Right click pastes instead of opening the menu.
+    pub right_click_paste: bool,
     pub proxies: Vec<Proxy>,
     pub gateways: Vec<Gateway>,
     /// Commands for the Snippets menu. Saved as plain text: no passwords here.
@@ -193,6 +199,9 @@ impl Default for Settings {
             keepass_key_file: String::new(),
             sidebar_pinned: true,
             legacy_ssh: false,
+            keepalive: 30,
+            auto_reconnect: true,
+            right_click_paste: false,
             proxies: Vec::new(),
             gateways: Vec::new(),
             snippets: Vec::new(),

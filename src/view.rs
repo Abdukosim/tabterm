@@ -57,7 +57,20 @@ pub struct ViewState {
     scroll: f32,
 }
 
+/// What the right-click menu asked for besides copying and pasting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    /// `true`: side by side; `false`: one above the other.
+    Split(bool),
+    Rename,
+    Settings,
+    Reconnect,
+    Log,
+    ClosePane,
+}
+
 pub struct Output {
+    pub menu: Option<Menu>,
     /// Multi-line text that needs confirmation before it is sent.
     pub confirm_paste: Option<String>,
     /// The pointer pressed in the terminal: it wants the keyboard.
@@ -77,6 +90,51 @@ pub fn paste(terminal: &Terminal, text: &str) {
     terminal.screen().scroll_display(Scroll::Bottom);
 }
 
+/// The menu of the right mouse button, like the one of Terminator.
+fn context_menu(ui: &mut egui::Ui, selected: Option<String>, output: &mut Output) {
+    // Room around the words, so that they do not touch the edges.
+    ui.spacing_mut().button_padding = Vec2::new(14.0, 5.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.set_min_width(210.0);
+    let selected = selected.filter(|t| !t.is_empty());
+    if ui
+        .add_enabled(selected.is_some(), egui::Button::new("Copy"))
+        .clicked()
+    {
+        if let Some(text) = selected {
+            ui.ctx().copy_text(text);
+        }
+        ui.close();
+    }
+    if ui.button("Paste").clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+        ui.close();
+    }
+    ui.separator();
+    for (text, menu) in [
+        ("Split Horizontally", Menu::Split(false)),
+        ("Split Vertically", Menu::Split(true)),
+        ("Close Pane", Menu::ClosePane),
+    ] {
+        if ui.button(text).clicked() {
+            output.menu = Some(menu);
+            ui.close();
+        }
+    }
+    ui.separator();
+    for (text, menu) in [
+        ("Rename Tab…", Menu::Rename),
+        ("Session Settings…", Menu::Settings),
+        ("Reconnect", Menu::Reconnect),
+        ("Connection Log…", Menu::Log),
+    ] {
+        if ui.button(text).clicked() {
+            output.menu = Some(menu);
+            ui.close();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
@@ -88,6 +146,7 @@ pub fn show(
     blocked: bool,
 ) -> Output {
     let mut output = Output {
+        menu: None,
         confirm_paste: None,
         clicked: false,
     };
@@ -97,6 +156,7 @@ pub fn show(
         .unwrap_or_else(|| crate::keybind::ViewKeys {
             copy: crate::keybind::Combo::parse("ctrl+shift+c"),
             paste: crate::keybind::Combo::parse("ctrl+shift+v"),
+            right_paste: false,
         });
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
@@ -187,9 +247,22 @@ pub fn show(
             ui.ctx().copy_text(text);
         }
     }
-    if response.secondary_clicked() {
+    if response.middle_clicked() {
         response.request_focus();
         ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+    }
+    if response.secondary_clicked() {
+        response.request_focus();
+    }
+    if view_keys.right_paste {
+        if response.secondary_clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
+    } else {
+        let selected = terminal.screen().selection_to_string();
+        response.context_menu(|ui| {
+            context_menu(ui, selected, &mut output);
+        });
     }
 
     // Wheel: scrollback, or arrow keys inside full screen programs.
