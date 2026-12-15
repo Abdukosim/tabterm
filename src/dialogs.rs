@@ -815,11 +815,32 @@ impl App {
                         ui.heading(found.manifest.name.as_str());
                         ui.label(format!("Connecting to {}", session.name));
                         let mut enter = false;
+                        let active: Vec<bool> = (0..values.len())
+                            .map(|i| found.field_active(i, values))
+                            .collect();
                         egui::Grid::new("script values")
                             .num_columns(2)
                             .show(ui, |ui| {
                                 for (i, field) in found.manifest.fields.iter().enumerate() {
+                                    if !active[i] {
+                                        continue;
+                                    }
                                     ui.label(field.label_or_id());
+                                    if !field.options.is_empty() {
+                                        egui::ComboBox::from_id_salt(("script option", i))
+                                            .selected_text(values[i].as_str())
+                                            .show_ui(ui, |ui| {
+                                                for option in &field.options {
+                                                    ui.selectable_value(
+                                                        &mut *values[i],
+                                                        option.clone(),
+                                                        option,
+                                                    );
+                                                }
+                                            });
+                                        ui.end_row();
+                                        continue;
+                                    }
                                     let edit = ui.add(
                                         egui::TextEdit::singleline(&mut *values[i])
                                             .password(field.secret)
@@ -988,28 +1009,62 @@ impl App {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.strong(format!("{} settings", plugin.label()));
+            // The values as they stand, to tell which fields apply.
+            let mut now: Vec<Zeroizing<String>> = plugin
+                .manifest
+                .fields
+                .iter()
+                .map(|f| {
+                    let saved = draft.script_values.get(&f.id).cloned();
+                    Zeroizing::new(if f.options.is_empty() {
+                        saved.unwrap_or_else(|| f.default.clone())
+                    } else {
+                        saved
+                            .filter(|v| f.options.contains(v))
+                            .or_else(|| Some(f.default.clone()).filter(|d| f.options.contains(d)))
+                            .or_else(|| f.options.first().cloned())
+                            .unwrap_or_default()
+                    })
+                })
+                .collect();
+            let mut keepass_used = false;
             egui::Grid::new("script settings")
                 .num_columns(2)
                 .show(ui, |ui| {
-                    for f in &plugin.manifest.fields {
-                        if f.secret || !f.source.is_empty() {
+                    for (i, f) in plugin.manifest.fields.iter().enumerate() {
+                        if !plugin.field_active(i, &now) {
+                            continue;
+                        }
+                        if f.source.starts_with("keepass-") {
+                            keepass_used = true;
+                            continue;
+                        }
+                        if f.secret {
                             continue;
                         }
                         ui.label(f.label_or_id());
-                        let mut value = draft
-                            .script_values
-                            .get(&f.id)
-                            .cloned()
-                            .unwrap_or_else(|| f.default.clone());
-                        if ui
-                            .add(egui::TextEdit::singleline(&mut value).desired_width(240.0))
-                            .changed()
-                        {
-                            draft.script_values.insert(f.id.clone(), value);
+                        let mut value = now[i].to_string();
+                        let changed = if f.options.is_empty() {
+                            ui.add(egui::TextEdit::singleline(&mut value).desired_width(240.0))
+                                .changed()
+                        } else {
+                            let before = value.clone();
+                            egui::ComboBox::from_id_salt(("script option", i))
+                                .selected_text(value.as_str())
+                                .show_ui(ui, |ui| {
+                                    for option in &f.options {
+                                        ui.selectable_value(&mut value, option.clone(), option);
+                                    }
+                                });
+                            value != before
+                        };
+                        if changed {
+                            draft.script_values.insert(f.id.clone(), value.clone());
+                            *now[i] = value;
                         }
                         ui.end_row();
                     }
-                    if plugin.uses_keepass() {
+                    if keepass_used {
                         ui.label("Login");
                         match &self.keepass {
                             Some(keepass) => {
@@ -1064,7 +1119,7 @@ impl App {
                         ui.end_row();
                     }
                 });
-            if plugin.uses_keepass() {
+            if keepass_used {
                 ui.weak(
                     "The user name and password come from this KeePass entry when \
                      connecting. Change the password there once.",

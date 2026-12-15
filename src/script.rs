@@ -25,6 +25,8 @@ pub struct Step {
     pub delay: Duration,
     /// The text is a password: it is never written to the connection log.
     pub secret: bool,
+    /// May be missing: skipped when the text of the step after it appears.
+    pub optional: bool,
 }
 
 pub struct LoginScript {
@@ -32,6 +34,7 @@ pub struct LoginScript {
     tail: String,
     deadline: Instant,
     cleaner: Cleaner,
+    skipped: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,7 @@ impl LoginScript {
             tail: String::new(),
             deadline: Instant::now() + timeout,
             cleaner: Cleaner::default(),
+            skipped: Vec::new(),
         }
     }
 
@@ -118,6 +122,7 @@ impl LoginScript {
             return None;
         }
         self.append(bytes);
+        self.skip_optional();
         let expect = self.steps.front()?.expect.to_lowercase();
         if self.tail.to_lowercase().contains(&expect) {
             // Output after this point belongs to the next step.
@@ -125,6 +130,31 @@ impl LoginScript {
             return self.steps.pop_front();
         }
         None
+    }
+
+    /// Steps that were skipped since the last call, for the log.
+    pub fn take_skipped(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.skipped)
+    }
+
+    fn skip_optional(&mut self) {
+        loop {
+            let tail = self.tail.to_lowercase();
+            let skip = match (self.steps.front(), self.steps.get(1)) {
+                (Some(a), Some(b)) => {
+                    a.optional
+                        && !tail.contains(&a.expect.to_lowercase())
+                        && tail.contains(&b.expect.to_lowercase())
+                }
+                _ => false,
+            };
+            if !skip {
+                break;
+            }
+            if let Some(step) = self.steps.pop_front() {
+                self.skipped.push(step.expect);
+            }
+        }
     }
 
     fn append(&mut self, bytes: &[u8]) {
@@ -151,6 +181,7 @@ mod tests {
             send: Zeroizing::new(send.into()),
             delay: Duration::ZERO,
             secret: false,
+            optional: false,
         }
     }
 
@@ -183,6 +214,22 @@ mod tests {
         assert!(s.feed(b"user@bastion's password: ").is_none());
         assert!(s.feed(b"Username: Password: ").is_none());
         assert!(s.feed(b"select one: ").is_some());
+    }
+
+    #[test]
+    fn a_missing_optional_step_is_skipped() {
+        let mut s = LoginScript::new(
+            vec![
+                Step {
+                    optional: true,
+                    ..step("select one:", "M")
+                },
+                step("Username:", "root"),
+            ],
+            Duration::from_secs(60),
+        );
+        assert_eq!(s.feed(b"Username: ").unwrap().send.as_str(), "root");
+        assert_eq!(s.take_skipped(), vec!["select one:".to_string()]);
     }
 
     #[test]

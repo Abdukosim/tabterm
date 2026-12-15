@@ -242,7 +242,12 @@ impl Terminal {
                         }
                         parser.advance(&mut *lock(&screen), &buffer[..n]);
                         if let Some(running) = &mut script {
-                            if let Some(step) = running.feed(&buffer[..n]) {
+                            let next = running.feed(&buffer[..n]);
+                            for skipped in running.take_skipped() {
+                                lock(&record)
+                                    .event(&format!("\"{skipped}\" did not appear, skipped"));
+                            }
+                            if let Some(step) = next {
                                 lock(&record).event(&format!(
                                     "found \"{}\", sending {}",
                                     step.expect,

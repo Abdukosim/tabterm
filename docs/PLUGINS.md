@@ -160,6 +160,13 @@ ends or after `timeout_secs`. Values that are not secret are remembered until
 tabterm closes. A script cannot run programs: it only types into the one tab it
 belongs to. Plugin ids must not be `ssh`, `serial` or `local`.
 
+### Choices and optional steps
+
+A field with `options = ["a", "b"]` is a drop-down (the first is the default).
+A field or a step with `when = "field_id=value"` is only used when that field
+has that value. A step with `optional = true` may not appear at all: it is
+skipped when the prompt of the step after it comes first.
+
 ## When a login script does not work
 
 *View > Connection Log* (or right click a tab) shows what the server printed while connecting and which steps were found. Passwords are never written there. Reconnect, new tabs of the same session and split panes run the script too.

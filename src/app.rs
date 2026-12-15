@@ -795,7 +795,11 @@ impl App {
         {
             // Reconnect, a new tab of the same session, a split pane.
             let values = self.script_values(session, &plugin);
-            if values.iter().all(|v| !v.is_empty()) {
+            if values
+                .iter()
+                .enumerate()
+                .all(|(i, v)| !v.is_empty() || !plugin.field_active(i, &values))
+            {
                 script = plugin.script(&values).ok();
             }
         }
@@ -942,11 +946,16 @@ impl App {
                         })
                         .flatten()
                 });
-                Zeroizing::new(
+                let value = value.filter(|v| !v.is_empty());
+                Zeroizing::new(if f.options.is_empty() {
+                    value.unwrap_or_else(|| f.default.clone())
+                } else {
                     value
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or_else(|| f.default.clone()),
-                )
+                        .filter(|v| f.options.contains(v))
+                        .or_else(|| Some(f.default.clone()).filter(|d| f.options.contains(d)))
+                        .or_else(|| f.options.first().cloned())
+                        .unwrap_or_default()
+                })
             })
             .collect()
     }
@@ -960,7 +969,10 @@ impl App {
         then: Vec<Session>,
     ) -> Result<crate::script::LoginScript, Box<Dialog>> {
         let values = self.script_values(&session, plugin);
-        if values.iter().all(|v| !v.is_empty())
+        if values
+            .iter()
+            .enumerate()
+            .all(|(i, v)| !v.is_empty() || !plugin.field_active(i, &values))
             && let Ok(script) = plugin.script(&values)
         {
             return Ok(script);

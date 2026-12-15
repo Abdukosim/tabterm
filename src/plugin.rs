@@ -67,6 +67,10 @@ pub struct Field {
     /// `keepass-user` or `keepass-password`: filled from the KeePass entry
     /// chosen in the session, so nothing is typed or saved here.
     pub source: String,
+    /// A list to choose from instead of free text; the first is the default.
+    pub options: Vec<String>,
+    /// Only used when another field has a value: `id=value`.
+    pub when: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -78,6 +82,10 @@ pub struct StepDef {
     pub send: String,
     /// Milliseconds to wait before sending (default 200).
     pub delay_ms: Option<u64>,
+    /// Only when another field has a value: `id=value`.
+    pub when: String,
+    /// The prompt may not appear; skipped when the next one comes first.
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,13 +94,25 @@ pub struct Plugin {
     pub dir: PathBuf,
 }
 
+/// Whether a condition like `mode=vault` holds; empty always holds.
+fn holds(cond: &str, fields: &[Field], values: &[zeroize::Zeroizing<String>]) -> bool {
+    let Some((id, want)) = cond.split_once('=') else {
+        return true;
+    };
+    fields
+        .iter()
+        .position(|f| f.id == id.trim())
+        .and_then(|i| values.get(i))
+        .is_some_and(|v| v.as_str() == want.trim())
+}
+
 impl Plugin {
-    /// Whether a field is taken from a KeePass entry.
-    pub fn uses_keepass(&self) -> bool {
+    /// Whether field `i` is used with these values.
+    pub fn field_active(&self, i: usize, values: &[zeroize::Zeroizing<String>]) -> bool {
         self.manifest
             .fields
-            .iter()
-            .any(|f| f.source.starts_with("keepass-"))
+            .get(i)
+            .is_none_or(|f| holds(&f.when, &self.manifest.fields, values))
     }
 
     pub fn label(&self) -> &str {
@@ -193,6 +213,25 @@ fn check_script(m: &Manifest) -> Result<()> {
             bail!("field id `{}` is used twice", f.id);
         }
         ids.push(&f.id);
+        if f.options.len() > 8 {
+            bail!("field `{}`: at most 8 options", f.id);
+        }
+    }
+    for cond in m
+        .fields
+        .iter()
+        .map(|f| &f.when)
+        .chain(m.steps.iter().map(|d| &d.when))
+    {
+        if cond.is_empty() {
+            continue;
+        }
+        let known = cond
+            .split_once('=')
+            .is_some_and(|(id, _)| ids.contains(&id.trim()));
+        if !known {
+            bail!("`when = \"{cond}\"`: use `field_id=value` with an existing field");
+        }
     }
     for (n, step) in m.steps.iter().enumerate() {
         let n = n + 1;
@@ -233,6 +272,9 @@ impl Plugin {
         let m = &self.manifest;
         let mut steps = Vec::new();
         for def in &m.steps {
+            if !holds(&def.when, &m.fields, values) {
+                continue;
+            }
             for (field, value) in m.fields.iter().zip(values) {
                 if value.chars().any(char::is_control) {
                     bail!(
@@ -261,6 +303,7 @@ impl Plugin {
             steps.push(Step {
                 expect: def.expect.clone(),
                 secret,
+                optional: def.optional,
                 send: zeroize::Zeroizing::new(send),
                 delay: std::time::Duration::from_millis(def.delay_ms.unwrap_or(200)),
             });
