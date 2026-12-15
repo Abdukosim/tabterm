@@ -136,6 +136,25 @@ send = "{pass}"
 delay_ms = 300               # optional, default 200
 ```
 
+When a script is chosen under *After login* in the session window, a settings
+box appears there: plain fields (like the target) are saved with the session,
+and no window is shown when connecting. A field can take its value from a
+KeePass entry chosen in that box, so nothing is typed or saved:
+
+```toml
+[[fields]]
+id = "login"
+source = "keepass-user"      # the entry's user name
+
+[[fields]]
+id = "pass"
+secret = true
+source = "keepass-password"  # the entry's password, kept in memory only
+```
+
+If a value is missing (for example a secret field with no `source`), the
+window asks for it when connecting, as before.
+
 Values typed in the window live only in memory and are wiped when the script
 ends or after `timeout_secs`. Values that are not secret are remembered until
 tabterm closes. A script cannot run programs: it only types into the one tab it

@@ -44,6 +44,10 @@ pub struct Session {
     pub flow: String,
     /// SSH: the login-script plugin that answers prompts after connecting.
     pub login_script: String,
+    /// Settings of that login script: the values that are not secret.
+    pub script_values: BTreeMap<String, String>,
+    /// KeePass entry that gives the login script its user name and password.
+    pub script_entry: String,
     /// Set when connecting: the `ProxyCommand` for `proxy`. Never saved.
     #[serde(skip)]
     pub proxy_command: String,
@@ -105,6 +109,8 @@ impl Default for Session {
             stop_bits: 1,
             flow: "none".into(),
             login_script: String::new(),
+            script_values: BTreeMap::new(),
+            script_entry: String::new(),
             proxy_command: String::new(),
         }
     }

@@ -64,6 +64,9 @@ pub struct Field {
     pub default: String,
     /// Hidden while typing. Never saved, never logged.
     pub secret: bool,
+    /// `keepass-user` or `keepass-password`: filled from the KeePass entry
+    /// chosen in the session, so nothing is typed or saved here.
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -84,6 +87,14 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    /// Whether a field is taken from a KeePass entry.
+    pub fn uses_keepass(&self) -> bool {
+        self.manifest
+            .fields
+            .iter()
+            .any(|f| f.source.starts_with("keepass-"))
+    }
+
     pub fn label(&self) -> &str {
         if self.manifest.label.is_empty() {
             &self.manifest.protocol

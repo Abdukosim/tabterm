@@ -622,6 +622,7 @@ impl App {
             && !self.settings.keepass_database.is_empty()
             && sessions.any(|s| {
                 !s.keepass_entry.is_empty()
+                    || (!s.script_entry.is_empty() && !s.login_script.is_empty())
                     || proxy::find(&self.settings.proxies, s)
                         .ok()
                         .flatten()
@@ -888,33 +889,77 @@ impl App {
             .cloned()
     }
 
-    fn script_dialog(
+    /// The values of a login script for one session: saved settings, and the
+    /// user name and password of the KeePass entry. Empty where unknown.
+    fn script_values(
         &self,
-        session: Session,
+        session: &Session,
         plugin: &crate::plugin::Plugin,
-        then: Vec<Session>,
-    ) -> Dialog {
-        let values = plugin
+    ) -> Vec<Zeroizing<String>> {
+        let entry = (!session.script_entry.is_empty())
+            .then(|| {
+                self.keepass.as_ref().and_then(|k| {
+                    let found = k
+                        .entries()
+                        .into_iter()
+                        .find(|e| e.id == session.script_entry);
+                    found.map(|f| (f.user, k.password(&session.script_entry)))
+                })
+            })
+            .flatten();
+        plugin
             .manifest
             .fields
             .iter()
             .map(|f| {
-                let last = (!f.secret)
-                    .then(|| {
-                        self.script_last
-                            .get(&format!("{}/{}", plugin.manifest.protocol, f.id))
-                    })
-                    .flatten();
-                Zeroizing::new(last.cloned().unwrap_or_else(|| f.default.clone()))
+                let value = match f.source.as_str() {
+                    "keepass-user" => entry.as_ref().map(|(u, _)| u.clone()),
+                    "keepass-password" => entry
+                        .as_ref()
+                        .and_then(|(_, p)| p.as_ref().map(|p| p.to_string())),
+                    _ => None,
+                };
+                let value = value.or_else(|| {
+                    (!f.secret && f.source.is_empty())
+                        .then(|| {
+                            session.script_values.get(&f.id).cloned().or_else(|| {
+                                self.script_last
+                                    .get(&format!("{}/{}", plugin.manifest.protocol, f.id))
+                                    .cloned()
+                            })
+                        })
+                        .flatten()
+                });
+                Zeroizing::new(
+                    value
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| f.default.clone()),
+                )
             })
-            .collect();
-        Dialog::Script {
+            .collect()
+    }
+
+    /// The script, when the session's settings give every value; otherwise
+    /// the dialog that asks for the missing ones.
+    fn script_or_dialog(
+        &self,
+        session: Session,
+        plugin: &crate::plugin::Plugin,
+        then: Vec<Session>,
+    ) -> Result<crate::script::LoginScript, Box<Dialog>> {
+        let values = self.script_values(&session, plugin);
+        if values.iter().all(|v| !v.is_empty())
+            && let Ok(script) = plugin.script(&values)
+        {
+            return Ok(script);
+        }
+        Err(Box::new(Dialog::Script {
             session,
             plugin: plugin.manifest.protocol.clone(),
             values,
             then,
             error: String::new(),
-        }
+        }))
     }
 
     pub fn connect(&mut self, session: Session, ctx: &egui::Context) {
@@ -959,10 +1004,22 @@ impl App {
                 let mut sessions = sessions.into_iter();
                 while let Some(session) = sessions.next() {
                     if let Some(plugin) = self.login_script_of(&session) {
-                        // Ask for its values first; the rest follow after that.
-                        self.dialog =
-                            Some(self.script_dialog(session, &plugin, sessions.collect()));
-                        break;
+                        match self.script_or_dialog(session.clone(), &plugin, Vec::new()) {
+                            Ok(script) => {
+                                self.pending_script = Some(script);
+                                self.connect(session, ctx);
+                                self.pending_script = None;
+                            }
+                            Err(mut dialog) => {
+                                // Ask for the missing values; the rest follow after that.
+                                if let Dialog::Script { then, .. } = &mut *dialog {
+                                    *then = sessions.collect();
+                                }
+                                self.dialog = Some(*dialog);
+                                break;
+                            }
+                        }
+                        continue;
                     }
                     self.connect(session, ctx);
                 }

@@ -274,6 +274,7 @@ impl App {
                                         }
                                     });
                             });
+                            self.script_settings(ui, draft);
                         }
                         if ssh {
                             ui.horizontal(|ui| {
@@ -945,6 +946,104 @@ impl App {
     }
 
     /// Port, speed and framing of a serial session.
+    /// The settings of the login script chosen for a session, shown under
+    /// "After login": the values to type and the KeePass entry for the login.
+    fn script_settings(&self, ui: &mut egui::Ui, draft: &mut Session) {
+        let Some(plugin) = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.protocol == draft.login_script && p.is_login_script())
+        else {
+            return;
+        };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(format!("{} settings", plugin.label()));
+            egui::Grid::new("script settings")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for f in &plugin.manifest.fields {
+                        if f.secret || !f.source.is_empty() {
+                            continue;
+                        }
+                        ui.label(f.label_or_id());
+                        let mut value = draft
+                            .script_values
+                            .get(&f.id)
+                            .cloned()
+                            .unwrap_or_else(|| f.default.clone());
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut value).desired_width(240.0))
+                            .changed()
+                        {
+                            draft.script_values.insert(f.id.clone(), value);
+                        }
+                        ui.end_row();
+                    }
+                    if plugin.uses_keepass() {
+                        ui.label("Login");
+                        match &self.keepass {
+                            Some(keepass) => {
+                                let entries = keepass.entries();
+                                let shown = if draft.script_entry.is_empty() {
+                                    "Choose a login".to_string()
+                                } else {
+                                    entries
+                                        .iter()
+                                        .find(|e| e.id == draft.script_entry)
+                                        .map_or("Missing entry".to_string(), |e| {
+                                            format!("{} ({})", e.title, e.user)
+                                        })
+                                };
+                                egui::ComboBox::from_id_salt("script entry")
+                                    .width(240.0)
+                                    .truncate()
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        let key = egui::Id::NULL.with("script entry filter");
+                                        let mut filter: String = ui
+                                            .data_mut(|d| d.get_temp::<String>(key))
+                                            .unwrap_or_default();
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut filter)
+                                                .hint_text("find")
+                                                .desired_width(220.0),
+                                        );
+                                        let wanted = filter.to_lowercase();
+                                        ui.data_mut(|d| d.insert_temp(key, filter));
+                                        ui.selectable_value(
+                                            &mut draft.script_entry,
+                                            String::new(),
+                                            "None",
+                                        );
+                                        for e in &entries {
+                                            let text = format!("{} ({})", e.title, e.user);
+                                            if text.to_lowercase().contains(&wanted) {
+                                                ui.selectable_value(
+                                                    &mut draft.script_entry,
+                                                    e.id.clone(),
+                                                    text,
+                                                );
+                                            }
+                                        }
+                                    });
+                            }
+                            None => {
+                                ui.weak("Unlock KeePass below to choose it.");
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            if plugin.uses_keepass() {
+                ui.weak(
+                    "The user name and password come from this KeePass entry when \
+                     connecting. Change the password there once.",
+                );
+            }
+        });
+    }
+
     fn serial_fields(&mut self, ui: &mut egui::Ui, draft: &mut Session) {
         egui::Grid::new("serial fields")
             .num_columns(2)
