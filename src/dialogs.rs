@@ -73,6 +73,11 @@ pub enum Dialog {
     Options(Box<OptionsState>),
     Quit,
     Message(String),
+    /// What a connection printed while it was made.
+    Log {
+        title: String,
+        text: String,
+    },
     About,
 }
 
@@ -629,6 +634,30 @@ impl App {
                                 keep = false;
                             }
                             if ui.button("Cancel").clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Log { title, text } => {
+                        ui.strong(format!("Connection log: {title}"));
+                        ui.weak("Passwords are not written here.");
+                        egui::ScrollArea::both()
+                            .max_height(380.0)
+                            .max_width(640.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut text.as_str())
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(16),
+                                );
+                            });
+                        ui.horizontal(|ui| {
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(text.clone());
+                            }
+                            if ui.button("Close").clicked() {
                                 keep = false;
                             }
                         });

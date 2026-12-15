@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::connlog::ConnLog;
 use crate::script::LoginScript;
 use crate::serial::SerialLine;
 use crate::sessionlog::{LogConfig, Logger};
@@ -68,6 +69,7 @@ pub struct Terminal {
     stop: Arc<AtomicBool>,
     exit: Arc<Mutex<Option<u32>>>,
     size: Size,
+    conn: Arc<Mutex<ConnLog>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -114,6 +116,9 @@ impl Terminal {
         let reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
         let exit = Arc::new(Mutex::new(None));
+        let first = script
+            .as_ref()
+            .and_then(|s| s.expected().map(str::to_string));
         let terminal = Self::assemble(
             reader,
             writer,
@@ -127,9 +132,15 @@ impl Terminal {
             ctx.clone(),
         );
 
+        terminal.note(&format!("started: {program} {}", args.join(" ")));
+        if let Some(first) = first {
+            terminal.note(&format!("login script: waiting for \"{first}\""));
+        }
+        let record = terminal.conn.clone();
         // The reader does not always see EOF on Windows, so wait separately.
         std::thread::spawn(move || {
             let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
+            lock(&record).event(&format!("the program ended with code {code}"));
             *lock(&exit) = Some(code);
             ctx.request_repaint();
         });
@@ -203,6 +214,8 @@ impl Terminal {
         let status = exit.clone();
         let halt = stop.clone();
         let answers = input.clone();
+        let conn = Arc::new(Mutex::new(ConnLog::new()));
+        let record = conn.clone();
         std::thread::spawn(move || {
             let mut parser: Processor = Processor::new();
             let mut logger = log.map(Logger::new);
@@ -223,18 +236,36 @@ impl Terminal {
                     }
                     Err(_) => break,
                     Ok(n) => {
+                        lock(&record).output(&buffer[..n]);
                         if let Some(logger) = &mut logger {
                             logger.feed(&buffer[..n]);
                         }
                         parser.advance(&mut *lock(&screen), &buffer[..n]);
                         if let Some(running) = &mut script {
                             if let Some(step) = running.feed(&buffer[..n]) {
+                                lock(&record).event(&format!(
+                                    "found \"{}\", sending {}",
+                                    step.expect,
+                                    if step.secret {
+                                        "(hidden)".to_string()
+                                    } else {
+                                        format!("\"{}\"", step.send.as_str())
+                                    }
+                                ));
                                 std::thread::sleep(step.delay);
                                 let mut line = step.send.as_bytes().to_vec();
                                 line.push(b'\r');
                                 let _ = answers.send(line);
                             }
                             if running.is_over() {
+                                lock(&record).event(match running.expected() {
+                                    Some(_) => "the login script ran out of time",
+                                    None => "the login script is finished",
+                                });
+                                if let Some(wanted) = running.expected() {
+                                    lock(&record)
+                                        .event(&format!("it was waiting for \"{wanted}\""));
+                                }
                                 script = None;
                             }
                         }
@@ -242,6 +273,7 @@ impl Terminal {
                     }
                 }
             }
+            lock(&record).event("the connection closed");
             if serial {
                 *lock(&status) = Some(0);
                 ctx.request_repaint();
@@ -256,7 +288,17 @@ impl Terminal {
             stop,
             exit,
             size,
+            conn,
         }
+    }
+
+    /// What the connection printed so far, for the connection log.
+    pub fn connection_log(&self) -> String {
+        lock(&self.conn).text()
+    }
+
+    pub fn note(&self, line: &str) {
+        lock(&self.conn).event(line);
     }
 
     pub fn screen(&self) -> MutexGuard<'_, Term<Listener>> {

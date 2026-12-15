@@ -159,3 +159,7 @@ Values typed in the window live only in memory and are wiped when the script
 ends or after `timeout_secs`. Values that are not secret are remembered until
 tabterm closes. A script cannot run programs: it only types into the one tab it
 belongs to. Plugin ids must not be `ssh`, `serial` or `local`.
+
+## When a login script does not work
+
+*View > Connection Log* (or right click a tab) shows what the server printed while connecting and which steps were found. Passwords are never written there. Reconnect, new tabs of the same session and split panes run the script too.

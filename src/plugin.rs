@@ -254,8 +254,13 @@ impl Plugin {
                 rest = rest.get(close + 1..).unwrap_or("");
             }
             send.push_str(rest);
+            let secret = m.fields.iter().any(|f| {
+                (f.secret || f.source == "keepass-password")
+                    && def.send.contains(&format!("{{{}}}", f.id))
+            });
             steps.push(Step {
                 expect: def.expect.clone(),
+                secret,
                 send: zeroize::Zeroizing::new(send),
                 delay: std::time::Duration::from_millis(def.delay_ms.unwrap_or(200)),
             });

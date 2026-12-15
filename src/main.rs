@@ -4,6 +4,7 @@ mod app;
 mod askpass;
 mod backup;
 mod config;
+mod connlog;
 mod dialogs;
 mod fonts;
 mod icons;

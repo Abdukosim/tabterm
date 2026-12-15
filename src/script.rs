@@ -23,14 +23,15 @@ pub struct Step {
     pub send: Zeroizing<String>,
     /// Pause before sending, so the other side can switch echo off.
     pub delay: Duration,
+    /// The text is a password: it is never written to the connection log.
+    pub secret: bool,
 }
 
 pub struct LoginScript {
     steps: VecDeque<Step>,
     tail: String,
     deadline: Instant,
-    /// Escape sequence being skipped while reading the output.
-    skip: Skip,
+    cleaner: Cleaner,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,14 +45,64 @@ enum Skip {
     OscEscape,
 }
 
+/// Turns terminal output into plain text: colour and title codes and most
+/// control characters are dropped.
+pub struct Cleaner {
+    skip: Skip,
+}
+
+impl Default for Cleaner {
+    fn default() -> Self {
+        Self { skip: Skip::None }
+    }
+}
+
+impl Cleaner {
+    pub fn push(&mut self, bytes: &[u8], out: &mut String) {
+        for c in String::from_utf8_lossy(bytes).chars() {
+            match self.skip {
+                Skip::None => match c {
+                    '\u{1b}' => self.skip = Skip::Escape,
+                    '\r' => {}
+                    c if c.is_control() && c != '\n' && c != '\t' => {}
+                    c => out.push(c),
+                },
+                Skip::Escape => {
+                    self.skip = match c {
+                        '[' => Skip::Csi,
+                        ']' => Skip::Osc,
+                        _ => Skip::None,
+                    }
+                }
+                Skip::Csi => {
+                    if c.is_ascii_alphabetic() || c == '~' || c == '@' {
+                        self.skip = Skip::None;
+                    }
+                }
+                Skip::Osc => match c {
+                    '\u{7}' => self.skip = Skip::None,
+                    '\u{1b}' => self.skip = Skip::OscEscape,
+                    _ => {}
+                },
+                Skip::OscEscape => self.skip = Skip::None,
+            }
+        }
+    }
+}
+
 impl LoginScript {
     pub fn new(steps: Vec<Step>, timeout: Duration) -> Self {
         Self {
             steps: steps.into(),
             tail: String::new(),
             deadline: Instant::now() + timeout,
-            skip: Skip::None,
+            cleaner: Cleaner::default(),
         }
+    }
+
+    /// What the next step waits for, if the script is not over.
+    pub fn expected(&self) -> Option<&str> {
+        self.steps.front().map(|s| s.expect.as_str())
     }
 
     /// Finished, or out of time.
@@ -77,34 +128,7 @@ impl LoginScript {
     }
 
     fn append(&mut self, bytes: &[u8]) {
-        for c in String::from_utf8_lossy(bytes).chars() {
-            match self.skip {
-                Skip::None => match c {
-                    '\u{1b}' => self.skip = Skip::Escape,
-                    '\r' => {}
-                    c if c.is_control() && c != '\n' && c != '\t' => {}
-                    c => self.tail.push(c),
-                },
-                Skip::Escape => {
-                    self.skip = match c {
-                        '[' => Skip::Csi,
-                        ']' => Skip::Osc,
-                        _ => Skip::None,
-                    }
-                }
-                Skip::Csi => {
-                    if c.is_ascii_alphabetic() || c == '~' || c == '@' {
-                        self.skip = Skip::None;
-                    }
-                }
-                Skip::Osc => match c {
-                    '\u{7}' => self.skip = Skip::None,
-                    '\u{1b}' => self.skip = Skip::OscEscape,
-                    _ => {}
-                },
-                Skip::OscEscape => self.skip = Skip::None,
-            }
-        }
+        self.cleaner.push(bytes, &mut self.tail);
         let extra = self.tail.chars().count().saturating_sub(TAIL);
         if extra > 0 {
             let cut = self
@@ -126,6 +150,7 @@ mod tests {
             expect: expect.into(),
             send: Zeroizing::new(send.into()),
             delay: Duration::ZERO,
+            secret: false,
         }
     }
 

@@ -247,6 +247,8 @@ pub enum Action {
     CloseTab(u64),
     CloseTabs(Vec<u64>),
     Reconnect,
+    /// Shows what the active tab printed while connecting.
+    ShowLog(u64),
     Disconnect,
     Options(Page),
     LockKeePass,
@@ -786,7 +788,17 @@ impl App {
     }
 
     fn shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
-        let script = self.pending_script.take();
+        let mut script = self.pending_script.take();
+        if script.is_none()
+            && session.is_ssh()
+            && let Some(plugin) = self.login_script_of(session)
+        {
+            // Reconnect, a new tab of the same session, a split pane.
+            let values = self.script_values(session, &plugin);
+            if values.iter().all(|v| !v.is_empty()) {
+                script = plugin.script(&values).ok();
+            }
+        }
         if !session.is_ssh() {
             return self.other_shell(session, ctx);
         }
@@ -1180,6 +1192,18 @@ impl App {
                     }
                 }
             }
+            Action::ShowLog(id) => {
+                let found = self.tabs.iter().find(|t| t.id == id).map(|t| {
+                    let text = match t.content.terminal() {
+                        Some(terminal) => terminal.connection_log(),
+                        None => "This tab has no connection log.".to_string(),
+                    };
+                    (t.title(), text)
+                });
+                if let Some((title, text)) = found {
+                    self.dialog = Some(Dialog::Log { title, text });
+                }
+            }
             Action::Reconnect => {
                 let Some(tab) = self.tabs.get(self.active) else {
                     return;
@@ -1266,6 +1290,16 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| {
+                if ui
+                    .add_enabled(!self.tabs.is_empty(), egui::Button::new("Connection Log…"))
+                    .clicked()
+                {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        actions.push(Action::ShowLog(tab.id));
+                    }
+                    ui.close();
+                }
+                ui.separator();
                 ui.checkbox(&mut self.show_manager, "Session Manager");
                 if ui
                     .checkbox(&mut self.settings.sidebar_pinned, "Pin Session Manager")
@@ -1872,6 +1906,10 @@ impl App {
                         }
                         if ui.button("Reconnect").clicked() {
                             actions.push(Action::Reconnect);
+                            ui.close();
+                        }
+                        if ui.button("Connection Log…").clicked() {
+                            actions.push(Action::ShowLog(tab.id));
                             ui.close();
                         }
                     });
