@@ -301,7 +301,12 @@ fn check_script(m: &Manifest) -> Result<()> {
                 bail!("step {n}: `{{` without `}}`");
             };
             let name = &rest[open + 1..open + close];
-            if !ids.contains(&name) {
+            if name == "otp" {
+                // The code is made when it is sent: it must be all of `send`.
+                if step.send != "{otp}" {
+                    bail!("step {n}: `{{otp}}` must be the whole of `send`");
+                }
+            } else if !ids.contains(&name) {
                 bail!("step {n}: `{{{name}}}` is not a field");
             }
             rest = &rest[open + close + 1..];
@@ -611,6 +616,43 @@ args = ["-h", "{host}", "-p", "{port}", "--user={user}"]
             manifest: parse(SAMPLE).unwrap(),
             dir: PathBuf::from("/p"),
         }
+    }
+
+    #[test]
+    fn a_gateway_may_send_the_one_time_code() {
+        let text = r#"
+name = "Bastion"
+protocol = "bastion"
+label = "Bastion"
+kind = "gateway"
+reconnect_on = ["(Session Timeout)"]
+
+[[steps]]
+expect = "Enter token"
+send = "{otp}"
+optional = true
+
+[[steps]]
+expect = "select one:"
+send = "{target}"
+"#;
+        let m = parse(text).unwrap();
+        assert_eq!(m.reconnect_on, ["(Session Timeout)"]);
+        // The code is the whole answer, never part of a longer text.
+        assert!(parse(&text.replace("send = \"{otp}\"", "send = \"x{otp}\"")).is_err());
+        let plugin = Plugin {
+            manifest: m,
+            dir: PathBuf::from("/p"),
+        };
+        let values = vec![
+            zeroize::Zeroizing::new("host".to_string()),
+            zeroize::Zeroizing::new("u".to_string()),
+            zeroize::Zeroizing::new("p".to_string()),
+        ];
+        let mut script = plugin.script(&values).unwrap();
+        let step = script.feed(b"Enter token:").unwrap();
+        assert_eq!(step.send.as_str(), "{otp}");
+        assert!(step.secret);
     }
 
     #[test]
