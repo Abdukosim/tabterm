@@ -28,6 +28,7 @@ mod ssh;
 mod sshconfig;
 mod terminal;
 mod theme;
+mod totp;
 mod transfer;
 mod update;
 mod vault;

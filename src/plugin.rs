@@ -50,6 +50,9 @@ pub struct Manifest {
     pub steps: Vec<StepDef>,
     /// `login-script`: seconds to wait for the whole script (default 60).
     pub timeout_secs: u64,
+    /// `gateway`: texts the server prints when it ends the session (for
+    /// example an idle timeout); the tab then connects again.
+    pub reconnect_on: Vec<String>,
 }
 
 pub const LOGIN_SCRIPT: &str = "login-script";
@@ -111,6 +114,10 @@ fn fill(text: &str, fields: &[Field], values: &[zeroize::Zeroizing<String>]) -> 
         let name = &rest[open + 1..close];
         if let Some(i) = fields.iter().position(|f| f.id == name) {
             out.push_str(values.get(i).map_or("", |v| v.as_str()));
+        } else if name == "otp" {
+            // The one-time code is made when it is sent, from a secret that
+            // plugins never see.
+            out.push_str("{otp}");
         }
         rest = rest.get(close + 1..).unwrap_or("");
     }
@@ -349,10 +356,11 @@ impl Plugin {
             let send = fill(&def.send, &m.fields, values);
             let require = fill(&def.require, &m.fields, values);
             let otherwise = fill(&def.otherwise, &m.fields, values);
-            let secret = m.fields.iter().any(|f| {
-                (f.secret || f.source == "keepass-password")
-                    && def.send.contains(&format!("{{{}}}", f.id))
-            });
+            let secret = def.send.contains("{otp}")
+                || m.fields.iter().any(|f| {
+                    (f.secret || f.source == "keepass-password")
+                        && def.send.contains(&format!("{{{}}}", f.id))
+                });
             steps.push(Step {
                 expect: def.expect.clone(),
                 secret,

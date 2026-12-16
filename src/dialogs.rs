@@ -132,6 +132,7 @@ impl App {
         };
         let mut keep = true;
         let mut quit = false;
+        let folders = self.store.all_folders();
         // The default modal frame uses the narrow menu margin; dialogs need air.
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(14));
         let modal = egui::Modal::new(egui::Id::unique("dialog"))
@@ -231,6 +232,27 @@ impl App {
                                         if ui.button("Browse…").clicked() {
                                             browse_key = true;
                                         }
+                                    });
+                                } else if label == "Group" {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(value)
+                                                .hint_text(hint)
+                                                .desired_width(216.0),
+                                        );
+                                        egui::ComboBox::from_id_salt("session group")
+                                            .selected_text("Pick")
+                                            .width(46.0)
+                                            .show_ui(ui, |ui| {
+                                                if folders.is_empty() {
+                                                    ui.weak("No groups yet");
+                                                }
+                                                for folder in &folders {
+                                                    if ui.selectable_label(false, folder).clicked() {
+                                                        *value = folder.clone();
+                                                    }
+                                                }
+                                            });
                                     });
                                 } else {
                                     ui.add(
@@ -366,7 +388,46 @@ impl App {
                                 "Allow legacy algorithms (old switches, less secure)",
                             );
                             if draft.is_ssh() {
-                                ui.label("Extra SSH options (one Name=Value per line)");
+                                ui.checkbox(
+                                    &mut draft.totp,
+                                    "2FA: answer a one-time code prompt (TOTP)",
+                                )
+                                .on_hover_text(
+                                    "Needs the KeePass entry of this session to have a custom \
+                                     field TimeOtp-Secret-Base32. Works for servers that ask \
+                                     \"Verification code:\" (Google Authenticator PAM).",
+                                );
+                            }
+                            if draft.is_ssh() || draft.is_serial() {
+                                ui.checkbox(
+                                    &mut draft.anti_idle,
+                                    "Anti-idle: send a character now and then",
+                                )
+                                .on_hover_text(
+                                    "Keeps a server or gateway from closing the session after a \
+                                     quiet time. What is sent, and how often, is set under \
+                                     Options > Connection. Your organisation's rules may forbid it.",
+                                );
+                            }
+                            if draft.is_ssh() {
+                                ui.label("Extra SSH options");
+                                egui::ComboBox::from_id_salt("ssh presets")
+                                    .selected_text("Choose from the list…")
+                                    .width(300.0)
+                                    .show_ui(ui, |ui| {
+                                        for (label, line) in crate::ssh::PRESETS {
+                                            let mut on =
+                                                crate::ssh::has_line(&draft.ssh_options, line);
+                                            if ui.checkbox(&mut on, label).changed() {
+                                                crate::ssh::set_line(
+                                                    &mut draft.ssh_options,
+                                                    line,
+                                                    on,
+                                                );
+                                            }
+                                        }
+                                    });
+                                ui.weak("Or write your own lines, one Name=Value each:");
                                 ui.add(
                                     egui::TextEdit::multiline(&mut draft.ssh_options)
                                         .font(egui::TextStyle::Monospace)
@@ -677,8 +738,12 @@ impl App {
                         egui::ScrollArea::vertical()
                             .max_height(180.0)
                             .show(ui, |ui| ui.monospace(text.as_str()));
+                        ui.weak("Enter pastes, Esc cancels.");
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         ui.horizontal(|ui| {
-                            if ui.button("Paste").clicked() {
+                            let paste = ui.button("Paste");
+                            paste.request_focus();
+                            if paste.clicked() || enter {
                                 if let Some(t) = self
                                     .tabs
                                     .iter()
@@ -689,7 +754,9 @@ impl App {
                                 }
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button("Cancel").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
                                 keep = false;
                             }
                         });
@@ -721,7 +788,7 @@ impl App {
                         });
                     }
                     Dialog::Quit => {
-                        let n = self.tabs.iter().filter(|t| t.is_running()).count();
+                        let n = self.tabs.iter().filter(|t| t.needs_confirm()).count();
                         ui.label(format!("{n} tab(s) still connected. Exit anyway?"));
                         ui.horizontal(|ui| {
                             if ui.button("Exit").clicked() {
@@ -1302,13 +1369,23 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("Speed (baud)");
-                egui::ComboBox::from_id_salt("serial baud")
-                    .selected_text(draft.baud.to_string())
-                    .show_ui(ui, |ui| {
-                        for baud in crate::serial::BAUDS {
-                            ui.selectable_value(&mut draft.baud, *baud, baud.to_string());
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    // Any speed can be typed; the list holds the usual ones.
+                    let mut text = draft.baud.to_string();
+                    let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0));
+                    if edit.changed() {
+                        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                        draft.baud = digits.parse().unwrap_or(0).min(10_000_000);
+                    }
+                    egui::ComboBox::from_id_salt("serial baud")
+                        .selected_text("List")
+                        .width(46.0)
+                        .show_ui(ui, |ui| {
+                            for baud in crate::serial::BAUDS {
+                                ui.selectable_value(&mut draft.baud, *baud, baud.to_string());
+                            }
+                        });
+                });
                 ui.end_row();
                 ui.label("Data bits");
                 egui::ComboBox::from_id_salt("serial data")

@@ -52,6 +52,10 @@ pub struct Session {
     pub gateway: String,
     /// Extra `ssh -o` options, one `Name=Value` per line.
     pub ssh_options: String,
+    /// Sends something now and then, so that the server's idle timeout does not end the session.
+    pub anti_idle: bool,
+    /// Answers a one-time code prompt from the KeePass entry's TOTP secret.
+    pub totp: bool,
     /// Set when connecting: seconds between keep-alive probes (0 = off).
     #[serde(skip)]
     pub keepalive: u32,
@@ -120,6 +124,8 @@ impl Default for Session {
             script_entry: String::new(),
             gateway: String::new(),
             ssh_options: String::new(),
+            anti_idle: false,
+            totp: false,
             keepalive: 0,
             proxy_command: String::new(),
         }

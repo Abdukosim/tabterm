@@ -78,6 +78,45 @@ const FORBIDDEN: [&str; 12] = [
     "sendenv",
 ];
 
+/// Ready-made choices for the "Extra SSH options" box: label and the line.
+pub const PRESETS: [(&str, &str); 9] = [
+    (
+        "Old key exchange (group1 / group14 SHA-1)",
+        "KexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1",
+    ),
+    ("Old host key (ssh-rsa)", "HostKeyAlgorithms=+ssh-rsa"),
+    (
+        "Old login key type (ssh-rsa)",
+        "PubkeyAcceptedAlgorithms=+ssh-rsa",
+    ),
+    (
+        "Old ciphers (CBC, 3DES)",
+        "Ciphers=+aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc",
+    ),
+    ("Old MACs (SHA-1)", "MACs=+hmac-sha1,hmac-sha1-96"),
+    ("Compression", "Compression=yes"),
+    ("IPv4 only", "AddressFamily=inet"),
+    (
+        "Password only (no key tries)",
+        "PreferredAuthentications=password,keyboard-interactive",
+    ),
+    ("No key from the agent", "IdentitiesOnly=yes"),
+];
+
+/// Whether `line` is one of the lines of the options text.
+pub fn has_line(text: &str, line: &str) -> bool {
+    text.lines().any(|l| l.trim() == line)
+}
+
+/// Adds or removes one line of the options text.
+pub fn set_line(text: &mut String, line: &str, on: bool) {
+    let mut lines: Vec<&str> = text.lines().filter(|l| l.trim() != line).collect();
+    if on {
+        lines.push(line);
+    }
+    *text = lines.join("\n");
+}
+
 /// The lines of "Extra SSH options" as `Name=Value` arguments for `-o`.
 pub fn extra_options(text: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -261,6 +300,19 @@ mod tests {
         assert!(extra_options("Include=/etc/x").is_err());
         assert!(extra_options("Compression").is_err());
         assert!(extra_options("-oFoo=bar").is_err());
+    }
+
+    #[test]
+    fn preset_lines_toggle() {
+        let mut t = String::from("Compression=yes\nFoo=bar");
+        assert!(has_line(&t, "Compression=yes"));
+        set_line(&mut t, "Compression=yes", false);
+        assert_eq!(t, "Foo=bar");
+        set_line(&mut t, "AddressFamily=inet", true);
+        assert_eq!(t, "Foo=bar\nAddressFamily=inet");
+        for (_, line) in PRESETS {
+            assert!(extra_options(line).is_ok(), "{line}");
+        }
     }
 
     #[test]

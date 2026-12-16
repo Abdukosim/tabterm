@@ -1700,6 +1700,10 @@ impl App {
                 .changed();
             ui.label("(0 = off)");
         });
+        if ui.button("Reset to default (30 s)").clicked() {
+            self.settings.keepalive = 30;
+            changed = true;
+        }
         ui.weak(
             "Firewalls and bank networks drop idle connections. A probe now and then keeps \
              them open, and ends a dead one after four missed probes.",
@@ -1715,6 +1719,46 @@ impl App {
              seconds. A login script runs again. For a shell that survives a lost \
              connection, run tmux or screen on the server.",
         );
+        ui.add_space(10.0);
+        ui.strong("Anti-idle");
+        ui.weak(
+            "For servers and gateways that close a quiet session (for example a PAM \
+             gateway's session timeout). Switch it on per session, in its properties. \
+             Check that your organisation allows it.",
+        );
+        ui.label("Send after");
+        ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(200.0, 520.0);
+        changed |= ui
+            .add(
+                egui::Slider::new(&mut self.settings.anti_idle_secs, 10..=900)
+                    .clamping(egui::SliderClamping::Never)
+                    .custom_formatter(|n, _| format!("{n} s quiet"))
+                    .custom_parser(|text| {
+                        text.trim()
+                            .trim_end_matches("quiet")
+                            .trim()
+                            .trim_end_matches('s')
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                    }),
+            )
+            .on_hover_text("Quiet means nothing was typed or sent in the tab.")
+            .changed();
+        ui.horizontal(|ui| {
+            ui.label("Send");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.anti_idle_text)
+                        .desired_width(160.0),
+                )
+                .on_hover_text("\\0 is an invisible NUL character. Also: \\e \\r \\n \\b \\t \\xNN")
+                .changed();
+            if ui.button("Default").clicked() {
+                self.settings.anti_idle_text = "\\0".into();
+                changed = true;
+            }
+        });
         if changed {
             self.save_settings();
         }
@@ -1762,7 +1806,7 @@ impl App {
                         {
                             *selected = Some(i);
                         }
-                        ui.label(proxy.kind.label());
+                        ui.label(proxy.kinds_label());
                         ui.label(format!("{}:{}", proxy.host, proxy.port));
                         ui.end_row();
                     }
@@ -1832,19 +1876,27 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut form.draft.name).desired_width(280.0));
                 ui.end_row();
                 ui.label("Type");
-                egui::ComboBox::from_id_salt("proxy kind")
-                    .selected_text(form.draft.kind.label())
-                    .show_ui(ui, |ui| {
-                        for kind in ProxyKind::ALL {
-                            if ui
-                                .selectable_value(&mut form.draft.kind, kind, kind.label())
-                                .clicked()
-                                && matches!(form.port.as_str(), "8080" | "1080")
-                            {
-                                form.port = kind.default_port().to_string();
+                ui.vertical(|ui| {
+                    let mut chosen = form.draft.kinds();
+                    let before = chosen.clone();
+                    for kind in ProxyKind::ALL {
+                        let mut on = chosen.contains(&kind);
+                        if ui.checkbox(&mut on, kind.label()).changed() {
+                            if on {
+                                chosen.push(kind);
+                            } else if chosen.len() > 1 {
+                                chosen.retain(|k| *k != kind);
                             }
                         }
-                    });
+                    }
+                    if chosen != before {
+                        form.draft.set_kinds(&chosen);
+                        if matches!(form.port.as_str(), "8080" | "1080") {
+                            form.port = form.draft.kind.default_port().to_string();
+                        }
+                    }
+                    ui.weak("With several types, they are tried one after another.");
+                });
                 ui.end_row();
                 ui.label("Host");
                 ui.add(egui::TextEdit::singleline(&mut form.draft.host).desired_width(280.0));
@@ -2205,6 +2257,14 @@ impl App {
                     });
             }
         }
+        ui.checkbox(
+            &mut form.draft.totp,
+            "2FA: type the one-time code from the KeePass entry (TOTP)",
+        )
+        .on_hover_text(
+            "Add the secret to the entry as a custom field named TimeOtp-Secret-Base32. \
+             The server asks for a code at login; tabterm answers it.",
+        );
         ui.add_space(6.0);
         ui.strong("Files (SFTP)");
         ui.weak(

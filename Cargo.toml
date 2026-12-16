@@ -1,12 +1,13 @@
 [package]
 name = "tabterm"
-version = "0.6.13"
+version = "0.6.14"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 alacritty_terminal = "0.26"
 anyhow = "1"
 argon2 = "0.6.0"
@@ -27,6 +28,9 @@ egui_extras = { version = "0.38", default-features = false, features = ["file", 
 image = { version = "0.25", default-features = false, features = ["png"] }
 fontdb = "0.24.0"
 getrandom = "0.4.4"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
 keepass = { version = "0.18", features = ["save_kdbx4"] }
 portable-pty = "0.9"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }

@@ -227,6 +227,19 @@ impl KeePass {
         entry.get_password().map(|p| Zeroizing::new(p.to_string()))
     }
 
+    /// The one-time code generator of an entry (its `TimeOtp-Secret-Base32`
+    /// field, and `TimeOtp-Length`, `TimeOtp-Period`, `TimeOtp-Algorithm`).
+    pub fn otp(&self, id: &str) -> Option<crate::totp::Totp> {
+        let entry = self.db.entry(id_of(id)?)?;
+        let field = |name: &str| entry.get(name).unwrap_or_default();
+        crate::totp::Totp::new(
+            field("TimeOtp-Secret-Base32"),
+            field("TimeOtp-Length"),
+            field("TimeOtp-Period"),
+            field("TimeOtp-Algorithm"),
+        )
+    }
+
     /// Changes the password of `existing`, or adds an entry if there is none.
     /// Returns the id of the entry.
     pub fn store(
@@ -392,6 +405,21 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    #[test]
+    fn the_totp_secret_is_read_from_the_entry() {
+        let dir = scratch("otp");
+        let mut kp = KeePass::create(&dir.join("pw.kdbx"), "database pw").unwrap();
+        let id = kp.store("", "pam", "me", "", "pw", "").unwrap();
+        assert!(kp.otp(&id).is_none());
+        let uuid = id_of(&id).unwrap();
+        kp.db
+            .entry_mut(uuid)
+            .unwrap()
+            .set_protected("TimeOtp-Secret-Base32", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        assert!(kp.otp(&id).is_some());
+        assert!(kp.otp("no such entry").is_none());
     }
 
     #[test]

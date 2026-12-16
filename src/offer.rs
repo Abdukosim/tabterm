@@ -68,6 +68,44 @@ fn is_password_prompt(prompt: &str, user: &str, host: &str) -> bool {
     user_matches && asked_host.eq_ignore_ascii_case(host)
 }
 
+/// Whether `prompt` asks for a one-time code (a second factor) of this login.
+fn is_code_prompt(prompt: &str, user: &str, host: &str) -> bool {
+    let prompt = prompt.trim();
+    // `keyboard-interactive` adds "(user@host) " in front.
+    let text = match prompt.strip_prefix('(').and_then(|p| p.split_once(") ")) {
+        Some((target, rest)) => {
+            let Some((asked_user, asked_host)) = target.rsplit_once('@') else {
+                return false;
+            };
+            if (!user.is_empty() && asked_user != user) || !asked_host.eq_ignore_ascii_case(host) {
+                return false;
+            }
+            rest
+        }
+        None => prompt,
+    };
+    let text = text
+        .trim()
+        .trim_end_matches(':')
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        text.as_str(),
+        "verification code"
+            | "enter verification code"
+            | "authenticator code"
+            | "one-time password"
+            | "one time password"
+            | "otp"
+            | "token"
+            | "enter token"
+            | "two-factor code"
+            | "2fa code"
+            | "mfa code"
+            | "totp"
+    )
+}
+
 /// A password waiting for one `ssh` to ask for it. Dropping it withdraws it.
 pub struct Offer {
     envs: Vec<(String, String)>,
@@ -80,6 +118,7 @@ impl Offer {
         session: &Session,
         password: Option<Zeroizing<String>>,
         proxy_password: Option<Zeroizing<String>>,
+        otp: Option<crate::totp::Totp>,
     ) -> Result<Self> {
         let listener =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("cannot open a local port")?;
@@ -96,11 +135,13 @@ impl Offer {
         let stop = withdrawn.clone();
         let (user, host) = (session.user.clone(), session.host.clone());
         let (mut password, mut proxy_password) = (password, proxy_password);
+        // A wrong code is asked again: the code may be given out a few times.
+        let mut otp = otp.map(|t| (t, 3u8));
         std::thread::spawn(move || {
             let started = Instant::now();
             while !stop.load(Ordering::Relaxed)
                 && started.elapsed() < LIFETIME
-                && (password.is_some() || proxy_password.is_some())
+                && (password.is_some() || proxy_password.is_some() || otp.is_some())
             {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -111,6 +152,7 @@ impl Offer {
                             &host,
                             &mut password,
                             &mut proxy_password,
+                            &mut otp,
                         );
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -139,6 +181,7 @@ fn serve(
     host: &str,
     password: &mut Option<Zeroizing<String>>,
     proxy_password: &mut Option<Zeroizing<String>>,
+    otp: &mut Option<(crate::totp::Totp, u8)>,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -148,6 +191,16 @@ fn serve(
     let Some((given, prompt)) = request.split_once('\n') else {
         return Ok(());
     };
+    if given == token
+        && is_code_prompt(prompt, user, host)
+        && let Some((totp, left)) = otp
+        && *left > 0
+    {
+        *left -= 1;
+        stream.write_all(b"P")?;
+        stream.write_all(totp.now().as_bytes())?;
+        return Ok(());
+    }
     let slot = if given != token {
         None
     } else if prompt == PROXY_PROMPT {
@@ -169,7 +222,10 @@ fn serve(
 
 fn request(port: u16, token: &str, prompt: &str) -> Option<Zeroizing<String>> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    // The server side may wait for the next code to start.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
     stream
         .write_all(format!("{token}\n{prompt}").as_bytes())
         .ok()?;
@@ -218,6 +274,56 @@ mod tests {
     }
 
     #[test]
+    fn code_prompts_are_recognised() {
+        assert!(is_code_prompt("Verification code: ", "root", "web1"));
+        assert!(is_code_prompt(
+            "(root@web1) Verification code: ",
+            "root",
+            "Web1"
+        ));
+        assert!(is_code_prompt("(root@web1) OTP:", "", "web1"));
+        assert!(!is_code_prompt(
+            "(root@other) Verification code: ",
+            "root",
+            "web1"
+        ));
+        assert!(!is_code_prompt(
+            "(admin@web1) Verification code: ",
+            "root",
+            "web1"
+        ));
+        assert!(!is_code_prompt("root@web1's password: ", "root", "web1"));
+        assert!(!is_code_prompt(
+            "Enter passphrase for key 'x': ",
+            "root",
+            "web1"
+        ));
+    }
+
+    #[test]
+    fn a_code_is_given_to_code_prompts_a_few_times() {
+        let session = Session {
+            host: "h".into(),
+            user: "u".into(),
+            ..Default::default()
+        };
+        let totp = crate::totp::Totp::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "", "", "");
+        let offer = Offer::new(&session, None, None, totp).unwrap();
+        let var = |name: &str| {
+            let (_, value) = offer.envs().iter().find(|(n, _)| n == name).unwrap();
+            value.clone()
+        };
+        let port = var(PORT_ENV).parse().unwrap();
+        let token = var(TOKEN_ENV);
+        assert!(request(port, "guess", "Verification code: ").is_none());
+        assert!(request(port, &token, "(x@evil) Verification code: ").is_none());
+        let code = request(port, &token, "(u@h) Verification code: ").unwrap();
+        assert_eq!(code.len(), 6);
+        // A password prompt does not get a code.
+        assert!(request(port, &token, "u@h's password: ").is_none());
+    }
+
+    #[test]
     fn handed_out_once_and_only_with_the_token() {
         let session = Session {
             host: "h".into(),
@@ -228,6 +334,7 @@ mod tests {
             &session,
             Some(Zeroizing::new("secret".into())),
             Some(Zeroizing::new("proxy secret".into())),
+            None,
         )
         .unwrap();
         let var = |name: &str| {

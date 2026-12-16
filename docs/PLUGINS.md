@@ -206,6 +206,37 @@ Change the password of the gateway once in KeePass and every session follows.
 A group can be sent through a gateway at once: right click it > *Gateway for
 All Sessions...*.
 
+### One-time codes (2FA)
+
+A step may send `{otp}`, the current one-time code (TOTP, RFC 6238). It is only
+sent when *2FA* is ticked for the server and the KeePass entry of its login has
+a custom field `TimeOtp-Secret-Base32` (KeePass also reads `TimeOtp-Length`,
+`TimeOtp-Period` and `TimeOtp-Algorithm`). The secret stays in tabterm's memory:
+the plugin only says where the code goes. Without a secret nothing is sent and
+the log says so.
+
+```toml
+[[steps]]
+expect = "Enter token"
+send = "{otp}"
+optional = true
+```
+
+For ordinary SSH servers that ask `Verification code:` (for example Google
+Authenticator PAM), tick *2FA* in the session properties: the code is typed in
+for you, at most three times per connection.
+
+Keeping the secret in the same KeePass database as the password makes both
+factors depend on one file; that is your decision.
+
+### When the gateway ends the session
+
+`reconnect_on = ["(Session Timeout)"]` lists texts the gateway prints when it
+closes a session by itself. When one appears, the tab connects again (the login
+script, the code and the menu choices run again), like after a lost connection.
+It stops after 5 tries in a row. Switch it off with *Options > Connection > SSH
+> Connect again when a connection ... is lost*.
+
 ## When a login script does not work
 
 *View > Connection Log* (or right click a tab) shows what the server printed while connecting and which steps were found. Passwords are never written there. Reconnect, new tabs of the same session and split panes run the script too.

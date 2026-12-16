@@ -48,6 +48,9 @@ bug reports are welcome.
   can paste instead)
 - Optional legacy algorithms per session for old network devices, and an
   "Extra SSH options" box (`Name=Value` lines) for odd servers
+- Two-factor codes (TOTP) from the KeePass entry, for gateways and for SSH
+  servers that ask for a verification code
+- Anti-idle (optional, per session): sends a character when the line is quiet
 - Keep-alive probes (default every 30 s) and automatic reconnect of SSH tabs
   whose connection was lost (Options > Connection > SSH2 Options)
 - No telemetry. The only network request of tabterm itself is the optional

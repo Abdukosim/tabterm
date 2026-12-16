@@ -38,6 +38,7 @@ pub struct LoginScript {
     deadline: Instant,
     cleaner: Cleaner,
     skipped: Vec<String>,
+    otp: Option<crate::totp::Totp>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,7 +105,18 @@ impl LoginScript {
             deadline: Instant::now() + timeout,
             cleaner: Cleaner::default(),
             skipped: Vec::new(),
+            otp: None,
         }
+    }
+
+    /// The generator for steps that send `{otp}`.
+    pub fn set_otp(&mut self, otp: Option<crate::totp::Totp>) {
+        self.otp = otp;
+    }
+
+    /// The one-time code for a step that sends `{otp}`.
+    pub fn otp_code(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.otp.as_ref().map(crate::totp::Totp::now)
     }
 
     /// What the next step waits for, if the script is not over.
@@ -297,5 +309,24 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         assert!(s.feed(b"x").is_none());
         assert!(s.is_over());
+    }
+
+    #[test]
+    fn the_otp_step_asks_for_a_code_only_with_a_secret() {
+        let mut script =
+            LoginScript::new(vec![step("Enter token", "{otp}")], Duration::from_secs(5));
+        assert!(script.otp_code().is_none());
+        let sent = script.feed(b"Enter token:").unwrap();
+        assert_eq!(sent.send.as_str(), "{otp}");
+        let mut script = LoginScript::new(vec![], Duration::from_secs(5));
+        script.set_otp(crate::totp::Totp::new(
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+            "",
+            "",
+            "",
+        ));
+        let code = script.otp_code().unwrap();
+        assert_eq!(code.len(), 6);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
     }
 }

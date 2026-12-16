@@ -68,7 +68,12 @@ pub fn command(proxy: &Proxy) -> Result<String> {
     Ok(format!(
         "{} {HELPER_FLAG} {} {} {} {} %h %p",
         quote(&exe.to_string_lossy()),
-        proxy.kind.word(),
+        proxy
+            .kinds()
+            .iter()
+            .map(|k| k.word())
+            .collect::<Vec<_>>()
+            .join(","),
         proxy.host,
         proxy.port,
         user
@@ -280,7 +285,10 @@ fn helper(args: &[String]) -> Result<()> {
     let [kind, proxy_host, proxy_port, user, host, port] = args else {
         bail!("wrong arguments");
     };
-    let kind = ProxyKind::parse(kind).context("unknown proxy type")?;
+    let kinds = kind
+        .split(',')
+        .map(|k| ProxyKind::parse(k).context("unknown proxy type"))
+        .collect::<Result<Vec<_>>>()?;
     let proxy_port: u16 = proxy_port.parse().context("bad proxy port")?;
     let port: u16 = port.parse().context("bad port")?;
     let user = if user == "-" { "" } else { user.as_str() };
@@ -295,12 +303,26 @@ fn helper(args: &[String]) -> Result<()> {
         .with_context(|| format!("cannot find the proxy {proxy_host}"))?
         .next()
         .context("the proxy has no address")?;
-    let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
-        .with_context(|| format!("cannot reach the proxy {proxy_host}:{proxy_port}"))?;
-    stream.set_nodelay(true).ok();
-    stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
-    stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-    handshake(&mut stream, kind, host, port, user, &password)?;
+    // Each protocol gets its own connection: the first one that works wins.
+    let mut failures = Vec::new();
+    let mut tunnel = None;
+    for kind in &kinds {
+        let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
+            .with_context(|| format!("cannot reach the proxy {proxy_host}:{proxy_port}"))?;
+        stream.set_nodelay(true).ok();
+        stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+        stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+        match handshake(&mut stream, *kind, host, port, user, &password) {
+            Ok(()) => {
+                tunnel = Some(stream);
+                break;
+            }
+            Err(e) => failures.push(format!("{}: {e:#}", kind.short())),
+        }
+    }
+    let Some(mut stream) = tunnel else {
+        bail!("{}", failures.join("; "));
+    };
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(None)?;
 

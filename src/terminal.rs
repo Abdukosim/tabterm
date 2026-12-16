@@ -71,6 +71,13 @@ pub struct Terminal {
     size: Size,
     conn: Arc<Mutex<ConnLog>>,
     started: std::time::Instant,
+    /// The process id of the program on the pseudo terminal.
+    pid: Option<u32>,
+    /// When something was last sent to the program.
+    last_input: Mutex<std::time::Instant>,
+    /// Texts that mean the server ended the session (from the gateway plugin).
+    watch: Arc<Mutex<Vec<String>>>,
+    closed: Arc<AtomicBool>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -120,7 +127,8 @@ impl Terminal {
         let first = script
             .as_ref()
             .and_then(|s| s.expected().map(str::to_string));
-        let terminal = Self::assemble(
+        let pid = child.process_id();
+        let mut terminal = Self::assemble(
             reader,
             writer,
             Some(pair.master),
@@ -133,6 +141,7 @@ impl Terminal {
             ctx.clone(),
         );
 
+        terminal.pid = pid;
         terminal.note(&format!("started: {program} {}", args.join(" ")));
         if let Some(first) = first {
             terminal.note(&format!("login script: waiting for \"{first}\""));
@@ -217,7 +226,12 @@ impl Terminal {
         let answers = input.clone();
         let conn = Arc::new(Mutex::new(ConnLog::new()));
         let record = conn.clone();
+        let watch: Arc<Mutex<Vec<String>>> = Arc::default();
+        let closed = Arc::new(AtomicBool::new(false));
+        let (watching, ended) = (watch.clone(), closed.clone());
         std::thread::spawn(move || {
+            let mut cleaner = crate::script::Cleaner::default();
+            let mut recent = String::new();
             let mut parser: Processor = Processor::new();
             let mut logger = log.map(Logger::new);
             let mut buffer = [0u8; 8192];
@@ -242,6 +256,19 @@ impl Terminal {
                             logger.feed(&buffer[..n]);
                         }
                         parser.advance(&mut *lock(&screen), &buffer[..n]);
+                        let words = lock(&watching).clone();
+                        if !words.is_empty() {
+                            cleaner.push(&buffer[..n], &mut recent);
+                            let extra = recent.chars().count().saturating_sub(600);
+                            recent = recent.chars().skip(extra).collect();
+                            let low = recent.to_lowercase();
+                            if words.iter().any(|w| low.contains(&w.to_lowercase())) {
+                                if !ended.swap(true, Ordering::Relaxed) {
+                                    lock(&record).event("the server ended the session");
+                                }
+                                recent.clear();
+                            }
+                        }
                         if let Some(running) = &mut script {
                             let next = running.feed(&buffer[..n]);
                             for skipped in running.take_skipped() {
@@ -259,7 +286,19 @@ impl Terminal {
                                     }
                                 ));
                                 std::thread::sleep(step.delay);
-                                let mut line = step.send.as_bytes().to_vec();
+                                let mut line = if step.send.as_str() == "{otp}" {
+                                    match running.otp_code() {
+                                        Some(code) => code.as_bytes().to_vec(),
+                                        None => {
+                                            lock(&record).event(
+                                                "no TOTP secret in the KeePass entry: type the code yourself",
+                                            );
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    step.send.as_bytes().to_vec()
+                                };
                                 line.push(b'\r');
                                 let _ = answers.send(line);
                             }
@@ -296,6 +335,10 @@ impl Terminal {
             size,
             conn,
             started: std::time::Instant::now(),
+            pid: None,
+            last_input: Mutex::new(std::time::Instant::now()),
+            watch,
+            closed,
         }
     }
 
@@ -312,12 +355,28 @@ impl Terminal {
         lock(&self.term)
     }
 
+    /// How long nothing has been sent to the program.
+    pub fn quiet_for(&self) -> std::time::Duration {
+        lock(&self.last_input).elapsed()
+    }
+
     pub fn send(&self, bytes: impl Into<Vec<u8>>) {
+        *lock(&self.last_input) = std::time::Instant::now();
         let _ = self.input.send(bytes.into());
     }
 
     pub fn exit_code(&self) -> Option<u32> {
         *lock(&self.exit)
+    }
+
+    /// Sets the texts that mean the server ended the session.
+    pub fn set_watch(&self, words: Vec<String>) {
+        *lock(&self.watch) = words;
+    }
+
+    /// The server said it ended the session (and may wait for a key).
+    pub fn ended_by_server(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     /// How long this connection has existed.
@@ -327,6 +386,24 @@ impl Terminal {
 
     pub fn is_running(&self) -> bool {
         self.exit_code().is_none()
+    }
+
+    /// A program started from the shell is running in it (an empty prompt is
+    /// not worth a question when the tab is closed).
+    pub fn has_child_process(&self) -> bool {
+        let Some(pid) = self.pid else {
+            return true;
+        };
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let Ok(mut system) = System::new() else {
+            return true;
+        };
+        system.refresh_processes(ProcessesToUpdate::All, true);
+        let shell = Pid::from_u32(pid);
+        system
+            .processes()
+            .values()
+            .any(|p| p.parent() == Some(shell))
     }
 
     pub fn size(&self) -> Size {

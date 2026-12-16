@@ -19,9 +19,17 @@ impl ProxyKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Http => "HTTP (CONNECT)",
+            Self::Http => "HTTP / HTTPS (CONNECT)",
             Self::Socks5 => "SOCKS 5",
             Self::Socks4 => "SOCKS 4/4a",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Http => "HTTP/HTTPS",
+            Self::Socks5 => "SOCKS5",
+            Self::Socks4 => "SOCKS4",
         }
     }
 
@@ -88,6 +96,8 @@ pub struct Gateway {
     pub sftp_user: String,
     /// Empty: the entry of the gateway.
     pub sftp_entry: String,
+    /// The gateway asks for a one-time code: use the TOTP secret of the login entry.
+    pub totp: bool,
 }
 
 impl Default for Gateway {
@@ -103,6 +113,7 @@ impl Default for Gateway {
             sftp_port: 22,
             sftp_user: String::new(),
             sftp_entry: String::new(),
+            totp: false,
         }
     }
 }
@@ -113,6 +124,8 @@ impl Default for Gateway {
 pub struct Proxy {
     pub name: String,
     pub kind: ProxyKind,
+    /// More ways to talk to the same proxy: they are tried one after another.
+    pub more_kinds: Vec<ProxyKind>,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -120,11 +133,45 @@ pub struct Proxy {
     pub keepass_entry: String,
 }
 
+impl Proxy {
+    /// Every protocol to try, in order.
+    pub fn kinds(&self) -> Vec<ProxyKind> {
+        let mut out = vec![self.kind];
+        for k in &self.more_kinds {
+            if !out.contains(k) {
+                out.push(*k);
+            }
+        }
+        out
+    }
+
+    pub fn kinds_label(&self) -> String {
+        self.kinds()
+            .iter()
+            .map(|k| k.short())
+            .collect::<Vec<_>>()
+            .join(" + ")
+    }
+
+    /// Sets the protocols from a selection (at least one stays).
+    pub fn set_kinds(&mut self, chosen: &[ProxyKind]) {
+        let chosen: Vec<ProxyKind> = ProxyKind::ALL
+            .into_iter()
+            .filter(|k| chosen.contains(k))
+            .collect();
+        if let Some((first, rest)) = chosen.split_first() {
+            self.kind = *first;
+            self.more_kinds = rest.to_vec();
+        }
+    }
+}
+
 impl Default for Proxy {
     fn default() -> Self {
         Self {
             name: String::new(),
             kind: ProxyKind::Http,
+            more_kinds: Vec::new(),
             host: String::new(),
             port: 8080,
             user: String::new(),
@@ -152,6 +199,10 @@ pub struct Settings {
     pub keepalive: u32,
     /// Connect again when an SSH connection is lost.
     pub auto_reconnect: bool,
+    /// Seconds of quiet before an anti-idle character is sent.
+    pub anti_idle_secs: u32,
+    /// What the anti-idle sends (`\\0`, `\\e`, `\\r`, `\\n`, `\\b`, `\\t`, `\\xNN` are understood).
+    pub anti_idle_text: String,
     /// Right click pastes instead of opening the menu.
     pub right_click_paste: bool,
     pub proxies: Vec<Proxy>,
@@ -201,6 +252,8 @@ impl Default for Settings {
             legacy_ssh: false,
             keepalive: 30,
             auto_reconnect: true,
+            anti_idle_secs: 120,
+            anti_idle_text: "\\0".into(),
             right_click_paste: false,
             proxies: Vec::new(),
             gateways: Vec::new(),

@@ -136,6 +136,17 @@ impl Tab {
         }
     }
 
+    /// Closing it would interrupt something the user started. A local shell
+    /// waiting at its prompt does not count.
+    pub fn needs_confirm(&self) -> bool {
+        match &self.content {
+            Content::Shell {
+                terminal: Ok(t), ..
+            } if self.session.is_local() => t.is_running() && t.has_child_process(),
+            _ => self.is_running(),
+        }
+    }
+
     fn is_dropped(&self) -> bool {
         match &self.content {
             Content::Shell { .. } => !self.is_running(),
@@ -180,6 +191,43 @@ impl Tab {
             }
         }
     }
+}
+
+/// Turns `\0 \e \r \n \b \t \\ \xNN` of a setting into bytes.
+pub fn unescape(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('0') => out.push(0),
+            Some('e') => out.push(0x1b),
+            Some('r') => out.push(b'\r'),
+            Some('n') => out.push(b'\n'),
+            Some('b') => out.push(8),
+            Some('t') => out.push(b'\t'),
+            Some('\\') => out.push(b'\\'),
+            Some('x') => {
+                let hex: String = (0..2)
+                    .filter_map(|_| chars.next_if(char::is_ascii_hexdigit))
+                    .collect();
+                if let Ok(b) = u8::from_str_radix(&hex, 16) {
+                    out.push(b);
+                }
+            }
+            Some(other) => {
+                out.push(b'\\');
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => out.push(b'\\'),
+        }
+    }
+    out
 }
 
 /// How often a lost connection is tried again, and how long to wait between.
@@ -530,6 +578,33 @@ impl App {
         }
     }
 
+    /// Sends the anti-idle character to the tabs that ask for it.
+    fn anti_idle(&mut self, ctx: &egui::Context) {
+        let wait = std::time::Duration::from_secs(u64::from(self.settings.anti_idle_secs.max(5)));
+        let bytes = unescape(&self.settings.anti_idle_text);
+        let mut any = false;
+        for tab in &self.tabs {
+            if !tab.session.anti_idle {
+                continue;
+            }
+            let Content::Shell {
+                terminal: Ok(t), ..
+            } = &tab.content
+            else {
+                continue;
+            };
+            if t.is_running() {
+                any = true;
+                if t.quiet_for() >= wait && !bytes.is_empty() {
+                    t.send(bytes.clone());
+                }
+            }
+        }
+        if any {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+
     /// Connects a tab again when its ssh was cut off (exit code 255).
     fn auto_reconnect(&mut self, ctx: &egui::Context) {
         if !self.settings.auto_reconnect {
@@ -549,7 +624,17 @@ impl App {
             if !tab.session.is_ssh() {
                 continue;
             }
+            let ended = t.ended_by_server();
             match t.exit_code() {
+                None if ended => match tab.retry_at {
+                    None if tab.retries < AUTO_TRIES => {
+                        tab.retry_at = Some(now + AUTO_WAIT);
+                        waiting = true;
+                    }
+                    Some(at) if at <= now => due = due.or(Some(i)),
+                    Some(_) => waiting = true,
+                    None => {}
+                },
                 None => {
                     if t.age() > std::time::Duration::from_secs(60) {
                         tab.retries = 0;
@@ -694,6 +779,11 @@ impl App {
         let keepass = self.keepass.as_mut()?;
         // Pick up a password changed in KeePassXC; else use what we have.
         let _ = keepass.refresh();
+        let otp = if session.totp && !session.keepass_entry.is_empty() {
+            keepass.otp(&session.keepass_entry)
+        } else {
+            None
+        };
         let mut get = |id: &str, what: &str| -> Option<Zeroizing<String>> {
             if id.is_empty() {
                 return None;
@@ -708,7 +798,7 @@ impl App {
         };
         let password = get(&session.keepass_entry, &format!("\"{}\"", session.name));
         let proxy_password = get(&proxy_entry, "the proxy");
-        Offer::new(session, password, proxy_password).ok()
+        Offer::new(session, password, proxy_password, otp).ok()
     }
 
     fn needs_unlock<'a>(&self, mut sessions: impl Iterator<Item = &'a Session>) -> bool {
@@ -783,6 +873,7 @@ impl App {
         routed.jump_host.clear();
         routed.login_script.clear();
         routed.gateway.clear();
+        routed.totp = gateway.totp;
         routed
     }
 
@@ -976,7 +1067,10 @@ impl App {
             // Reconnect, a new tab of the same session, a split pane.
             let values = self.script_values(session, &plugin);
             if Self::script_ready(&plugin, &values) {
-                script = plugin.script(&values).ok();
+                script = plugin
+                    .script(&values)
+                    .ok()
+                    .map(|s| self.with_otp(session, s));
             }
         }
         if !session.is_ssh() {
@@ -1006,6 +1100,9 @@ impl App {
                 })
                 .map_err(|e| format!("{e:#}"))
         });
+        if let (Ok(t), Some((_, plugin))) = (&terminal, self.gateway_of(session)) {
+            t.set_watch(plugin.manifest.reconnect_on.clone());
+        }
         Content::Shell {
             terminal,
             view: ViewState::default(),
@@ -1078,6 +1175,25 @@ impl App {
     }
 
     /// The login-script plugin of an SSH session, when it is installed and on.
+    /// Gives a gateway's login script the one-time code generator.
+    fn with_otp(
+        &self,
+        session: &Session,
+        mut script: crate::script::LoginScript,
+    ) -> crate::script::LoginScript {
+        if let Some((gateway, _)) = self.gateway_of(session)
+            && gateway.totp
+            && !gateway.keepass_entry.is_empty()
+        {
+            script.set_otp(
+                self.keepass
+                    .as_ref()
+                    .and_then(|k| k.otp(&gateway.keepass_entry)),
+            );
+        }
+        script
+    }
+
     fn login_script_of(&self, session: &Session) -> Option<crate::plugin::Plugin> {
         if let Some((_, plugin)) = self.gateway_of(session) {
             return Some(plugin);
@@ -1187,7 +1303,7 @@ impl App {
         if Self::script_ready(plugin, &values)
             && let Ok(script) = plugin.script(&values)
         {
-            return Ok(script);
+            return Ok(self.with_otp(&session, script));
         }
         Err(Box::new(Dialog::Script {
             session,
@@ -1429,7 +1545,7 @@ impl App {
                 }
             }
             Action::CloseTab(id) => {
-                if self.tabs.iter().any(|t| t.id == id && t.is_running()) {
+                if self.tabs.iter().any(|t| t.id == id && t.needs_confirm()) {
                     self.dialog = Some(Dialog::CloseTab(id));
                 } else {
                     self.close_tab(id);
@@ -1439,7 +1555,7 @@ impl App {
                 if self
                     .tabs
                     .iter()
-                    .any(|t| ids.contains(&t.id) && t.is_running())
+                    .any(|t| ids.contains(&t.id) && t.needs_confirm())
                 {
                     self.dialog = Some(Dialog::CloseTabs(ids));
                 } else {
@@ -1962,11 +2078,56 @@ impl App {
             .collect()
     }
 
+    /// Groups as submenus and the sessions in them as entries.
+    fn quick_menu(
+        &self,
+        ui: &mut egui::Ui,
+        parent: &str,
+        folders: &[String],
+        actions: &mut Vec<Action>,
+    ) {
+        for folder in folders {
+            let (up, name) = match folder.rsplit_once('/') {
+                Some((up, name)) => (up, name),
+                None => ("", folder.as_str()),
+            };
+            if up != parent {
+                continue;
+            }
+            ui.menu_button(name, |ui| {
+                self.quick_menu(ui, folder, folders, actions);
+            });
+        }
+        for session in self.store.sessions.iter().filter(|s| s.folder == parent) {
+            if ui.button(&session.name).clicked() {
+                actions.push(Action::Connect(vec![session.clone()]));
+                ui.close();
+            }
+        }
+    }
+
     /// The tabs, and a list of all of them for when they do not fit.
     fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let mut pick = None;
         let labels = self.tab_labels();
         ui.horizontal(|ui| {
+            if !self.show_manager {
+                // The session list is hidden: a small menu connects quickly.
+                let folders = self.store.all_folders();
+                ui.menu_button(egui::RichText::new("Sessions").size(12.0), |ui| {
+                    ui.set_min_width(180.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                            if self.store.sessions.is_empty() {
+                                ui.weak("No sessions yet");
+                            }
+                            self.quick_menu(ui, "", &folders, actions);
+                        });
+                })
+                .response
+                .on_hover_text("Connect to a session");
+            }
             ui.menu_button(egui::RichText::new("▼").size(9.0), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
@@ -2661,6 +2822,7 @@ impl eframe::App for App {
         self.open_keepass_with_master();
         self.poll_update();
         self.auto_reconnect(&ctx);
+        self.anti_idle(&ctx);
         // A program left open for days looks again now and then.
         if self.settings.check_updates
             && self.update_rx.is_none()
