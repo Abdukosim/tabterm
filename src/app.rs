@@ -2539,7 +2539,8 @@ impl App {
             Some(view::Menu::Settings) => actions.push(Action::SessionSettings(id)),
             Some(view::Menu::Paste) => {
                 self.focus_terminal = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
             Some(view::Menu::Reconnect) => actions.push(Action::Reconnect),
             Some(view::Menu::Log) => actions.push(Action::ShowLog(id)),

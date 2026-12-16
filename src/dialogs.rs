@@ -143,6 +143,8 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(if matches!(dialog, Dialog::Options(_)) {
                     930.0
+                } else if matches!(dialog, Dialog::Edit { .. }) {
+                    720.0
                 } else {
                     390.0
                 });
@@ -162,6 +164,11 @@ impl App {
                         } else {
                             "New Session"
                         });
+                        let max_height = (ui.ctx().content_rect().height() - 190.0).max(300.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(max_height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Protocol");
                             let shown = if draft.is_ssh() {
@@ -387,6 +394,8 @@ impl App {
                                         }
                                     });
                             });
+                            ui.columns(2, |cols| {
+                                let ui = &mut cols[0];
                             ui.checkbox(
                                 &mut draft.legacy_algorithms,
                                 "Allow legacy algorithms (old switches, less secure)",
@@ -405,6 +414,7 @@ impl App {
                                     otp_key_ui(ui, otp_key);
                                 }
                             }
+                                let ui = &mut cols[1];
                             if draft.is_ssh() || draft.is_serial() {
                                 ui.checkbox(
                                     &mut draft.anti_idle,
@@ -416,6 +426,22 @@ impl App {
                                      Options > Connection. Your organisation's rules may forbid it.",
                                 );
                             }
+                                ui.checkbox(
+                                    &mut draft.x11,
+                                    "Forward X11 (run graphical programs through X.Org)",
+                                )
+                                .on_hover_text(
+                                    "Needs an X server on this computer: Linux has one; on Windows \
+                                     install VcXsrv or X410 and start it first.",
+                                );
+                                ui.add_enabled(
+                                    draft.x11,
+                                    egui::Checkbox::new(
+                                        &mut draft.x11_trusted,
+                                        "Trusted forwarding (ssh -Y)",
+                                    ),
+                                );
+                            });
                             if draft.is_ssh() {
                                 ui.label("Extra SSH options");
                                 egui::ComboBox::from_id_salt("ssh presets")
@@ -448,21 +474,6 @@ impl App {
                                      are refused.",
                                 );
                             }
-                            ui.checkbox(
-                                &mut draft.x11,
-                                "Forward X11 (run graphical programs through X.Org)",
-                            )
-                            .on_hover_text(
-                                "Needs an X server on this computer: Linux has one; on Windows \
-                         install VcXsrv or X410 and start it first.",
-                            );
-                            ui.add_enabled(
-                        draft.x11,
-                        egui::Checkbox::new(
-                            &mut draft.x11_trusted,
-                            "Trusted forwarding (ssh -Y): the server may use your X server freely",
-                        ),
-                    );
                             ui.separator();
                             self.password_section(
                                 ui,
@@ -473,6 +484,7 @@ impl App {
                                 error,
                             );
                         }
+                            });
                         ui.separator();
                         if !error.is_empty() {
                             ui.colored_label(ui.visuals().error_fg_color, error.as_str());
