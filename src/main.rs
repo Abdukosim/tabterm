@@ -75,6 +75,7 @@ fn main() -> eframe::Result {
         wgpu_options,
         renderer,
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_transparent(true)
             .with_title("tabterm")
             .with_app_id("tabterm")
             .with_inner_size([1100.0, 700.0])

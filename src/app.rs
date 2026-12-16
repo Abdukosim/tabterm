@@ -2472,7 +2472,11 @@ impl App {
     fn central(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let blocked = self.dialog.is_some();
         let grab = !blocked && std::mem::take(&mut self.focus_terminal);
-        let scheme = theme::find(&self.settings.scheme);
+        let mut scheme = theme::find(&self.settings.scheme).clone();
+        scheme.background = scheme
+            .background
+            .gamma_multiply(f32::from(self.settings.terminal_opacity.clamp(20, 100)) / 100.0);
+        let scheme = &scheme;
         let font_size = self.settings.font_size;
         // Everything except a terminal sits on the ordinary panel colour.
         let shell = matches!(
@@ -2811,6 +2815,16 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // See-through only when the terminal is meant to be; otherwise the
+        // window is as solid as any other.
+        if self.settings.terminal_opacity < 100 {
+            [0.0; 4]
+        } else {
+            visuals.panel_fill.to_normalized_gamma_f32()
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.locked.is_some() {

@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32};
 
+#[derive(Clone)]
 pub struct Scheme {
     pub name: &'static str,
     pub background: Color32,

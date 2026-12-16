@@ -309,3 +309,7 @@ every push and attaches the zip to releases for tags like `v0.4.0`.
 - Options > Icons: Browse button; import PNG, SVG, ICO, a ZIP of them, or the icons inside a program or library (`shell32.dll`, `imageres.dll`, an `.exe`; you pick one, or import all). Everything is stored as PNG or SVG in the `icons` folder next to the sessions file.
 - The terminal right-click menu can show an icon for each item (Options > Icons).
 - The session dialog is wider, scrolls, and lists its check boxes in two columns.
+
+### 0.6.19 notes
+
+- Options > Appearance > Opacity: the terminal background can be made see-through (20-100 %), so the desktop shows behind the terminal text. Menus and panels stay solid. It needs a compositor; Windows has one.

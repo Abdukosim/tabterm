@@ -1813,6 +1813,15 @@ impl App {
                     egui::Slider::new(&mut self.settings.list_font_size, 9.0..=24.0).step_by(1.0),
                 );
                 ui.end_row();
+                ui.label("Opacity");
+                ui.add(
+                    egui::Slider::new(&mut self.settings.terminal_opacity, 20..=100).suffix(" %"),
+                )
+                .on_hover_text(
+                    "Below 100 % the terminal background lets the desktop show through. \
+                     Needs a compositor (Windows has one; some Linux desktops do not).",
+                );
+                ui.end_row();
                 ui.label("Colors");
                 egui::ComboBox::from_id_salt("scheme")
                     .width(250.0)
