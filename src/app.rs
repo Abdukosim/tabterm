@@ -2530,6 +2530,10 @@ impl App {
                 menu = shown.menu;
             }
             Content::Files(files) => {
+                files.set_external(
+                    &self.settings.sftp_editor,
+                    &self.settings.sftp_editor_extensions,
+                );
                 let event = ui.push_id(id, |ui| files.show(ui, !blocked)).inner;
                 if let Some(ViewEvent::Terminal) = event {
                     actions.push(Action::Connect(vec![tab.session.clone()]));

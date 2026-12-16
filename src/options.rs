@@ -26,6 +26,7 @@ pub enum Page {
     Appearance,
     Logging,
     SshOptions,
+    Files,
     Proxies,
     /// Gateways from plugins (a bastion with its own menu).
     Gateways,
@@ -67,7 +68,11 @@ const TREE: [Group; 7] = [
     ),
     (
         "Connection",
-        &[(Page::SshOptions, "SSH"), (Page::Proxies, "Proxies")],
+        &[
+            (Page::SshOptions, "SSH"),
+            (Page::Files, "Files (SFTP)"),
+            (Page::Proxies, "Proxies"),
+        ],
     ),
     ("Plugins", &[(Page::Plugins, "Plugins")]),
     ("About", &[(Page::About, "About")]),
@@ -513,6 +518,7 @@ impl App {
                             Page::Appearance => self.page_appearance(ui),
                             Page::Logging => self.page_logging(ui),
                             Page::SshOptions => self.page_ssh(ui),
+                            Page::Files => self.page_files(ui),
                             Page::Proxies => {
                                 self.page_proxies(ui, &mut state.proxy, &mut state.proxy_selected)
                             }
@@ -1875,6 +1881,54 @@ impl App {
             || self.settings.ui_font_size != before.ui_font_size
         {
             self.apply_theme(ui.ctx());
+        }
+    }
+
+    fn page_files(&mut self, ui: &mut egui::Ui) {
+        page_title(ui, "Files (SFTP)");
+        ui.label(
+            "Program that opens a file when you double-click it (or press F4) in the SFTP \
+             window, for example Notepad++. tabterm downloads the file to a private \
+             temporary folder, starts the program, and uploads the file again every \
+             time you save it. Leave empty to use the built-in editor.",
+        );
+        ui.add_space(6.0);
+        let before = self.settings.clone();
+        egui::Grid::new("files editor")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Editor program");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.sftp_editor)
+                            .hint_text(r"C:\Program Files\Notepad++\notepad++.exe")
+                            .desired_width(330.0),
+                    );
+                    if ui.button("Browse…").clicked()
+                        && let Some(file) = rfd::FileDialog::new()
+                            .set_title("Choose the editor program")
+                            .pick_file()
+                    {
+                        self.settings.sftp_editor = file.display().to_string();
+                    }
+                });
+                ui.end_row();
+                ui.label("File types");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.sftp_editor_extensions)
+                        .hint_text("txt, conf, log, sh   (empty: every file)")
+                        .desired_width(330.0),
+                );
+                ui.end_row();
+            });
+        ui.add_space(4.0);
+        ui.weak(
+            "Other files, and \"Edit in built-in editor\" in the right-click menu, use the \
+             editor of tabterm. The right-click menu also has \"Open with…\" for a one-off program.",
+        );
+        if self.settings != before {
+            self.save_settings();
         }
     }
 

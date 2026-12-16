@@ -197,6 +197,9 @@ enum Command {
     /// Show the file in the built-in viewer (read-only) or editor.
     View,
     Edit,
+    EditBuiltin,
+    /// Ask for a program, then open the files with it.
+    OpenWith,
     Go(String),
     SelectAll,
     Invert,
@@ -244,6 +247,43 @@ struct Editor {
 /// What was dragged from a pane.
 struct Dragged(Side);
 
+/// A file of the server that is open in another program; saving it there
+/// uploads it again.
+struct Watch {
+    remote: String,
+    local: PathBuf,
+    name: String,
+    stamp: (std::time::SystemTime, u64),
+    /// When the file was seen to change; it is sent a moment later, when the
+    /// program has finished writing.
+    changed: Option<std::time::Instant>,
+}
+
+/// The files of a download that is going to open in a program.
+struct EditWait {
+    program: String,
+    files: Vec<(String, PathBuf)>,
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Starts a program with some files, without waiting for it.
+fn launch(program: &str, files: &[PathBuf]) -> Result<(), String> {
+    let program = program.trim().trim_matches('"');
+    std::process::Command::new(program)
+        .args(files)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot start {program}: {e}"))
+}
+
+/// The most that is sent back in one go.
+const EXTERNAL_LIMIT: u64 = 100 * 1024 * 1024;
+
 pub struct SftpView {
     connection: Option<Connection>,
     local_dir: PathBuf,
@@ -255,12 +295,29 @@ pub struct SftpView {
     /// Requests that have not been answered yet.
     pending: usize,
     progress: Option<(String, u64, u64)>,
+    rate: Rate,
+    /// The program for editing files, from the options, and its file types.
+    external: String,
+    external_types: Vec<String>,
+    edit_wait: Option<EditWait>,
+    watches: Vec<Watch>,
+    watch_checked: std::time::Instant,
+    /// Where the files of the other programs are (made when needed).
+    edit_root: Option<PathBuf>,
+    edit_count: u32,
+    /// What happened, newest last, for the small log.
+    history: Vec<String>,
     message: String,
     failed: bool,
     prompt: Option<Prompt>,
     editor: Option<Editor>,
     /// A file has been requested: (path, to edit).
     reading: Option<(String, bool)>,
+}
+
+/// The time of day, "14:05:09".
+fn chrono_now() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 fn size_text(size: u64) -> String {
@@ -275,6 +332,85 @@ fn size_text(size: u64) -> String {
         format!("{size} B")
     } else {
         format!("{value:.1} {}", units[unit])
+    }
+}
+
+/// "1:05" or "1:02:03".
+fn duration_text(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Speed and time left of a transfer, measured from the progress reports.
+struct Rate {
+    started: std::time::Instant,
+    name: String,
+    last_done: u64,
+    /// Bytes of the files that are finished.
+    moved: u64,
+    window_start: std::time::Instant,
+    window_bytes: u64,
+    /// Bytes per second, smoothed.
+    speed: f64,
+}
+
+impl Default for Rate {
+    fn default() -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            started: now,
+            name: String::new(),
+            last_done: 0,
+            moved: 0,
+            window_start: now,
+            window_bytes: 0,
+            speed: 0.0,
+        }
+    }
+}
+
+impl Rate {
+    fn report(&mut self, name: &str, done: u64) {
+        let delta = if name == self.name {
+            done.saturating_sub(self.last_done)
+        } else {
+            self.moved += self.last_done;
+            done
+        };
+        name.clone_into(&mut self.name);
+        self.last_done = done;
+        self.window_bytes += delta;
+        let elapsed = self.window_start.elapsed().as_secs_f64();
+        if elapsed >= 0.5 {
+            let now = self.window_bytes as f64 / elapsed;
+            self.speed = if self.speed == 0.0 {
+                now
+            } else {
+                self.speed * 0.6 + now * 0.4
+            };
+            self.window_start = std::time::Instant::now();
+            self.window_bytes = 0;
+        }
+    }
+
+    /// "12.3 MB/s, 1:05 left" for a file with `left` bytes to go.
+    fn text(&self, left: u64) -> String {
+        if self.speed < 1.0 {
+            return String::new();
+        }
+        format!(
+            "{}/s, {} left",
+            size_text(self.speed as u64),
+            duration_text((left as f64 / self.speed).ceil() as u64)
+        )
+    }
+
+    fn total(&self) -> u64 {
+        self.moved + self.last_done
     }
 }
 
@@ -324,6 +460,12 @@ fn item(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
     ui.add_enabled(enabled, button).clicked()
 }
 
+impl Drop for SftpView {
+    fn drop(&mut self) {
+        self.clean_edits();
+    }
+}
+
 impl SftpView {
     pub fn open(session: &Session, offer: Option<Offer>, ctx: &egui::Context) -> Self {
         let local_dir = directories::UserDirs::new()
@@ -340,6 +482,15 @@ impl SftpView {
             hidden: true,
             pending: 0,
             progress: None,
+            rate: Rate::default(),
+            external: String::new(),
+            external_types: Vec::new(),
+            edit_wait: None,
+            watches: Vec::new(),
+            watch_checked: std::time::Instant::now(),
+            edit_root: None,
+            edit_count: 0,
+            history: Vec::new(),
             message: "Connecting…".into(),
             failed: false,
             prompt: None,
@@ -370,6 +521,9 @@ impl SftpView {
     }
 
     pub fn disconnect(&mut self) {
+        self.watches.clear();
+        self.edit_wait = None;
+        self.clean_edits();
         self.connection = None;
         self.pending = 0;
         self.progress = None;
@@ -377,7 +531,203 @@ impl SftpView {
         self.message = "Disconnected".into();
     }
 
+    /// Sets the program for editing from the options.
+    pub fn set_external(&mut self, program: &str, types: &str) {
+        if self.external != program {
+            self.external = program.to_string();
+        }
+        let types: Vec<String> = types
+            .split([',', ' ', ';'])
+            .map(|t| t.trim().trim_start_matches('.').to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if self.external_types != types {
+            self.external_types = types;
+        }
+    }
+
+    fn uses_external(&self, name: &str) -> bool {
+        if self.external.trim().is_empty() {
+            return false;
+        }
+        let ext = std::path::Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        self.external_types.is_empty() || self.external_types.contains(&ext)
+    }
+
+    fn clean_edits(&mut self) {
+        if let Some(root) = self.edit_root.take() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// Opens the chosen files in another program. Files of the server are
+    /// downloaded to a private folder first and sent back when they change.
+    fn open_external(&mut self, side: Side, program: String) {
+        let names: Vec<(String, bool)> = self
+            .pane(side)
+            .chosen()
+            .map(|i| (i.name.clone(), i.is_dir))
+            .collect();
+        let files: Vec<String> = names
+            .into_iter()
+            .filter(|(_, dir)| !dir)
+            .map(|(n, _)| n)
+            .take(20)
+            .collect();
+        if files.is_empty() {
+            self.message = "Choose a file, not a folder".into();
+            return;
+        }
+        match side {
+            Side::Local => {
+                let paths: Vec<PathBuf> = files.iter().map(|n| self.local_dir.join(n)).collect();
+                if let Err(e) = launch(&program, &paths) {
+                    self.fail(e);
+                }
+            }
+            Side::Remote => {
+                if !self.ready() {
+                    return;
+                }
+                let root = self.edit_root.get_or_insert_with(|| {
+                    std::env::temp_dir().join(format!("tabterm-edit-{}", std::process::id()))
+                });
+                self.edit_count += 1;
+                let dir = root.join(self.edit_count.to_string());
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    self.fail(format!("cannot make a temporary folder: {e}"));
+                    return;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    for d in [root.as_path(), dir.as_path()] {
+                        let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+                    }
+                }
+                let items: Vec<(String, String)> = files
+                    .iter()
+                    .filter(|n| sftp::safe_local_name(n))
+                    .map(|n| (sftp::join(&self.remote_dir, n), n.clone()))
+                    .collect();
+                let local: Vec<(String, PathBuf)> = items
+                    .iter()
+                    .map(|(remote, name)| (remote.clone(), dir.join(name)))
+                    .collect();
+                self.edit_wait = Some(EditWait {
+                    program,
+                    files: local,
+                });
+                self.message = "Downloading…".into();
+                self.send(Request::Download {
+                    items,
+                    to: dir,
+                    overwrite: true,
+                });
+            }
+        }
+    }
+
+    /// The download for an editor has finished: start the program.
+    fn start_external(&mut self, wait: EditWait) {
+        let paths: Vec<PathBuf> = wait
+            .files
+            .iter()
+            .map(|(_, local)| local.clone())
+            .filter(|p| p.exists())
+            .collect();
+        if paths.is_empty() {
+            self.fail("The files could not be downloaded".into());
+            return;
+        }
+        match launch(&wait.program, &paths) {
+            Ok(()) => {
+                for (remote, local) in wait.files {
+                    if let Some(stamp) = file_stamp(&local) {
+                        let name = local
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.watches.push(Watch {
+                            remote,
+                            local,
+                            name,
+                            stamp,
+                            changed: None,
+                        });
+                    }
+                }
+                self.message = "Opened. Saving the file in the program uploads it again.".into();
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Sends back the files that the other programs have saved.
+    fn watch_files(&mut self) {
+        if self.watches.is_empty()
+            || self.watch_checked.elapsed() < std::time::Duration::from_millis(600)
+        {
+            return;
+        }
+        self.watch_checked = std::time::Instant::now();
+        let ready = self.ready();
+        let mut send = None;
+        for (i, watch) in self.watches.iter_mut().enumerate() {
+            let Some(stamp) = file_stamp(&watch.local) else {
+                continue;
+            };
+            if stamp != watch.stamp {
+                watch.stamp = stamp;
+                watch.changed = Some(std::time::Instant::now());
+            }
+            if watch
+                .changed
+                .is_some_and(|t| t.elapsed() > std::time::Duration::from_millis(900))
+                && ready
+                && send.is_none()
+            {
+                send = Some(i);
+            }
+        }
+        if let Some(i) = send {
+            self.watches[i].changed = None;
+            let (local, remote, name) = {
+                let w = &self.watches[i];
+                (w.local.clone(), w.remote.clone(), w.name.clone())
+            };
+            match std::fs::metadata(&local) {
+                Ok(m) if m.len() > EXTERNAL_LIMIT => {
+                    self.fail(format!("{name} is larger than 100 MB: not uploaded"));
+                }
+                _ => match std::fs::read(&local) {
+                    Ok(data) => {
+                        self.message = format!("Saving {name}…");
+                        self.send(Request::Write(remote, data));
+                    }
+                    Err(e) => self.fail(format!("cannot read {name}: {e}")),
+                },
+            }
+        }
+    }
+
+    fn note(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let now = chrono_now();
+        self.history.push(format!("{now}  {text}"));
+        if self.history.len() > 200 {
+            self.history.remove(0);
+        }
+    }
+
     fn fail(&mut self, message: String) {
+        self.note(&message);
         self.message = message;
         self.failed = true;
     }
@@ -441,6 +791,10 @@ impl SftpView {
     }
 
     pub fn poll(&mut self) {
+        self.watch_files();
+        if self.progress.is_none() {
+            self.rate = Rate::default();
+        }
         loop {
             let Some(reply) = self
                 .connection
@@ -470,7 +824,10 @@ impl SftpView {
                     }
                     self.remote_dir = path;
                 }
-                Reply::Progress(name, done, total) => self.progress = Some((name, done, total)),
+                Reply::Progress(name, done, total) => {
+                    self.rate.report(&name, done);
+                    self.progress = Some((name, done, total));
+                }
                 Reply::Content(path, data) => {
                     self.message.clear();
                     if let Some((wanted, edit)) = self.reading.take()
@@ -491,12 +848,26 @@ impl SftpView {
                         editor.saved.clone_from(&editor.text);
                         editor.error.clear();
                     }
+                    if self.progress.is_some() && self.rate.total() > 0 {
+                        let note = format!(
+                            "{message} ({} in {})",
+                            size_text(self.rate.total()),
+                            duration_text(self.rate.started.elapsed().as_secs())
+                        );
+                        self.note(&note);
+                    } else {
+                        self.note(&message);
+                    }
                     self.progress = None;
                     self.refresh();
                     self.message = message;
+                    if let Some(wait) = self.edit_wait.take() {
+                        self.start_external(wait);
+                    }
                 }
                 Reply::Failed(message) => {
                     self.reading = None;
+                    self.edit_wait = None;
                     if let Some(editor) = &mut self.editor
                         && editor.saving
                     {
@@ -593,8 +964,23 @@ impl SftpView {
         let usable = side == Side::Local || self.ready();
         match command {
             Command::Copy => self.copy(side),
-            Command::View | Command::Edit if usable => {
-                self.open_file(side, matches!(command, Command::Edit));
+            Command::Edit if usable => {
+                let name = self.pane(side).chosen().next().map(|i| i.name.clone());
+                if self.pane(side).selected.len() == 1
+                    && name.is_some_and(|n| self.uses_external(&n))
+                {
+                    self.open_external(side, self.external.clone());
+                } else {
+                    self.open_file(side, true);
+                }
+            }
+            Command::View | Command::EditBuiltin if usable => {
+                self.open_file(side, matches!(command, Command::EditBuiltin));
+            }
+            Command::OpenWith if usable => {
+                if let Some(file) = rfd::FileDialog::new().set_title("Open with…").pick_file() {
+                    self.open_external(side, file.display().to_string());
+                }
             }
             Command::Rename if usable => {
                 let pane = self.pane(side);
@@ -924,6 +1310,12 @@ impl SftpView {
                 if item(ui, "Edit", "F4", usable && selected == 1) {
                     out.push((active, Command::Edit));
                 }
+                if item(ui, "Edit in built-in editor", "", usable && selected == 1) {
+                    out.push((active, Command::EditBuiltin));
+                }
+                if item(ui, "Open with…", "", usable && selected > 0) {
+                    out.push((active, Command::OpenWith));
+                }
                 if item(ui, "Rename", "F2", usable && selected == 1) {
                     out.push((active, Command::Rename));
                 }
@@ -1140,6 +1532,12 @@ impl SftpView {
                         if !is_dir && item(ui, "Edit", "F4", usable && one) {
                             menu = Some(Command::Edit);
                         }
+                        if !is_dir && item(ui, "Edit in built-in editor", "", usable && one) {
+                            menu = Some(Command::EditBuiltin);
+                        }
+                        if !is_dir && item(ui, "Open with…", "", usable) {
+                            menu = Some(Command::OpenWith);
+                        }
                         let copy = if remote { "Download" } else { "Upload" };
                         if item(ui, copy, "F5", ready) {
                             menu = Some(Command::Copy);
@@ -1262,11 +1660,12 @@ impl SftpView {
                     // Cancelling closes the connection; Reconnect restores it.
                     c.cancel.store(true, Ordering::Relaxed);
                 }
+                let more = self.rate.text(total.saturating_sub(*done));
                 let bar = if *total == 0 {
                     egui::ProgressBar::new(0.0).text(name.as_str())
                 } else {
                     egui::ProgressBar::new(*done as f32 / *total as f32).text(format!(
-                        "{name}  {} / {}",
+                        "{name}  {} / {}  {more}",
                         size_text(*done),
                         size_text(*total)
                     ))
@@ -1277,6 +1676,21 @@ impl SftpView {
             ui.colored_label(ui.visuals().error_fg_color, &self.message);
         } else {
             ui.label(&self.message);
+        }
+        if !self.history.is_empty() {
+            // A small log of what happened, scrolled to the newest line.
+            egui::ScrollArea::vertical()
+                .id_salt("transfer log")
+                .max_height(46.0)
+                .stick_to_bottom(true)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for line in &self.history {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(line).small().weak()).truncate(),
+                        );
+                    }
+                });
         }
         ui.horizontal(|ui| {
             for (text, command) in [
@@ -1296,6 +1710,11 @@ impl SftpView {
 
     pub fn show(&mut self, ui: &mut egui::Ui, enabled: bool) -> Option<ViewEvent> {
         self.poll();
+        if !self.watches.is_empty() {
+            // The other programs save without telling the window.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(600));
+        }
         // Files dragged from the desktop are uploaded.
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
@@ -1510,6 +1929,19 @@ impl SftpView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_and_the_speed_text() {
+        assert_eq!(duration_text(65), "1:05");
+        assert_eq!(duration_text(3723), "1:02:03");
+        let mut rate = Rate::default();
+        assert_eq!(rate.text(100), "");
+        rate.speed = 1024.0 * 1024.0;
+        assert_eq!(rate.text(60 * 1024 * 1024), "1.0 MB/s, 1:00 left");
+        rate.report("a", 100);
+        rate.report("b", 50);
+        assert_eq!(rate.total(), 150);
+    }
 
     fn entry(name: &str, is_dir: bool, size: u64) -> Item {
         Item {

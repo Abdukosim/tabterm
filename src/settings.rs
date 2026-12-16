@@ -238,6 +238,10 @@ pub struct Settings {
     /// How solid the terminal background is, in percent (100 = opaque). Below
     /// that the desktop shows through the window.
     pub terminal_opacity: u8,
+    /// Program that edits files from the SFTP window (empty: the built-in editor).
+    pub sftp_editor: String,
+    /// Extensions (comma separated) opened in that program; empty means all files.
+    pub sftp_editor_extensions: String,
     /// Icons of the items of the terminal menu: item name to icon file.
     pub menu_icons: std::collections::BTreeMap<String, String>,
     /// Lock the screen after this many idle minutes (0 = never).
@@ -283,6 +287,8 @@ impl Default for Settings {
             lock_minutes: 0,
             keys: Default::default(),
             menu_icons: Default::default(),
+            sftp_editor: String::new(),
+            sftp_editor_extensions: String::new(),
             terminal_opacity: 100,
             ui_font_size: 13.0,
             list_font_size: 13.0,

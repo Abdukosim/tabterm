@@ -328,3 +328,8 @@ Windows releases are signed with a certificate provided by the
 repository from a `v*` tag are signed. tabterm does not send data anywhere except
 the connections you start and an optional check of the GitHub releases page for
 a newer version.
+
+### 0.6.21 notes
+
+- SFTP: the progress bar shows speed and time left; a small log under it keeps what happened.
+- SFTP: Options > Files (SFTP) sets an editor program (for example Notepad++). Double-click or F4 downloads the file to a private temporary folder, starts the program and uploads the file again every time you save it. "Open with…" and "Edit in built-in editor" are in the right-click menu.
