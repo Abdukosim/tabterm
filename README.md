@@ -348,3 +348,7 @@ a newer version.
 - Export / Import has Browse buttons.
 - The interface text slider applies the size when you let go (it no longer jitters at small sizes).
 - Session properties: "Server system" (RHEL, Oracle Linux, Ubuntu, Debian, FreeBSD, OpenBSD or a custom path) tells where sftp-server is, for SFTP sudo.
+
+### 0.6.24 notes
+
+- Session properties have their own SFTP section: "Server system" (Linux: RHEL, Oracle, Ubuntu, Debian, SUSE, Arch, Alpine; Unix: FreeBSD, OpenBSD, NetBSD, Solaris, AIX, or a custom path) and "Open SFTP": Normal (sudo is offered when access is denied), With sudo (the sudo password is asked when the window opens), Without sudo (never offered by itself).

@@ -315,6 +315,8 @@ pub struct SftpView {
     external_types: Vec<String>,
     /// The files are served by a root process (through sudo).
     sudo: bool,
+    /// The session never offers sudo by itself (it stays in the Remote menu).
+    never_ask_sudo: bool,
     /// The last request, to send again after sudo.
     last_request: Option<Request>,
     /// An event for the application, from a prompt.
@@ -506,6 +508,7 @@ impl SftpView {
             external: String::new(),
             external_types: Vec::new(),
             sudo: false,
+            never_ask_sudo: session.sftp_mode == "plain",
             last_request: None,
             event: None,
             edit_wait: None,
@@ -521,6 +524,12 @@ impl SftpView {
             reading: None,
         };
         view.read_local(local_dir);
+        if session.sftp_mode == "sudo" {
+            view.prompt = Some(Prompt::Sudo {
+                password: Zeroizing::default(),
+                retry: None,
+            });
+        }
         match Connection::open(session, offer, ctx.clone(), None, Vec::new()) {
             Ok(connection) => {
                 view.connection = Some(connection);
@@ -951,7 +960,7 @@ impl SftpView {
                     self.remote.path.clone_from(&self.remote_dir);
                     let denied = message.contains("SFTP status 3")
                         || message.to_lowercase().contains("permission denied");
-                    if denied && !self.sudo && self.prompt.is_none() {
+                    if denied && !self.sudo && !self.never_ask_sudo && self.prompt.is_none() {
                         self.prompt = Some(Prompt::Sudo {
                             password: Zeroizing::default(),
                             retry: refused,

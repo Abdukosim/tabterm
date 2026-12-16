@@ -426,53 +426,6 @@ impl App {
                                      Options > Connection. Your organisation's rules may forbid it."),
                                 );
                             }
-                            if draft.is_ssh() {
-                                ui.horizontal(|ui| {
-                                    ui.label(crate::lang::tr("Server system"));
-                                    let shown = crate::config::SERVER_SYSTEMS
-                                        .iter()
-                                        .find(|(key, _, _)| *key == draft.server_os)
-                                        .map(|(_, name, _)| *name)
-                                        .unwrap_or(match draft.server_os.as_str() {
-                                            "custom" => "Custom path",
-                                            _ => "Default",
-                                        });
-                                    egui::ComboBox::from_id_salt("server os")
-                                        .selected_text(crate::lang::tr(shown))
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut draft.server_os,
-                                                String::new(),
-                                                "Default",
-                                            );
-                                            for (key, name, _) in crate::config::SERVER_SYSTEMS {
-                                                ui.selectable_value(
-                                                    &mut draft.server_os,
-                                                    (*key).to_string(),
-                                                    *name,
-                                                );
-                                            }
-                                            ui.selectable_value(
-                                                &mut draft.server_os,
-                                                "custom".to_string(),
-                                                "Custom path",
-                                            );
-                                        })
-                                        .response
-                                        .on_hover_text(
-                                            crate::lang::tr("Tells where sftp-server is, for \"Use sudo\" in the \
-                                             SFTP window. Default: the path set under Options > \
-                                             Files (SFTP), or the usual places."),
-                                        );
-                                });
-                                if draft.server_os == "custom" {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut draft.sftp_server)
-                                            .hint_text("/usr/lib/openssh/sftp-server")
-                                            .desired_width(300.0),
-                                    );
-                                }
-                            }
                                 ui.checkbox(
                                     &mut draft.x11,
                                     crate::lang::tr("Forward X11 (run graphical programs through X.Org)"),
@@ -489,6 +442,100 @@ impl App {
                                     ),
                                 );
                             });
+                            if draft.is_ssh() {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.strong(crate::lang::tr("SFTP"));
+                                ui.horizontal(|ui| {
+                                    ui.label(crate::lang::tr("Server system"));
+                                    let shown = crate::config::SERVER_SYSTEMS
+                                        .iter()
+                                        .find(|(key, _, _)| *key == draft.server_os)
+                                        .map(|(_, name, _)| *name)
+                                        .unwrap_or(match draft.server_os.as_str() {
+                                            "custom" => "Custom path",
+                                            _ => "Default",
+                                        });
+                                    egui::ComboBox::from_id_salt("server os")
+                                        .selected_text(crate::lang::tr(shown))
+                                        .width(260.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut draft.server_os,
+                                                String::new(),
+                                                crate::lang::tr("Default"),
+                                            );
+                                            for (n, (key, name, _)) in
+                                                crate::config::SERVER_SYSTEMS.iter().enumerate()
+                                            {
+                                                if n == 0 {
+                                                    ui.separator();
+                                                    ui.weak(crate::lang::tr("Linux"));
+                                                } else if n == crate::config::LINUX_SYSTEMS {
+                                                    ui.separator();
+                                                    ui.weak(crate::lang::tr("Unix"));
+                                                }
+                                                ui.selectable_value(
+                                                    &mut draft.server_os,
+                                                    (*key).to_string(),
+                                                    *name,
+                                                );
+                                            }
+                                            ui.separator();
+                                            ui.selectable_value(
+                                                &mut draft.server_os,
+                                                "custom".to_string(),
+                                                crate::lang::tr("Custom path"),
+                                            );
+                                        });
+                                });
+                                if draft.server_os == "custom" {
+                                    ui.horizontal(|ui| {
+                                        ui.label("sftp-server");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.sftp_server)
+                                                .hint_text("/usr/lib/openssh/sftp-server")
+                                                .desired_width(300.0),
+                                        );
+                                    });
+                                } else if let Some((_, _, path)) = crate::config::SERVER_SYSTEMS
+                                    .iter()
+                                    .find(|(key, _, _)| *key == draft.server_os)
+                                {
+                                    ui.weak(format!("sftp-server: {path}"));
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(crate::lang::tr("Open SFTP"));
+                                    let shown = match draft.sftp_mode.as_str() {
+                                        "sudo" => "With sudo",
+                                        "plain" => "Without sudo",
+                                        _ => "Normal",
+                                    };
+                                    egui::ComboBox::from_id_salt("sftp mode")
+                                        .selected_text(crate::lang::tr(shown))
+                                        .show_ui(ui, |ui| {
+                                            for (key, name) in [
+                                                ("", "Normal"),
+                                                ("sudo", "With sudo"),
+                                                ("plain", "Without sudo"),
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut draft.sftp_mode,
+                                                    key.to_string(),
+                                                    crate::lang::tr(name),
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.weak(crate::lang::tr(
+                                    "Normal: sudo is offered when the server refuses access. With sudo: the sudo password is asked when the SFTP window opens. Without sudo: sudo is never offered by itself (Remote > Use sudo… still works).",
+                                ));
+                                ui.weak(crate::lang::tr(
+                                    "Where sftp-server is on this server, for \"Use sudo\" in the SFTP window. Default: the path under Options > Files (SFTP), or the usual places.",
+                                ));
+                                ui.add_space(6.0);
+                                ui.separator();
+                            }
                             if draft.is_ssh() {
                                 ui.label(crate::lang::tr("Extra SSH options"));
                                 egui::ComboBox::from_id_salt("ssh presets")

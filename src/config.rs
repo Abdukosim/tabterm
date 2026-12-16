@@ -62,6 +62,10 @@ pub struct Session {
     pub server_os: String,
     /// The path of `sftp-server` when `server_os` is `custom`.
     pub sftp_server: String,
+    /// How the SFTP window starts: empty = normally (sudo is offered when
+    /// access is denied), `sudo` = asks for the sudo password at once,
+    /// `plain` = never offers sudo by itself.
+    pub sftp_mode: String,
     /// Set when connecting: seconds between keep-alive probes (0 = off).
     #[serde(skip)]
     pub keepalive: u32,
@@ -70,7 +74,8 @@ pub struct Session {
     pub proxy_command: String,
 }
 
-/// Servers whose `sftp-server` has a known place: key, name, path.
+/// Servers whose `sftp-server` has a known place: key, name, path. The
+/// Linux entries come first, then the other Unix systems.
 pub const SERVER_SYSTEMS: &[(&str, &str, &str)] = &[
     (
         "rhel",
@@ -80,9 +85,18 @@ pub const SERVER_SYSTEMS: &[(&str, &str, &str)] = &[
     ("oracle", "Oracle Linux", "/usr/libexec/openssh/sftp-server"),
     ("ubuntu", "Ubuntu", "/usr/lib/openssh/sftp-server"),
     ("debian", "Debian", "/usr/lib/openssh/sftp-server"),
+    ("suse", "SUSE / openSUSE", "/usr/lib/ssh/sftp-server"),
+    ("arch", "Arch Linux", "/usr/lib/ssh/sftp-server"),
+    ("alpine", "Alpine Linux", "/usr/lib/ssh/sftp-server"),
     ("freebsd", "FreeBSD", "/usr/libexec/sftp-server"),
     ("openbsd", "OpenBSD", "/usr/libexec/sftp-server"),
+    ("netbsd", "NetBSD", "/usr/libexec/sftp-server"),
+    ("solaris", "Solaris / illumos", "/usr/lib/ssh/sftp-server"),
+    ("aix", "AIX", "/usr/sbin/sftp-server"),
 ];
+
+/// How many of `SERVER_SYSTEMS` are Linux; the rest are other Unix systems.
+pub const LINUX_SYSTEMS: usize = 7;
 
 impl Session {
     /// The path of the `sftp-server` program for this server; `default` (the
@@ -160,6 +174,7 @@ impl Default for Session {
             totp: false,
             server_os: String::new(),
             sftp_server: String::new(),
+            sftp_mode: String::new(),
             keepalive: 0,
             proxy_command: String::new(),
         }
