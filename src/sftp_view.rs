@@ -12,6 +12,7 @@ use crate::config::Session;
 use crate::offer::Offer;
 use crate::sftp::{self, Entry};
 use crate::transfer::{Connection, Reply, Request};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Side {
@@ -198,6 +199,8 @@ enum Command {
     View,
     Edit,
     EditBuiltin,
+    /// Serve the files through sudo, or stop doing so.
+    Sudo,
     /// Ask for a program, then open the files with it.
     OpenWith,
     Go(String),
@@ -211,6 +214,12 @@ enum Command {
 pub enum ViewEvent {
     /// Open a shell to the same server.
     Terminal,
+    /// Connect again with the files served by `sudo` (`Some` password), or
+    /// without it (`None`); then send `retry`.
+    Sudo {
+        password: Option<Zeroizing<String>>,
+        retry: Option<Request>,
+    },
 }
 
 enum Prompt {
@@ -226,6 +235,11 @@ enum Prompt {
         paths: Vec<String>,
         mode: u32,
         octal: String,
+    },
+    /// The password of sudo, and the request that was refused.
+    Sudo {
+        password: Zeroizing<String>,
+        retry: Option<Request>,
     },
 }
 
@@ -299,6 +313,12 @@ pub struct SftpView {
     /// The program for editing files, from the options, and its file types.
     external: String,
     external_types: Vec<String>,
+    /// The files are served by a root process (through sudo).
+    sudo: bool,
+    /// The last request, to send again after sudo.
+    last_request: Option<Request>,
+    /// An event for the application, from a prompt.
+    event: Option<ViewEvent>,
     edit_wait: Option<EditWait>,
     watches: Vec<Watch>,
     watch_checked: std::time::Instant,
@@ -485,6 +505,9 @@ impl SftpView {
             rate: Rate::default(),
             external: String::new(),
             external_types: Vec::new(),
+            sudo: false,
+            last_request: None,
+            event: None,
             edit_wait: None,
             watches: Vec::new(),
             watch_checked: std::time::Instant::now(),
@@ -498,7 +521,7 @@ impl SftpView {
             reading: None,
         };
         view.read_local(local_dir);
-        match Connection::open(session, offer, ctx.clone()) {
+        match Connection::open(session, offer, ctx.clone(), None, Vec::new()) {
             Ok(connection) => {
                 view.connection = Some(connection);
                 view.pending = 1;
@@ -521,6 +544,7 @@ impl SftpView {
     }
 
     pub fn disconnect(&mut self) {
+        self.sudo = false;
         self.watches.clear();
         self.edit_wait = None;
         self.clean_edits();
@@ -715,6 +739,46 @@ impl SftpView {
         }
     }
 
+    /// Connects again: with the files served through `sudo` when a password is
+    /// given, else as the plain user. Goes back to the folder and sends `retry`.
+    pub fn restart(
+        &mut self,
+        session: &Session,
+        offer: Option<Offer>,
+        ctx: &egui::Context,
+        sudo: Option<(&str, &str)>,
+        retry: Option<Request>,
+    ) {
+        let mut first = Vec::new();
+        if !self.remote_dir.is_empty() {
+            first.push(Request::List(Some(self.remote_dir.clone())));
+        }
+        first.extend(retry);
+        self.watches.clear();
+        self.edit_wait = None;
+        self.connection = None;
+        self.prompt = None;
+        self.progress = None;
+        let count = first.len().max(1);
+        match Connection::open(session, offer, ctx.clone(), sudo, first) {
+            Ok(connection) => {
+                self.connection = Some(connection);
+                self.pending = count;
+                self.sudo = sudo.is_some();
+                self.failed = false;
+                self.message = if self.sudo {
+                    "Connecting with sudo…".into()
+                } else {
+                    "Connecting…".into()
+                };
+            }
+            Err(e) => {
+                self.sudo = false;
+                self.fail(format!("{e:#}"));
+            }
+        }
+    }
+
     fn note(&mut self, text: &str) {
         if text.is_empty() {
             return;
@@ -772,6 +836,10 @@ impl SftpView {
         ) {
             self.progress = Some(("Starting…".into(), 0, 0));
         }
+        self.last_request = match &request {
+            Request::Write(_, data) if data.len() > 4 * 1024 * 1024 => None,
+            other => Some(other.clone()),
+        };
         match connection.send(request) {
             Ok(()) => {
                 self.pending += 1;
@@ -868,6 +936,8 @@ impl SftpView {
                 Reply::Failed(message) => {
                     self.reading = None;
                     self.edit_wait = None;
+                    // `refresh` below sends a request too: keep the refused one.
+                    let refused = self.last_request.take();
                     if let Some(editor) = &mut self.editor
                         && editor.saving
                     {
@@ -879,9 +949,22 @@ impl SftpView {
                         self.refresh();
                     }
                     self.remote.path.clone_from(&self.remote_dir);
+                    let denied = message.contains("SFTP status 3")
+                        || message.to_lowercase().contains("permission denied");
+                    if denied && !self.sudo && self.prompt.is_none() {
+                        self.prompt = Some(Prompt::Sudo {
+                            password: Zeroizing::default(),
+                            retry: refused,
+                        });
+                    }
                     self.fail(message);
                 }
                 Reply::Disconnected(message) => {
+                    let message = if self.sudo {
+                        format!("sudo did not start: wrong password, or not allowed.\n{message}")
+                    } else {
+                        message
+                    };
                     self.disconnect();
                     self.fail(message);
                 }
@@ -976,6 +1059,19 @@ impl SftpView {
             }
             Command::View | Command::EditBuiltin if usable => {
                 self.open_file(side, matches!(command, Command::EditBuiltin));
+            }
+            Command::Sudo if self.connection.is_some() => {
+                if self.sudo {
+                    self.event = Some(ViewEvent::Sudo {
+                        password: None,
+                        retry: None,
+                    });
+                } else {
+                    self.prompt = Some(Prompt::Sudo {
+                        password: Zeroizing::default(),
+                        retry: None,
+                    });
+                }
             }
             Command::OpenWith if usable => {
                 if let Some(file) = rfd::FileDialog::new().set_title("Open with…").pick_file() {
@@ -1245,6 +1341,8 @@ impl SftpView {
         let ready = self.ready();
         let usable = active == Side::Local || ready;
         let selected = self.pane(active).selected.len();
+        let sudo = self.sudo;
+        let linked = self.connection.is_some();
         let side_menu = |ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>| {
             let usable = side == Side::Local || ready;
             if item(ui, "Parent Folder", "Backspace", usable) {
@@ -1255,6 +1353,16 @@ impl SftpView {
             }
             if item(ui, "Refresh", "Ctrl+R", usable) {
                 out.push((side, Command::Refresh));
+            }
+            if side == Side::Remote {
+                let text = if sudo {
+                    "Stop using sudo"
+                } else {
+                    "Use sudo…"
+                };
+                if item(ui, text, "", linked) {
+                    out.push((side, Command::Sudo));
+                }
             }
             ui.separator();
             for (text, by) in [
@@ -1652,6 +1760,12 @@ impl SftpView {
     }
 
     fn status(&mut self, ui: &mut egui::Ui, out: &mut Vec<(Side, Command)>) {
+        if self.sudo {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The server side runs as root (sudo). Remote > Stop using sudo ends it.",
+            );
+        }
         if let Some((name, done, total)) = &self.progress {
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked()
@@ -1752,7 +1866,7 @@ impl SftpView {
             self.show_prompt(ui.ctx());
             self.show_editor(ui.ctx());
         }
-        event
+        event.or_else(|| self.event.take())
     }
 
     fn rename_local(&mut self, from: &str, name: &str) -> std::io::Result<()> {
@@ -1810,6 +1924,13 @@ impl SftpView {
             }
             Prompt::Properties { paths, mode, .. } => {
                 self.send(Request::Chmod(paths.clone(), *mode));
+                return true;
+            }
+            Prompt::Sudo { password, retry } => {
+                self.event = Some(ViewEvent::Sudo {
+                    password: Some(password.clone()),
+                    retry: retry.clone(),
+                });
                 return true;
             }
         };
@@ -1905,6 +2026,25 @@ impl SftpView {
                     });
                     ui.weak("The contents of folders are not changed.");
                     "Apply"
+                }
+                Prompt::Sudo { password, retry } => {
+                    ui.label(if retry.is_some() {
+                        "The server refused this. Serve the files through sudo (as root) \
+                         and try again?"
+                    } else {
+                        "Serve the files through sudo (as root) from now on?"
+                    });
+                    ui.add_space(4.0);
+                    ui.label("Password of sudo (leave empty if it needs none)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut **password)
+                            .password(true)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .request_focus();
+                    ui.weak("It stays in memory and goes only to this server.");
+                    typed = true;
+                    "Use sudo"
                 }
             };
             ui.horizontal(|ui| {

@@ -240,6 +240,8 @@ pub struct Settings {
     pub terminal_opacity: u8,
     /// Program that edits files from the SFTP window (empty: the built-in editor).
     pub sftp_editor: String,
+    /// Path of the file server on the remote side for sudo (empty: look for it).
+    pub sftp_server_path: String,
     /// Extensions (comma separated) opened in that program; empty means all files.
     pub sftp_editor_extensions: String,
     /// Icons of the items of the terminal menu: item name to icon file.
@@ -288,6 +290,7 @@ impl Default for Settings {
             keys: Default::default(),
             menu_icons: Default::default(),
             sftp_editor: String::new(),
+            sftp_server_path: String::new(),
             sftp_editor_extensions: String::new(),
             terminal_opacity: 100,
             ui_font_size: 13.0,

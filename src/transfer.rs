@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use eframe::egui;
 
 use crate::config::Session;
@@ -60,10 +60,14 @@ pub struct Connection {
     _offer: Option<Offer>,
 }
 
-fn command(session: &Session, offer: Option<&Offer>) -> Result<Command> {
+fn command(session: &Session, offer: Option<&Offer>, sudo: Option<&str>) -> Result<Command> {
     let mut command = Command::new("ssh");
+    let args = match sudo {
+        Some(server) => ssh::sftp_sudo_args(session, server)?,
+        None => ssh::sftp_args(session)?,
+    };
     command
-        .args(ssh::sftp_args(session)?)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -84,11 +88,29 @@ fn command(session: &Session, offer: Option<&Offer>) -> Result<Command> {
 type Sftp = Client<ChildStdout, ChildStdin>;
 
 impl Connection {
-    pub fn open(session: &Session, offer: Option<Offer>, ctx: egui::Context) -> Result<Self> {
-        let mut child = command(session, offer.as_ref())?
+    /// `sudo`: the sudo password and the path of the remote file server (empty:
+    /// find it); the files are then served by a root process. `first` are the
+    /// requests to send at the start (none: list the home folder).
+    pub fn open(
+        session: &Session,
+        offer: Option<Offer>,
+        ctx: egui::Context,
+        sudo: Option<(&str, &str)>,
+        first: Vec<Request>,
+    ) -> Result<Self> {
+        let mut child = command(session, offer.as_ref(), sudo.map(|(_, server)| server))?
             .spawn()
             .context("cannot start `ssh`")?;
-        let stdin = child.stdin.take().context("no stdin")?;
+        let mut stdin = child.stdin.take().context("no stdin")?;
+        if let Some((password, _)) = sudo {
+            use std::io::Write;
+            if password.contains(['\n', '\r']) {
+                bail!("the password cannot hold a line break");
+            }
+            // The first line of the input is the password; `sudo` never sees it
+            // on a command line.
+            writeln!(stdin, "{password}").context("cannot start sudo")?;
+        }
         let stdout = child.stdout.take().context("no stdout")?;
         let mut stderr = child.stderr.take().context("no stderr")?;
 
@@ -149,7 +171,12 @@ impl Connection {
             child,
             _offer: offer,
         };
-        connection.send(Request::List(None))?;
+        if first.is_empty() {
+            connection.send(Request::List(None))?;
+        }
+        for request in first {
+            connection.send(request)?;
+        }
         Ok(connection)
     }
 

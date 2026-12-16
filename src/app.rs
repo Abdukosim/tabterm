@@ -302,6 +302,12 @@ pub enum Action {
     Pane(PaneCmd),
     Connect(Vec<Session>),
     Files(Session),
+    /// Serve the files of the active SFTP tab through sudo (or not), then
+    /// send the request that was refused.
+    SftpSudo(
+        Option<zeroize::Zeroizing<String>>,
+        Option<crate::transfer::Request>,
+    ),
     New(String),
     Edit(usize),
     Duplicate(usize),
@@ -1388,6 +1394,31 @@ impl App {
             Action::Files(session) => {
                 if let Some(files) = self.files(&session, ctx) {
                     self.add_tab(session, files);
+                }
+            }
+            Action::SftpSudo(password, retry) => {
+                let Some(tab) = self.tabs.get(self.active) else {
+                    return;
+                };
+                let (id, session) = (tab.id, tab.session.clone());
+                if !matches!(tab.content, Content::Files(_)) {
+                    return;
+                }
+                let routed = self.routed_files(&session);
+                let offer = self.offer(&routed);
+                let effective = match self.effective(&routed) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.dialog = Some(Dialog::Message(e));
+                        return;
+                    }
+                };
+                let server = self.settings.sftp_server_path.clone();
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
+                    && let Content::Files(files) = &mut tab.content
+                {
+                    let sudo = password.as_ref().map(|p| (p.as_str(), server.as_str()));
+                    files.restart(&effective, offer, ctx, sudo, retry);
                 }
             }
             Action::New(folder) => {
@@ -2535,8 +2566,14 @@ impl App {
                     &self.settings.sftp_editor_extensions,
                 );
                 let event = ui.push_id(id, |ui| files.show(ui, !blocked)).inner;
-                if let Some(ViewEvent::Terminal) = event {
-                    actions.push(Action::Connect(vec![tab.session.clone()]));
+                match event {
+                    Some(ViewEvent::Terminal) => {
+                        actions.push(Action::Connect(vec![tab.session.clone()]));
+                    }
+                    Some(ViewEvent::Sudo { password, retry }) => {
+                        actions.push(Action::SftpSudo(password, retry));
+                    }
+                    None => {}
                 }
             }
         }

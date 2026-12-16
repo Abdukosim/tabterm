@@ -223,6 +223,67 @@ pub fn sftp_args(session: &Session) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// Where OpenSSH keeps the program that serves the files, on common systems.
+const SFTP_SERVERS: &[&str] = &[
+    "/usr/lib/openssh/sftp-server",
+    "/usr/libexec/openssh/sftp-server",
+    "/usr/lib/ssh/sftp-server",
+    "/usr/libexec/sftp-server",
+    "/usr/lib/sftp-server",
+];
+
+/// Wraps a text in single quotes for a POSIX shell.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The command that runs the file server of the remote side as root. It reads
+/// the sudo password from the first line of its input (so it never appears in
+/// a command line), gives it to `sudo` through a one-line askpass helper, and
+/// then the SFTP conversation goes on over the same input and output.
+pub fn sudo_sftp_command(server: &str) -> String {
+    let paths = if server.trim().is_empty() {
+        SFTP_SERVERS.join(" ")
+    } else {
+        quote(server.trim())
+    };
+    let find = format!(
+        "for s in {paths}; do [ -x \"$s\" ] && exec \"$s\"; done; \
+         echo 'sftp-server was not found' >&2; exit 127"
+    );
+    let script = format!(
+        "IFS= read -r p || exit 1; \
+         a=$(mktemp) || exit 1; chmod 700 \"$a\"; \
+         printf '#!/bin/sh\\nprintf \"%%s\\\\n\" \"$TABTERM_P\"\\n' > \"$a\"; \
+         TABTERM_P=$p SUDO_ASKPASS=$a sudo -A sh -c {}; r=$?; rm -f \"$a\"; exit $r",
+        quote(&find)
+    );
+    format!("sh -c {}", quote(&script))
+}
+
+/// Like `sftp_args`, but the file server runs through `sudo`.
+pub fn sftp_sudo_args(session: &Session, server: &str) -> Result<Vec<String>> {
+    let plain = Session {
+        x11: false,
+        x11_trusted: false,
+        ..session.clone()
+    };
+    let mut args = args(&plain)?;
+    let host = args.split_off(args.len() - 2);
+    for option in [
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ClearAllForwardings=yes",
+        "PermitLocalCommand=no",
+        "RequestTTY=no",
+    ] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    args.extend(host);
+    args.push(sudo_sftp_command(server));
+    Ok(args)
+}
+
 /// Parses `[user@]host[:port]`, with `[addr]:port` for IPv6.
 pub fn parse_target(text: &str) -> Option<Session> {
     let text = text.trim();
@@ -358,5 +419,56 @@ mod tests {
     fn host_comes_last_after_separator() {
         let s = parse_target("admin@sw1").unwrap();
         assert_eq!(args(&s).unwrap(), ["-p", "22", "-l", "admin", "--", "sw1"]);
+    }
+
+    /// The root file server: the password goes to `sudo` through the helper, and
+    /// what follows on the input reaches the server untouched.
+    #[cfg(unix)]
+    #[test]
+    fn the_sudo_command_passes_the_password_and_then_the_stream() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("tabterm-sudo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // A `sudo -A` that asks the helper and checks the answer.
+        script(
+            "sudo",
+            "#!/bin/sh\n[ \"$1\" = -A ] || exit 2\nshift\n\
+             [ \"$($SUDO_ASKPASS)\" = 'pa ss$word' ] || { echo 'bad password' >&2; exit 1; }\n\
+             exec \"$@\"\n",
+        );
+        let server = script("server", "#!/bin/sh\nread l\necho \"served:$l\"\n");
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let run = |password: &str| {
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(sudo_sftp_command(server.to_str().unwrap()))
+                .env("PATH", &path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(format!("{password}\nhello\n").as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let good = run("pa ss$word");
+        assert_eq!(String::from_utf8_lossy(&good.stdout), "served:hello\n");
+        let bad = run("wrong");
+        assert!(!bad.status.success());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("bad password"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

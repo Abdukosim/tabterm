@@ -333,3 +333,8 @@ a newer version.
 
 - SFTP: the progress bar shows speed and time left; a small log under it keeps what happened.
 - SFTP: Options > Files (SFTP) sets an editor program (for example Notepad++). Double-click or F4 downloads the file to a private temporary folder, starts the program and uploads the file again every time you save it. "Open with…" and "Edit in built-in editor" are in the right-click menu.
+
+### 0.6.22 notes
+
+- SFTP sudo: when the server answers "Permission denied", tabterm asks for the sudo password, reconnects with the file server started through `sudo -A` and repeats the refused action. Remote > Use sudo… does the same by hand; Remote > Stop using sudo ends it. The password goes to the server on the first input line (never on a command line) and stays in memory only.
+- Options > Files (SFTP) > "sftp-server (sudo)": the path of the server program on the remote machine (empty: tabterm tries the usual places).

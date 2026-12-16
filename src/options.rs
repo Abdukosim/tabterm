@@ -1921,7 +1921,20 @@ impl App {
                         .desired_width(330.0),
                 );
                 ui.end_row();
+                ui.label("sftp-server (sudo)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.sftp_server_path)
+                        .hint_text("empty: look in the usual places")
+                        .desired_width(330.0),
+                );
+                ui.end_row();
             });
+        ui.add_space(4.0);
+        ui.weak(
+            "\"Use sudo\" in the Remote menu (also offered when the server says permission \
+             denied) runs the file server of the remote side through sudo, as root. The \
+             path above is where that program is on the server; empty tries the usual ones.",
+        );
         ui.add_space(4.0);
         ui.weak(
             "Other files, and \"Edit in built-in editor\" in the right-click menu, use the \
