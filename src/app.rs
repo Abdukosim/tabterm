@@ -491,9 +491,15 @@ impl App {
         });
     }
 
+    /// The fonts the user imported.
+    pub fn fonts_dir(&self) -> std::path::PathBuf {
+        self.path.with_file_name("fonts")
+    }
+
     pub fn apply_font(&mut self, ctx: &egui::Context) {
+        let own = self.fonts_dir();
         self.fonts
-            .get_or_insert_with(SystemFonts::load)
+            .get_or_insert_with(|| SystemFonts::load(&own))
             .apply(ctx, &self.settings.font);
     }
 
@@ -2531,6 +2537,10 @@ impl App {
             Some(view::Menu::ClosePane) => actions.push(Action::Pane(PaneCmd::Close)),
             Some(view::Menu::Rename) => actions.push(Action::Rename(id)),
             Some(view::Menu::Settings) => actions.push(Action::SessionSettings(id)),
+            Some(view::Menu::Paste) => {
+                self.focus_terminal = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
             Some(view::Menu::Reconnect) => actions.push(Action::Reconnect),
             Some(view::Menu::Log) => actions.push(Action::ShowLog(id)),
             None => {}
@@ -2811,6 +2821,7 @@ impl eframe::App for App {
             copy: keybind::combo(&self.settings.keys, "copy"),
             paste: keybind::combo(&self.settings.keys, "paste"),
             right_paste: self.settings.right_click_paste,
+            plain_paste: self.settings.plain_paste,
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, view_keys));
         self.watch_idle(&ctx);

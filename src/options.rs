@@ -146,6 +146,8 @@ struct GatewayEdit {
     sftp_port: String,
     /// A new password to save into KeePass for the gateway.
     password: Zeroizing<String>,
+    /// A one-time code key to save into the KeePass entry.
+    otp_key: Zeroizing<String>,
     search: String,
     error: String,
 }
@@ -464,6 +466,8 @@ impl App {
     pub fn options_ui(&mut self, ui: &mut egui::Ui, state: &mut OptionsState) -> bool {
         let mut keep = true;
         let gateway_label = self.gateway_label();
+        // As tall as the window allows, and wider than before.
+        let height = (ui.ctx().content_rect().height() - 230.0).clamp(400.0, 760.0);
         ui.horizontal_top(|ui| {
             egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
@@ -474,11 +478,11 @@ impl App {
                 .corner_radius(3)
                 .inner_margin(6)
                 .show(ui, |ui| {
-                    ui.set_width(180.0);
+                    ui.set_width(190.0);
                     egui::ScrollArea::vertical()
                         .id_salt("options tree")
-                        .max_height(400.0)
-                        .min_scrolled_height(400.0)
+                        .max_height(height)
+                        .min_scrolled_height(height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
@@ -488,14 +492,14 @@ impl App {
                 });
             ui.add_space(6.0);
             ui.vertical(|ui| {
-                ui.set_width(570.0);
+                ui.set_width(700.0);
                 egui::ScrollArea::vertical()
                     .id_salt(("options page", state.page as u8))
-                    .max_height(400.0)
-                    .min_scrolled_height(400.0)
+                    .max_height(height)
+                    .min_scrolled_height(height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_width(560.0);
+                        ui.set_width(684.0);
                         match state.page {
                             Page::Paths => self.page_paths(ui),
                             Page::MasterPassword => self.page_master(ui, &mut state.master),
@@ -1220,6 +1224,20 @@ impl App {
             )
             .changed();
         ui.weak("Middle click always pastes. Shift+Insert pastes with either setting.");
+        let plain = ui
+            .checkbox(
+                &mut self.settings.plain_paste,
+                "Plain paste: no highlight, one Enter runs it",
+            )
+            .on_hover_text(
+                "Sends the text as typed and leaves out its last line break, so the shell \
+                 shows it unmarked and Enter runs it. Off: \"bracketed paste\", which a \
+                 shell can show highlighted and waits for a second Enter.",
+            )
+            .changed();
+        if plain {
+            self.save_settings();
+        }
         if changed {
             self.save_settings();
         }
@@ -1586,8 +1604,9 @@ impl App {
 
     fn page_appearance(&mut self, ui: &mut egui::Ui) {
         page_title(ui, "Appearance");
+        let own = self.fonts_dir();
         self.fonts
-            .get_or_insert_with(crate::fonts::SystemFonts::load);
+            .get_or_insert_with(|| crate::fonts::SystemFonts::load(&own));
         let before = self.settings.clone();
         egui::Grid::new("look")
             .num_columns(2)
@@ -1611,6 +1630,45 @@ impl App {
                             ui.selectable_value(&mut self.settings.font, name, label);
                         }
                     });
+                ui.end_row();
+                ui.label("");
+                ui.horizontal(|ui| {
+                    let note_id = ui.make_persistent_id("font note");
+                    if ui
+                        .button("Import font…")
+                        .on_hover_text("Copies a .ttf, .otf or .ttc file; it is offered above.")
+                        .clicked()
+                        && let Some(file) = rfd::FileDialog::new()
+                            .set_title("Choose a font for the terminal")
+                            .add_filter("Fonts", &["ttf", "otf", "ttc"])
+                            .pick_file()
+                    {
+                        let old: Vec<String> =
+                            self.fonts.iter().flat_map(|f| f.names().cloned()).collect();
+                        let note = match crate::fonts::SystemFonts::import(&own, &file) {
+                            Ok(name) => {
+                                self.fonts = Some(crate::fonts::SystemFonts::load(&own));
+                                let new = self
+                                    .fonts
+                                    .iter()
+                                    .flat_map(|f| f.names().cloned())
+                                    .find(|n| !old.contains(n));
+                                match new {
+                                    Some(family) => {
+                                        self.settings.font = family.clone();
+                                        format!("Imported {name}: {family}")
+                                    }
+                                    None => format!("Imported {name}."),
+                                }
+                            }
+                            Err(e) => format!("{e:#}"),
+                        };
+                        ui.data_mut(|d| d.insert_temp(note_id, note));
+                    }
+                    if let Some(note) = ui.data(|d| d.get_temp::<String>(note_id)) {
+                        ui.weak(note);
+                    }
+                });
                 ui.end_row();
                 ui.label("Size");
                 ui.add(egui::Slider::new(&mut self.settings.font_size, 8.0..=32.0).step_by(1.0));
@@ -2117,6 +2175,7 @@ impl App {
                     sftp_port: draft.sftp_port.to_string(),
                     draft,
                     password: Zeroizing::default(),
+                    otp_key: Zeroizing::default(),
                     search: String::new(),
                     error: String::new(),
                 });
@@ -2134,6 +2193,7 @@ impl App {
                     sftp_port: draft.sftp_port.to_string(),
                     draft,
                     password: Zeroizing::default(),
+                    otp_key: Zeroizing::default(),
                     search: String::new(),
                     error: String::new(),
                 });
@@ -2265,6 +2325,9 @@ impl App {
             "Add the secret to the entry as a custom field named TimeOtp-Secret-Base32. \
              The server asks for a code at login; tabterm answers it.",
         );
+        if form.draft.totp {
+            crate::dialogs::otp_key_ui(ui, &mut form.otp_key);
+        }
         ui.add_space(6.0);
         ui.strong("Files (SFTP)");
         ui.weak(
@@ -2394,6 +2457,11 @@ impl App {
             }
             form.password = Zeroizing::default();
         }
+        if let Err(e) = self.save_otp(&draft.keepass_entry, &form.otp_key) {
+            form.error = format!("{e:#}");
+            return;
+        }
+        form.otp_key = Zeroizing::default();
         match form.index {
             Some(i) if i < self.settings.gateways.len() => {
                 let old = self.settings.gateways[i].name.clone();

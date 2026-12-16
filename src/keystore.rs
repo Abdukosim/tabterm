@@ -288,6 +288,26 @@ impl KeePass {
     }
 
     /// Adds or removes a tag on an entry, keeping its other tags.
+    /// Writes the one-time code key into an entry.
+    pub fn set_otp(&mut self, id: &str, key: &crate::totp::Import) -> Result<()> {
+        let (before, mut db) = self.writable_copy()?;
+        let entry_id = id_of(id)
+            .filter(|&i| db.entry(i).is_some())
+            .context("the entry no longer exists")?;
+        if let Some(mut entry) = db.entry_mut(entry_id) {
+            entry.edit_tracking(|e| {
+                for (name, value) in key.fields() {
+                    if name == "TimeOtp-Secret-Base32" {
+                        e.set_protected(name, value);
+                    } else {
+                        e.set_unprotected(name, value);
+                    }
+                }
+            });
+        }
+        self.commit(before, db, entry_id, None).map(|_| ())
+    }
+
     pub fn set_tag(&mut self, id: &str, tag: &str, on: bool) -> Result<()> {
         let (before, mut db) = self.writable_copy()?;
         let entry_id = id_of(id)
@@ -420,6 +440,25 @@ mod tests {
             .set_protected("TimeOtp-Secret-Base32", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
         assert!(kp.otp(&id).is_some());
         assert!(kp.otp("no such entry").is_none());
+    }
+
+    #[test]
+    fn an_imported_key_is_saved_and_survives_reopening() {
+        let dir = scratch("otp import");
+        let path = dir.join("pw.kdbx");
+        let mut kp = KeePass::create(&path, "database pw").unwrap();
+        let id = kp.store("", "pam", "me", "", "pw", "").unwrap();
+        let key = crate::totp::Import::parse(
+            "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ&digits=8&period=60",
+        )
+        .unwrap();
+        kp.set_otp(&id, &key).unwrap();
+        let again = KeePass::open(&path, "database pw", "").unwrap();
+        assert!(again.otp(&id).is_some());
+        assert_eq!(
+            again.password(&id).as_deref().map(String::as_str),
+            Some("pw")
+        );
     }
 
     #[test]

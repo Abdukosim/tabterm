@@ -205,6 +205,8 @@ pub struct Settings {
     pub anti_idle_text: String,
     /// Right click pastes instead of opening the menu.
     pub right_click_paste: bool,
+    /// Paste without bracketed paste markers and without the last line break.
+    pub plain_paste: bool,
     pub proxies: Vec<Proxy>,
     pub gateways: Vec<Gateway>,
     /// Commands for the Snippets menu. Saved as plain text: no passwords here.
@@ -255,6 +257,7 @@ impl Default for Settings {
             anti_idle_secs: 120,
             anti_idle_text: "\\0".into(),
             right_click_paste: false,
+            plain_paste: true,
             proxies: Vec::new(),
             gateways: Vec::new(),
             snippets: Vec::new(),

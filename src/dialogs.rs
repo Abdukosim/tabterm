@@ -20,6 +20,8 @@ pub enum Dialog {
         error: String,
         /// A password to save into KeePass.
         new_password: Zeroizing<String>,
+        /// A one-time code key to save into the KeePass entry.
+        otp_key: Zeroizing<String>,
         database_password: Zeroizing<String>,
         search: String,
     },
@@ -99,6 +101,7 @@ impl Dialog {
             draft,
             error: String::new(),
             new_password: Zeroizing::default(),
+            otp_key: Zeroizing::default(),
             database_password: Zeroizing::default(),
             search: String::new(),
         }
@@ -139,7 +142,7 @@ impl App {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(if matches!(dialog, Dialog::Options(_)) {
-                    780.0
+                    930.0
                 } else {
                     390.0
                 });
@@ -150,6 +153,7 @@ impl App {
                         port,
                         error,
                         new_password,
+                        otp_key,
                         database_password,
                         search,
                     } => {
@@ -397,6 +401,9 @@ impl App {
                                      field TimeOtp-Secret-Base32. Works for servers that ask \
                                      \"Verification code:\" (Google Authenticator PAM).",
                                 );
+                                if draft.totp {
+                                    otp_key_ui(ui, otp_key);
+                                }
                             }
                             if draft.is_ssh() || draft.is_serial() {
                                 ui.checkbox(
@@ -498,6 +505,9 @@ impl App {
                                         let checked = s.check().and_then(|_| {
                                             if s.is_ssh() {
                                                 self.save_password(&mut s, new_password)
+                                                    .and_then(|()| {
+                                                        self.save_otp(&s.keepass_entry, otp_key)
+                                                    })
                                             } else {
                                                 Ok(())
                                             }
@@ -750,7 +760,7 @@ impl App {
                                     .find(|t| t.id == *tab)
                                     .and_then(|t| t.content.terminal())
                                 {
-                                    view::paste(t, text);
+                                    view::paste(t, text, self.settings.plain_paste);
                                 }
                                 keep = false;
                             }
@@ -1184,6 +1194,21 @@ impl App {
         }
     }
 
+    /// Saves a one-time code key typed in a form into a KeePass entry.
+    pub fn save_otp(&mut self, entry: &str, key: &str) -> anyhow::Result<()> {
+        if key.trim().is_empty() {
+            return Ok(());
+        }
+        let key = crate::totp::Import::parse(key).map_err(|e| anyhow::anyhow!(e))?;
+        if entry.is_empty() {
+            anyhow::bail!("Choose a KeePass entry (or type a password to make one) for the key.");
+        }
+        self.keepass
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Unlock the KeePass database first."))?
+            .set_otp(entry, &key)
+    }
+
     /// Saves a newly typed password and links the session to it.
     fn save_password(&mut self, session: &mut Session, password: &str) -> anyhow::Result<()> {
         if password.is_empty() {
@@ -1571,4 +1596,32 @@ fn pick_key_file() -> Option<String> {
         });
     }
     dialog.pick_file().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// A field for a one-time code key (base32 or an `otpauth://` link), with the
+/// kind it was recognised as and the code it gives now.
+pub fn otp_key_ui(ui: &mut egui::Ui, key: &mut Zeroizing<String>) {
+    ui.horizontal(|ui| {
+        ui.label("2FA key");
+        ui.add(
+            egui::TextEdit::singleline(&mut **key)
+                .password(true)
+                .hint_text("paste the key, or leave empty to keep the saved one")
+                .desired_width(300.0),
+        );
+    });
+    if key.trim().is_empty() {
+        return;
+    }
+    match crate::totp::Import::parse(key) {
+        Ok(parsed) => {
+            let code = parsed.code_now().map(|c| c.to_string()).unwrap_or_default();
+            ui.weak(format!("{}. Code now: {code}", parsed.describe()));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        Err(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+    }
 }

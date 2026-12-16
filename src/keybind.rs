@@ -33,6 +33,8 @@ pub struct ViewKeys {
     pub paste: Option<Combo>,
     /// Right click pastes instead of opening the menu.
     pub right_paste: bool,
+    /// Paste without markers, and without the last line break.
+    pub plain_paste: bool,
 }
 
 impl Combo {

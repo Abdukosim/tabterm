@@ -23,12 +23,16 @@ pub struct SystemFonts {
 }
 
 impl SystemFonts {
-    pub fn load() -> Self {
+    /// System fonts, and the fonts the user imported into `own`.
+    pub fn load(own: &std::path::Path) -> Self {
         let mut database = Database::new();
         database.load_system_fonts();
+        database.load_fonts_dir(own);
         let mut best: BTreeMap<String, (u16, ID)> = BTreeMap::new();
         for face in database.faces() {
-            if !face.monospaced || face.style != Style::Normal {
+            // A font the user imported is offered whatever it says about itself.
+            let imported = matches!(&face.source, fontdb::Source::File(f) if f.starts_with(own));
+            if !(face.monospaced || imported) || face.style != Style::Normal {
                 continue;
             }
             let Some((name, _)) = face.families.first() else {
@@ -46,6 +50,37 @@ impl SystemFonts {
             .filter(|(_, id)| database.with_face_data(*id, has_letters).unwrap_or(false))
             .collect();
         Self { database, families }
+    }
+
+    /// Copies a font file into `own`. Returns the file name used.
+    pub fn import(own: &std::path::Path, source: &std::path::Path) -> anyhow::Result<String> {
+        use anyhow::{Context, bail};
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
+            bail!("Choose a .ttf, .otf or .ttc font file.");
+        }
+        let bytes = std::fs::read(source).context("cannot read the font file")?;
+        if bytes.len() > 50 * 1024 * 1024 {
+            bail!("The font file is too big (limit 50 MB).");
+        }
+        if skrifa::FontRef::from_index(&bytes, 0).is_err() {
+            bail!("This file is not a font that can be read.");
+        }
+        let stem: String = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("font")
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+            .collect();
+        let name = format!("{}.{ext}", if stem.is_empty() { "font" } else { &stem });
+        std::fs::create_dir_all(own).context("cannot create the fonts folder")?;
+        std::fs::write(own.join(&name), bytes).context("cannot save the font")?;
+        Ok(name)
     }
 
     pub fn names(&self) -> impl Iterator<Item = &String> {

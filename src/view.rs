@@ -64,6 +64,7 @@ pub enum Menu {
     Split(bool),
     Rename,
     Settings,
+    Paste,
     Reconnect,
     Log,
     ClosePane,
@@ -77,9 +78,16 @@ pub struct Output {
     pub clicked: bool,
 }
 
-pub fn paste(terminal: &Terminal, text: &str) {
-    let bracketed = terminal.screen().mode().contains(TermMode::BRACKETED_PASTE);
+/// `plain`: no paste markers (the shell does not highlight the text) and the
+/// last line break is left out, so one Enter runs what was pasted.
+pub fn paste(terminal: &Terminal, text: &str, plain: bool) {
+    let bracketed = !plain && terminal.screen().mode().contains(TermMode::BRACKETED_PASTE);
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let text = if plain {
+        text.trim_end_matches('\r').to_string()
+    } else {
+        text
+    };
     if bracketed {
         // An embedded end marker must not break out of the paste.
         let text = text.replace('\x1b', "");
@@ -107,7 +115,9 @@ fn context_menu(ui: &mut egui::Ui, selected: Option<String>, output: &mut Output
         ui.close();
     }
     if ui.button("Paste").clicked() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+        // The terminal loses the keyboard when the menu closes; the main
+        // window gives it back and asks for the text.
+        output.menu = Some(Menu::Paste);
         ui.close();
     }
     ui.separator();
@@ -157,6 +167,7 @@ pub fn show(
             copy: crate::keybind::Combo::parse("ctrl+shift+c"),
             paste: crate::keybind::Combo::parse("ctrl+shift+v"),
             right_paste: false,
+            plain_paste: true,
         });
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
@@ -311,7 +322,7 @@ pub fn show(
                     } else if text.trim_end().contains('\n') {
                         output.confirm_paste = Some(text);
                     } else {
-                        paste(terminal, &text);
+                        paste(terminal, &text, view_keys.plain_paste);
                     }
                 }
                 Event::Key {

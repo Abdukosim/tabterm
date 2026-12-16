@@ -103,6 +103,114 @@ impl Totp {
     }
 }
 
+/// A key as the user pastes it: plain base32, or an `otpauth://totp/...` link
+/// (the text under a QR code). Only time-based codes are supported.
+pub struct Import {
+    secret: Zeroizing<String>,
+    digits: u32,
+    period: u32,
+    algorithm: &'static str,
+}
+
+impl Import {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (mut secret, mut digits, mut period, mut algorithm) =
+            (text.to_string(), 6, 30, "HMAC-SHA-1");
+        if text.len() >= 10
+            && text.is_char_boundary(10)
+            && text[..10].eq_ignore_ascii_case("otpauth://")
+        {
+            let rest = &text[10..];
+            let kind = rest.split('/').next().unwrap_or("");
+            if !kind.eq_ignore_ascii_case("totp") {
+                return Err(format!(
+                    "Only time-based (TOTP) keys are supported, not \"{kind}\"."
+                ));
+            }
+            let query = rest.split_once('?').map_or("", |(_, q)| q);
+            secret.clear();
+            for pair in query.split('&') {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                match name.to_ascii_lowercase().as_str() {
+                    "secret" => secret = value.to_string(),
+                    "digits" => {
+                        digits = value
+                            .parse()
+                            .ok()
+                            .filter(|d| (6..=8).contains(d))
+                            .ok_or("The number of digits must be 6, 7 or 8.")?;
+                    }
+                    "period" => {
+                        period = value
+                            .parse()
+                            .ok()
+                            .filter(|p| (5..=300).contains(p))
+                            .ok_or("The period must be 5-300 seconds.")?;
+                    }
+                    "algorithm" => {
+                        algorithm = match value.to_ascii_uppercase().as_str() {
+                            "SHA1" => "HMAC-SHA-1",
+                            "SHA256" => "HMAC-SHA-256",
+                            "SHA512" => "HMAC-SHA-512",
+                            _ => return Err("The algorithm must be SHA1, SHA256 or SHA512.".into()),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let clean: String = secret
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '='))
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if base32(&clean).is_none() || clean.len() < 8 {
+            return Err("This is not a valid key (base32 letters A-Z and digits 2-7).".into());
+        }
+        Ok(Self {
+            secret: Zeroizing::new(clean),
+            digits,
+            period,
+            algorithm,
+        })
+    }
+
+    /// "TOTP, SHA-1, 6 digits, 30 s"
+    pub fn describe(&self) -> String {
+        format!(
+            "TOTP, {}, {} digits, {} s",
+            self.algorithm.trim_start_matches("HMAC-"),
+            self.digits,
+            self.period
+        )
+    }
+
+    /// The fields of a KeePass entry: name and value.
+    pub fn fields(&self) -> [(&'static str, String); 4] {
+        [
+            ("TimeOtp-Secret-Base32", self.secret.to_string()),
+            ("TimeOtp-Length", self.digits.to_string()),
+            ("TimeOtp-Period", self.period.to_string()),
+            ("TimeOtp-Algorithm", self.algorithm.to_string()),
+        ]
+    }
+
+    /// The code that this key gives now, to compare with the app.
+    pub fn code_now(&self) -> Option<Zeroizing<String>> {
+        let totp = Totp::new(
+            &self.secret,
+            &self.digits.to_string(),
+            &self.period.to_string(),
+            self.algorithm,
+        )?;
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Some(totp.at(seconds))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +244,19 @@ mod tests {
         assert!(Totp::new("gezd gnbv-GY3TQOJQ", "", "", "").is_some());
         assert!(Totp::new("not base32!", "", "", "").is_none());
         assert!(Totp::new("GEZDGNBV", "", "", "MD5").is_none());
+    }
+
+    #[test]
+    fn imports_a_plain_key_and_a_link() {
+        let plain = Import::parse("gezd gnbv-gy3t qojq").unwrap();
+        assert_eq!(plain.describe(), "TOTP, SHA-1, 6 digits, 30 s");
+        let link = Import::parse(
+            "otpauth://totp/a:b?secret=GEZDGNBVGY3TQOJQ&digits=8&period=60&algorithm=SHA256",
+        )
+        .unwrap();
+        assert_eq!(link.describe(), "TOTP, SHA-256, 8 digits, 60 s");
+        assert!(Import::parse("otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQ").is_err());
+        assert!(Import::parse("not a key!").is_err());
+        assert!(link.code_now().is_some_and(|c| c.len() == 8));
     }
 }

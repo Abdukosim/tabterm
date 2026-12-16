@@ -297,3 +297,9 @@ program is `target\release\tabterm.exe`. An exe built on the same computer is
 usually accepted by Windows Smart App Control, unlike a downloaded unsigned
 one. The GitHub workflow in `.github/workflows/build.yml` builds with MSVC on
 every push and attaches the zip to releases for tags like `v0.4.0`.
+
+### 0.6.16 notes
+
+- Plain paste (Options > Scrolling): pasted text is typed as is, with no highlight, so one Enter runs it. It applies to Shift+Insert, the right-click menu and middle click.
+- Options > Appearance: "Import font…" copies a font file (.ttf, .otf, .ttc) into the `fonts` folder next to the sessions file; it is used for terminals only.
+- 2FA key import: with "2FA" ticked in a session or a server, paste the key (base32 or an `otpauth://totp/…` link). The kind, such as "TOTP, SHA-1, 6 digits, 30 s", and the current code are shown; the key is saved in the KeePass entry as `TimeOtp-Secret-Base32` (+ length, period, algorithm).
