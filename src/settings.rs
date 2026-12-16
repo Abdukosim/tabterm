@@ -207,6 +207,8 @@ pub struct Settings {
     pub right_click_paste: bool,
     /// Paste without bracketed paste markers and without the last line break.
     pub plain_paste: bool,
+    /// Pause between the lines of a pasted text, in milliseconds (0 = none).
+    pub paste_delay_ms: u32,
     pub proxies: Vec<Proxy>,
     pub gateways: Vec<Gateway>,
     /// Commands for the Snippets menu. Saved as plain text: no passwords here.
@@ -263,6 +265,7 @@ impl Default for Settings {
             anti_idle_text: "\\0".into(),
             right_click_paste: false,
             plain_paste: true,
+            paste_delay_ms: 0,
             proxies: Vec::new(),
             gateways: Vec::new(),
             snippets: Vec::new(),
@@ -276,7 +279,7 @@ impl Default for Settings {
             log_dir: String::new(),
             log_max_mb: 5,
             log_keep_days: 7,
-            scrollback: 2000,
+            scrollback: 10000,
             lock_minutes: 0,
             keys: Default::default(),
             menu_icons: Default::default(),

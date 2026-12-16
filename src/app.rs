@@ -2837,6 +2837,7 @@ impl eframe::App for App {
             paste: keybind::combo(&self.settings.keys, "paste"),
             right_paste: self.settings.right_click_paste,
             plain_paste: self.settings.plain_paste,
+            paste_delay: self.settings.paste_delay_ms,
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, view_keys));
         let menu_icons = view::MenuIcons {

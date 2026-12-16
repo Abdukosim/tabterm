@@ -772,7 +772,7 @@ impl App {
                                     .find(|t| t.id == *tab)
                                     .and_then(|t| t.content.terminal())
                                 {
-                                    view::paste(t, text, self.settings.plain_paste);
+                                    view::paste(t, text, self.settings.plain_paste, self.settings.paste_delay_ms);
                                 }
                                 keep = false;
                             }

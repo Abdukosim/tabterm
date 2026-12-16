@@ -20,6 +20,61 @@ jobs:
         run: cargo test --release
       - name: Build (MSVC)
         run: cargo build --release
+      # Signing (SignPath Foundation): runs once the repository variable
+      # SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN exist.
+      # See docs/SIGNING.md.
+      - name: Upload the unsigned exe
+        id: unsigned-exe
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: target/release/tabterm.exe
+      - name: Sign the exe
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: tabterm
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-exe
+      - name: Use the signed exe
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: Copy-Item signed-exe/tabterm.exe target/release/tabterm.exe -Force
+      - name: Installer
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer\tabterm.iss
+          "SETUP=dist/tabterm-$v-windows-x64-setup.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Upload the unsigned installer
+        id: unsigned-setup
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: ${{ env.SETUP }}
+      - name: Sign the installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: tabterm
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-setup
+      - name: Use the signed installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: Copy-Item (Get-ChildItem signed-setup -Filter *.exe | Select-Object -First 1).FullName $env:SETUP -Force
       - name: Package
         shell: pwsh
         run: |
@@ -29,17 +84,19 @@ jobs:
           Copy-Item target/release/tabterm.exe, README.md $dir
           Compress-Archive $dir "$dir.zip"
           "ZIP=$dir.zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      # Signing: add a SignPath (or Azure Trusted Signing) step here once the
-      # project is approved, so that Windows Smart App Control accepts the exe.
       - uses: actions/upload-artifact@v4
         with:
           name: tabterm-windows-x64
-          path: ${{ env.ZIP }}
+          path: |
+            ${{ env.ZIP }}
+            ${{ env.SETUP }}
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.ZIP }}
+          files: |
+            ${{ env.ZIP }}
+            ${{ env.SETUP }}
 
   linux:
     runs-on: ubuntu-latest

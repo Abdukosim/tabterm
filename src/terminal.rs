@@ -365,6 +365,21 @@ impl Terminal {
         let _ = self.input.send(bytes.into());
     }
 
+    /// Sends a text line by line, `delay_ms` apart, without holding up the window.
+    pub fn send_slowly(&self, text: &str, delay_ms: u32) {
+        *lock(&self.last_input) = std::time::Instant::now();
+        let input = self.input.clone();
+        let lines: Vec<String> = text.split_inclusive('\r').map(str::to_string).collect();
+        std::thread::spawn(move || {
+            for line in lines {
+                if input.send(line.into_bytes()).is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(delay_ms)));
+            }
+        });
+    }
+
     pub fn exit_code(&self) -> Option<u32> {
         *lock(&self.exit)
     }

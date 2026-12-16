@@ -310,6 +310,21 @@ every push and attaches the zip to releases for tags like `v0.4.0`.
 - The terminal right-click menu can show an icon for each item (Options > Icons).
 - The session dialog is wider, scrolls, and lists its check boxes in two columns.
 
+### 0.6.20 notes
+
+- A host key question ("Are you sure you want to continue connecting") has buttons: Yes (trust and save), No, Cancel. Options > SSH shows where `known_hosts` is.
+- Pasting several lines: Options > Scrolling can pause between the lines. Dragging a selection past the top or bottom edge scrolls on. The default scrollback is 10000 lines.
+- Windows: an installer (`tabterm-<version>-windows-x64-setup.exe`) is built next to the zip; signing is prepared (docs/SIGNING.md).
+
 ### 0.6.19 notes
 
 - Options > Appearance > Opacity: the terminal background can be made see-through (20-100 %), so the desktop shows behind the terminal text. Menus and panels stay solid. It needs a compositor; Windows has one.
+
+## Code signing policy
+
+Windows releases are signed with a certificate provided by the
+[SignPath Foundation](https://signpath.org) once the project is approved; see
+`docs/SIGNING.md`. Only builds made by the GitHub Actions workflow of this
+repository from a `v*` tag are signed. tabterm does not send data anywhere except
+the connections you start and an optional check of the GitHub releases page for
+a newer version.

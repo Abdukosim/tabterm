@@ -1235,7 +1235,18 @@ impl App {
                  shell can show highlighted and waits for a second Enter.",
             )
             .changed();
-        if plain {
+        let delay = ui
+            .horizontal(|ui| {
+                ui.label("Pause between pasted lines");
+                ui.add(egui::Slider::new(&mut self.settings.paste_delay_ms, 0..=1000).suffix(" ms"))
+                    .on_hover_text(
+                        "For switches and other devices that lose lines when many arrive at \
+                         once. 0: paste everything at once.",
+                    )
+                    .drag_stopped()
+            })
+            .inner;
+        if plain || delay {
             self.save_settings();
         }
         if changed {
@@ -1884,6 +1895,20 @@ impl App {
         );
         ui.weak("A single session can also enable this in its properties.");
         ui.weak("SSH protocol 1 is not supported by OpenSSH any more.");
+        ui.add_space(8.0);
+        ui.strong("Known servers (known_hosts)");
+        ui.horizontal(|ui| {
+            let path = crate::ssh::known_hosts_path();
+            ui.label(egui::RichText::new(&path).monospace());
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(path);
+            }
+        });
+        ui.weak(
+            "OpenSSH keeps the keys of the servers you trusted here. If a server was \
+             reinstalled, remove its line (ssh-keygen -R <host>). A session can use \
+             another file: Extra SSH options > UserKnownHostsFile=...",
+        );
         ui.add_space(10.0);
         ui.strong("Keeping connections alive");
         let mut changed = changed;

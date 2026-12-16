@@ -82,7 +82,7 @@ pub struct Output {
 
 /// `plain`: no paste markers (the shell does not highlight the text) and the
 /// last line break is left out, so one Enter runs what was pasted.
-pub fn paste(terminal: &Terminal, text: &str, plain: bool) {
+pub fn paste(terminal: &Terminal, text: &str, plain: bool, delay_ms: u32) {
     let bracketed = !plain && terminal.screen().mode().contains(TermMode::BRACKETED_PASTE);
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     let text = if plain {
@@ -94,6 +94,9 @@ pub fn paste(terminal: &Terminal, text: &str, plain: bool) {
         // An embedded end marker must not break out of the paste.
         let text = text.replace('\x1b', "");
         terminal.send(format!("\x1b[200~{text}\x1b[201~"));
+    } else if delay_ms > 0 && text.contains('\r') {
+        // One line at a time, for devices that drop what comes too fast.
+        terminal.send_slowly(&text, delay_ms);
     } else {
         terminal.send(text);
     }
@@ -209,6 +212,7 @@ pub fn show(
             paste: crate::keybind::Combo::parse("ctrl+shift+v"),
             right_paste: false,
             plain_paste: true,
+            paste_delay: 0,
         });
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
@@ -286,6 +290,22 @@ pub fn show(
                 selection.update(point, side);
                 term.selection = Some(selection);
             } else if response.dragged_by(egui::PointerButton::Primary) {
+                // Dragging past the top or bottom edge scrolls on, so a long
+                // result can be selected.
+                let beyond = if pos.y < inner.top() {
+                    inner.top() - pos.y
+                } else if pos.y > inner.bottom() {
+                    inner.bottom() - pos.y
+                } else {
+                    0.0
+                };
+                if beyond != 0.0 {
+                    let lines = (beyond / cell.y).signum() * (1.0 + beyond.abs() / cell.y).min(8.0);
+                    term.scroll_display(Scroll::Delta(lines as i32));
+                    ui.ctx().request_repaint();
+                }
+                let offset = term.grid().display_offset();
+                let (point, side) = point_at(pos, offset);
                 if let Some(selection) = &mut term.selection {
                     selection.update(point, side);
                 }
@@ -363,7 +383,12 @@ pub fn show(
                     } else if text.trim_end().contains('\n') {
                         output.confirm_paste = Some(text);
                     } else {
-                        paste(terminal, &text, view_keys.plain_paste);
+                        paste(
+                            terminal,
+                            &text,
+                            view_keys.plain_paste,
+                            view_keys.paste_delay,
+                        );
                     }
                 }
                 Event::Key {

@@ -35,6 +35,8 @@ pub struct ViewKeys {
     pub right_paste: bool,
     /// Paste without markers, and without the last line break.
     pub plain_paste: bool,
+    /// Pause between the lines of a pasted text, in milliseconds.
+    pub paste_delay: u32,
 }
 
 impl Combo {

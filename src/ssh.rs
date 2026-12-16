@@ -255,6 +255,15 @@ pub fn parse_target(text: &str) -> Option<Session> {
     })
 }
 
+/// The file in which OpenSSH keeps the keys of the servers it has met.
+pub fn known_hosts_path() -> String {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    format!("{home}{sep}.ssh{sep}known_hosts")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

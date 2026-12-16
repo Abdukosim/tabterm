@@ -13,11 +13,48 @@ struct Prompt {
     text: String,
     input: Zeroizing<String>,
     secret: bool,
+    /// A host key question: buttons instead of typing "yes".
+    confirm: bool,
     answer: Answer,
+}
+
+impl Prompt {
+    fn answer_with(&self, ui: &egui::Ui, text: &str) {
+        *self.answer.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Zeroizing::new(text.to_string()));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn host_key(&self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("A new server: do you trust it?").strong());
+        egui::ScrollArea::vertical()
+            .max_height(110.0)
+            .show(ui, |ui| ui.label(&self.text));
+        ui.weak(format!(
+            "\"Yes\" saves its key in {}",
+            crate::ssh::known_hosts_path()
+        ));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("  Yes, trust and save  ").clicked() {
+                self.answer_with(ui, "yes");
+            }
+            if ui.button("  No  ").clicked() {
+                self.answer_with(ui, "no");
+            }
+            if ui.button("Cancel").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
 }
 
 impl eframe::App for Prompt {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.confirm {
+            egui::CentralPanel::default().show(ui, |ui| self.host_key(ui));
+            return;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .max_height(110.0)
@@ -63,11 +100,12 @@ pub fn run(text: String) -> i32 {
     let answer: Answer = Arc::default();
     let result = answer.clone();
     // Host key questions expect a visible "yes" or a fingerprint.
-    let secret = !text.contains("(yes/no");
+    let confirm = text.contains("(yes/no");
+    let secret = !confirm;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("tabterm: SSH")
-            .with_inner_size([460.0, 190.0])
+            .with_inner_size([520.0, if confirm { 200.0 } else { 190.0 }])
             .with_always_on_top(),
         ..Default::default()
     };
@@ -79,6 +117,7 @@ pub fn run(text: String) -> i32 {
                 text,
                 input: Zeroizing::default(),
                 secret,
+                confirm,
                 answer,
             }))
         }),
