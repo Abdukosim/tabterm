@@ -2825,6 +2825,11 @@ impl eframe::App for App {
             plain_paste: self.settings.plain_paste,
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, view_keys));
+        let menu_icons = view::MenuIcons {
+            dir: crate::icons::dir_of(&self.path),
+            map: self.settings.menu_icons.clone(),
+        };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, menu_icons));
         self.watch_idle(&ctx);
         if self.screen_lock.is_some() {
             self.lock_screen_ui(ui);

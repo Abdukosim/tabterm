@@ -1,6 +1,6 @@
 [package]
 name = "tabterm"
-version = "0.6.17"
+version = "0.6.18"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"
@@ -25,7 +25,7 @@ eframe = { version = "0.38", default-features = false, features = [
 ] }
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "svg"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 fontdb = "0.24.0"
 getrandom = "0.4.4"
 hmac = "0.13"
@@ -42,6 +42,8 @@ toml = "0.8"
 trash = "5.4.0"
 uuid = "1"
 zeroize = "1.9.2"
+pelite = { version = "0.10.0", default-features = false, features = ["std"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

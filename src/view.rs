@@ -11,6 +11,8 @@ use eframe::egui::{
     Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
 
+use std::path::Path;
+
 use crate::keys;
 use crate::terminal::{Size, Terminal};
 use crate::theme::Scheme;
@@ -98,47 +100,86 @@ pub fn paste(terminal: &Terminal, text: &str, plain: bool) {
     terminal.screen().scroll_display(Scroll::Bottom);
 }
 
+/// The items of the terminal menu, for which an icon can be chosen.
+pub const MENU_ITEMS: &[&str] = &[
+    "Copy",
+    "Paste",
+    "Split Horizontally",
+    "Split Vertically",
+    "Close Pane",
+    "Rename Tab",
+    "Session Settings",
+    "Reconnect",
+    "Connection Log",
+];
+
+/// The icon folder and the icon chosen for each menu item; the main window
+/// keeps it in the egui memory.
+#[derive(Clone, Default)]
+pub struct MenuIcons {
+    pub dir: std::path::PathBuf,
+    pub map: std::collections::BTreeMap<String, String>,
+}
+
+/// A menu entry; `name` is the key of its icon, `label` what is shown.
+fn item(ui: &mut egui::Ui, icons: &MenuIcons, name: &str, label: &str, enabled: bool) -> bool {
+    let image = icons
+        .map
+        .get(name)
+        .filter(|f| Path::new(f).file_name().and_then(|n| n.to_str()) == Some(f.as_str()))
+        .map(|file| {
+            egui::Image::new(format!("file://{}", icons.dir.join(file).display()))
+                .fit_to_exact_size(Vec2::splat(16.0))
+        });
+    let button = match image {
+        Some(image) => egui::Button::image_and_text(image, label),
+        None => egui::Button::new(label),
+    };
+    ui.add_enabled(enabled, button).clicked()
+}
+
 /// The menu of the right mouse button, like the one of Terminator.
 fn context_menu(ui: &mut egui::Ui, selected: Option<String>, output: &mut Output) {
     // Room around the words, so that they do not touch the edges.
     ui.spacing_mut().button_padding = Vec2::new(14.0, 5.0);
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.set_min_width(210.0);
+    let icons: MenuIcons = ui
+        .ctx()
+        .data(|d| d.get_temp(egui::Id::NULL))
+        .unwrap_or_default();
     let selected = selected.filter(|t| !t.is_empty());
-    if ui
-        .add_enabled(selected.is_some(), egui::Button::new("Copy"))
-        .clicked()
-    {
+    if item(ui, &icons, "Copy", "Copy", selected.is_some()) {
         if let Some(text) = selected {
             ui.ctx().copy_text(text);
         }
         ui.close();
     }
-    if ui.button("Paste").clicked() {
+    if item(ui, &icons, "Paste", "Paste", true) {
         // The terminal loses the keyboard when the menu closes; the main
         // window gives it back and asks for the text.
         output.menu = Some(Menu::Paste);
         ui.close();
     }
     ui.separator();
-    for (text, menu) in [
+    for (name, menu) in [
         ("Split Horizontally", Menu::Split(false)),
         ("Split Vertically", Menu::Split(true)),
         ("Close Pane", Menu::ClosePane),
     ] {
-        if ui.button(text).clicked() {
+        if item(ui, &icons, name, name, true) {
             output.menu = Some(menu);
             ui.close();
         }
     }
     ui.separator();
-    for (text, menu) in [
-        ("Rename Tab…", Menu::Rename),
-        ("Session Settings…", Menu::Settings),
-        ("Reconnect", Menu::Reconnect),
-        ("Connection Log…", Menu::Log),
+    for (name, label, menu) in [
+        ("Rename Tab", "Rename Tab…", Menu::Rename),
+        ("Session Settings", "Session Settings…", Menu::Settings),
+        ("Reconnect", "Reconnect", Menu::Reconnect),
+        ("Connection Log", "Connection Log…", Menu::Log),
     ] {
-        if ui.button(text).clicked() {
+        if item(ui, &icons, name, label, true) {
             output.menu = Some(menu);
             ui.close();
         }

@@ -233,6 +233,8 @@ pub struct Settings {
     pub scrollback: u32,
     /// Changed keyboard shortcuts: action id to text like `ctrl+shift+t`, or `none`.
     pub keys: std::collections::BTreeMap<String, String>,
+    /// Icons of the items of the terminal menu: item name to icon file.
+    pub menu_icons: std::collections::BTreeMap<String, String>,
     /// Lock the screen after this many idle minutes (0 = never).
     pub lock_minutes: u32,
     /// Size of the text of menus, toolbar and dialogs.
@@ -274,6 +276,7 @@ impl Default for Settings {
             scrollback: 2000,
             lock_minutes: 0,
             keys: Default::default(),
+            menu_icons: Default::default(),
             ui_font_size: 13.0,
             list_font_size: 13.0,
         }

@@ -1530,8 +1530,9 @@ impl App {
     fn page_icons(&mut self, ui: &mut egui::Ui) {
         page_title(ui, "Icons");
         ui.label(
-            "Import PNG or SVG pictures (up to 1 MB each) to use as group icons. \
-             Drop files or a folder on this window, or type a path.",
+            "Import icons to use for groups and menus: PNG, SVG or ICO pictures, a ZIP \
+             of them, or a program or library with icons (shell32.dll, imageres.dll, \
+             an .exe). Use Browse, drop files on this window, or type a path.",
         );
         ui.add_space(6.0);
         let dir = crate::icons::dir_of(&self.path);
@@ -1553,18 +1554,104 @@ impl App {
                     .hint_text("File or folder with icons")
                     .desired_width(330.0),
             );
+            if ui.button("Browse…").clicked()
+                && let Some(files) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Icons, libraries and archives",
+                        &[
+                            "png", "svg", "ico", "zip", "dll", "exe", "icl", "ocx", "cpl",
+                        ],
+                    )
+                    .pick_files()
+            {
+                sources.extend(files);
+            }
             if ui.button("Import").clicked() && !typed.trim().is_empty() {
                 sources.push(std::path::PathBuf::from(typed.trim()));
                 typed.clear();
             }
         });
+        let pick_id = ui.make_persistent_id("icons pick");
+        let mut pick: Option<(u64, String, Vec<crate::icons::Picture>)> =
+            ui.data(|d| d.get_temp(pick_id));
         for source in sources {
+            if crate::icons::holds_icons(&source) {
+                // A library has hundreds of icons: the user picks.
+                note = match crate::icons::pictures(&source) {
+                    Ok(all) => {
+                        let seq = pick.as_ref().map_or(0, |p| p.0) + 1;
+                        let name = source
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        note = format!("{} icons in {name}. Click one to import it.", all.len());
+                        pick = Some((seq, name, all));
+                        continue;
+                    }
+                    Err(e) => format!("{e:#}"),
+                };
+                continue;
+            }
             note = match crate::icons::import(&dir, &source) {
                 Ok(1) => "Imported 1 icon.".to_string(),
                 Ok(n) => format!("Imported {n} icons."),
                 Err(e) => format!("{e:#}"),
             };
         }
+        let mut close_pick = false;
+        if let Some((seq, name, all)) = &pick {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Icons in {name}"));
+                    if ui.button("Import all").clicked() {
+                        let n = all
+                            .iter()
+                            .filter(|p| crate::icons::save(&dir, p).is_ok())
+                            .count();
+                        note = format!("Imported {n} icons.");
+                    }
+                    if ui.button("Close").clicked() {
+                        close_pick = true;
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("icons pick list")
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            for p in all {
+                                let image = egui::Image::from_bytes(
+                                    format!("bytes://tabterm-pick/{seq}/{}", p.name),
+                                    p.data.clone(),
+                                )
+                                .fit_to_exact_size(egui::vec2(32.0, 32.0));
+                                if ui
+                                    .add(egui::Button::image(image))
+                                    .on_hover_text(&p.name)
+                                    .clicked()
+                                {
+                                    note = match crate::icons::save(&dir, p) {
+                                        Ok(n) => format!("Imported {n}."),
+                                        Err(e) => format!("{e:#}"),
+                                    };
+                                }
+                            }
+                        });
+                    });
+            });
+        }
+        if close_pick {
+            pick = None;
+        }
+        ui.data_mut(|d| match pick {
+            Some(p) => {
+                d.insert_temp(pick_id, p);
+            }
+            None => {
+                d.remove_temp::<(u64, String, Vec<crate::icons::Picture>)>(pick_id);
+            }
+        });
         if !note.is_empty() {
             ui.weak(&note);
         }
@@ -1572,6 +1659,50 @@ impl App {
         let icons = crate::icons::list(&dir);
         if icons.is_empty() {
             ui.weak("No imported icons yet.");
+        } else {
+            ui.strong("Icons in the terminal menu (right click)");
+            let mut changed = false;
+            egui::Grid::new("menu icons")
+                .num_columns(3)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for item in crate::view::MENU_ITEMS {
+                        ui.label(*item);
+                        let current = self.settings.menu_icons.get(*item).cloned();
+                        match &current {
+                            Some(file) if icons.contains(file) => {
+                                crate::icons::image(ui, &dir, file, 16.0)
+                            }
+                            _ => {
+                                ui.label("");
+                            }
+                        }
+                        egui::ComboBox::from_id_salt(("menu icon", *item))
+                            .width(180.0)
+                            .selected_text(current.clone().unwrap_or_else(|| "None".into()))
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(current.is_none(), "None").clicked() {
+                                    self.settings.menu_icons.remove(*item);
+                                    changed = true;
+                                }
+                                for name in &icons {
+                                    let on = current.as_deref() == Some(name.as_str());
+                                    if ui.selectable_label(on, name).clicked() {
+                                        self.settings
+                                            .menu_icons
+                                            .insert((*item).to_string(), name.clone());
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                    }
+                });
+            if changed {
+                self.save_settings();
+            }
+            ui.add_space(6.0);
+            ui.strong("Imported icons");
         }
         let mut remove = None;
         egui::Grid::new("imported icons")
