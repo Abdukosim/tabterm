@@ -64,6 +64,17 @@ pub const SCHEMES: &[Scheme] = &[
         ],
     ),
     scheme(
+        "Monokai",
+        0x272822,
+        0xf8f8f2,
+        0xf8f8f0,
+        0x49483e,
+        [
+            0x272822, 0xf92672, 0xa6e22e, 0xf4bf75, 0x66d9ef, 0xae81ff, 0xa1efe4, 0xf8f8f2,
+            0x75715e, 0xf92672, 0xa6e22e, 0xf4bf75, 0x66d9ef, 0xae81ff, 0xa1efe4, 0xf9f8f5,
+        ],
+    ),
+    scheme(
         "Light",
         0xffffff,
         0x1f2328,
@@ -122,11 +133,130 @@ pub const SCHEMES: &[Scheme] = &[
     ),
 ];
 
+/// Themes the user keeps as files in the `themes` folder.
+static CUSTOM: std::sync::Mutex<Vec<&'static Scheme>> = std::sync::Mutex::new(Vec::new());
+
+/// The built-in schemes followed by the custom ones.
+pub fn all() -> Vec<&'static Scheme> {
+    let custom = CUSTOM.lock().map(|c| c.clone()).unwrap_or_default();
+    SCHEMES.iter().chain(custom).collect()
+}
+
 pub fn find(name: &str) -> &'static Scheme {
-    SCHEMES
-        .iter()
+    all()
+        .into_iter()
         .find(|s| s.name == name)
         .unwrap_or(&SCHEMES[0])
+}
+
+pub fn dir_of(sessions: &std::path::Path) -> std::path::PathBuf {
+    sessions.with_file_name("themes")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ThemeFile {
+    name: String,
+    background: String,
+    foreground: String,
+    cursor: Option<String>,
+    selection: Option<String>,
+    /// 16 colours: black, red, green, yellow, blue, magenta, cyan, white, then
+    /// the same eight in their bright form.
+    ansi: Vec<String>,
+}
+
+fn color(text: &str) -> Result<u32, String> {
+    let hex = text.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return Err(format!("\"{text}\" is not a colour like #rrggbb"));
+    }
+    u32::from_str_radix(hex, 16).map_err(|_| format!("\"{text}\" is not a colour like #rrggbb"))
+}
+
+fn parse(text: &str) -> Result<Scheme, String> {
+    let file: ThemeFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let name = file.name.trim();
+    if name.is_empty() {
+        return Err("the name is empty".into());
+    }
+    if file.ansi.len() != 16 {
+        return Err(format!("ansi needs 16 colours, found {}", file.ansi.len()));
+    }
+    let mut ansi = [0u32; 16];
+    for (slot, text) in ansi.iter_mut().zip(&file.ansi) {
+        *slot = color(text)?;
+    }
+    let foreground = color(&file.foreground)?;
+    Ok(Scheme {
+        // Kept for the rest of the run; a theme file is small.
+        name: Box::leak(name.to_string().into_boxed_str()),
+        background: rgb(color(&file.background)?),
+        foreground: rgb(foreground),
+        cursor: rgb(file
+            .cursor
+            .as_deref()
+            .map(color)
+            .transpose()?
+            .unwrap_or(foreground)),
+        selection: rgb(file
+            .selection
+            .as_deref()
+            .map(color)
+            .transpose()?
+            .unwrap_or(0x2d4f7c)),
+        ansi,
+    })
+}
+
+/// Reads every `*.toml` file of the folder; returns what could not be read.
+pub fn load_custom(dir: &std::path::Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut found: Vec<&'static Scheme> = Vec::new();
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    files.sort();
+    for path in files {
+        let label = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let label = label.unwrap_or_default();
+        match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| parse(&t))
+        {
+            Ok(scheme) => {
+                if SCHEMES.iter().any(|s| s.name == scheme.name)
+                    || found.iter().any(|s| s.name == scheme.name)
+                {
+                    problems.push(format!("{label}: the name \"{}\" is taken", scheme.name));
+                } else {
+                    found.push(Box::leak(Box::new(scheme)));
+                }
+            }
+            Err(e) => problems.push(format!("{label}: {e}")),
+        }
+    }
+    if let Ok(mut custom) = CUSTOM.lock() {
+        *custom = found;
+    }
+    problems
+}
+
+/// Text of a theme file for `scheme`, to start a custom theme from.
+pub fn template(scheme: &Scheme, name: &str) -> String {
+    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let file = ThemeFile {
+        name: name.to_string(),
+        background: hex(scheme.background),
+        foreground: hex(scheme.foreground),
+        cursor: Some(hex(scheme.cursor)),
+        selection: Some(hex(scheme.selection)),
+        ansi: (0..16).map(|i| hex(scheme.ansi(i))).collect(),
+    };
+    toml::to_string_pretty(&file).unwrap_or_default()
 }
 
 /// The colour with some transparency, so it blends with what is below.
@@ -275,4 +405,27 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     v.override_text_color = None;
     v.weak_text_color = Some(p.weak_text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_template_reads_back_as_the_same_theme() {
+        let text = template(find("Monokai"), "Copy of Monokai");
+        let scheme = parse(&text).expect("the template parses");
+        assert_eq!(scheme.name, "Copy of Monokai");
+        assert_eq!(scheme.background, find("Monokai").background);
+        assert_eq!(scheme.ansi, find("Monokai").ansi);
+    }
+
+    #[test]
+    fn a_bad_theme_is_refused_with_a_reason() {
+        assert!(
+            parse("name = \"x\"\nbackground = \"#000000\"\nforeground = \"#ffffff\"\nansi = []")
+                .is_err()
+        );
+        assert!(parse("name = \"\"\nbackground = \"#000\"").is_err());
+    }
 }

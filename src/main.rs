@@ -11,6 +11,7 @@ mod icons;
 mod keybind;
 mod keys;
 mod keystore;
+mod lang;
 mod manager;
 mod offer;
 mod options;

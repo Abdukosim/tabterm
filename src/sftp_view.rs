@@ -1259,19 +1259,22 @@ impl SftpView {
             ui.horizontal(|ui| {
                 if editor.editable {
                     let can = dirty && !editor.saving;
-                    if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
+                    if ui
+                        .add_enabled(can, egui::Button::new(crate::lang::tr("Save")))
+                        .clicked()
+                    {
                         save = true;
                     }
                 }
-                if ui.button("Close").clicked() {
+                if ui.button(crate::lang::tr("Close")).clicked() {
                     close = true;
                 }
                 if editor.saving {
-                    ui.label("Saving…");
+                    ui.label(crate::lang::tr("Saving…"));
                 } else if editor.editable {
-                    ui.weak("Ctrl+S saves");
+                    ui.weak(crate::lang::tr("Ctrl+S saves"));
                 } else {
-                    ui.weak("read-only");
+                    ui.weak(crate::lang::tr("read-only"));
                 }
             });
             if !editor.error.is_empty() {
@@ -1280,10 +1283,10 @@ impl SftpView {
             if editor.confirm_close {
                 ui.horizontal(|ui| {
                     ui.colored_label(ui.visuals().warn_fg_color, "Unsaved changes.");
-                    if ui.button("Discard").clicked() {
+                    if ui.button(crate::lang::tr("Discard")).clicked() {
                         discard = true;
                     }
-                    if ui.button("Keep editing").clicked() {
+                    if ui.button(crate::lang::tr("Keep editing")).clicked() {
                         editor.confirm_close = false;
                     }
                 });
@@ -1377,12 +1380,12 @@ impl SftpView {
         };
 
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Local", |ui| {
+            ui.menu_button(crate::lang::tr("Local"), |ui| {
                 side_menu(ui, Side::Local, out);
                 #[cfg(windows)]
                 {
                     ui.separator();
-                    ui.menu_button("Drive", |ui| {
+                    ui.menu_button(crate::lang::tr("Drive"), |ui| {
                         for letter in 'C'..='Z' {
                             let root = format!("{letter}:\\");
                             if std::path::Path::new(&root).is_dir() && ui.button(&root).clicked() {
@@ -1392,7 +1395,7 @@ impl SftpView {
                     });
                 }
             });
-            ui.menu_button("Mark", |ui| {
+            ui.menu_button(crate::lang::tr("Mark"), |ui| {
                 if item(ui, "Select All", "Ctrl+A", true) {
                     out.push((active, Command::SelectAll));
                 }
@@ -1403,7 +1406,7 @@ impl SftpView {
                     out.push((active, Command::Clear));
                 }
             });
-            ui.menu_button("Files", |ui| {
+            ui.menu_button(crate::lang::tr("Files"), |ui| {
                 let copy = if active == Side::Local {
                     "Upload"
                 } else {
@@ -1438,29 +1441,31 @@ impl SftpView {
                     out.push((active, Command::Properties));
                 }
             });
-            ui.menu_button("Commands", |ui| {
+            ui.menu_button(crate::lang::tr("Commands"), |ui| {
                 if item(ui, "Open Terminal", "Ctrl+T", true) {
                     event = Some(ViewEvent::Terminal);
                 }
-                ui.checkbox(&mut self.hidden, "Show Hidden Files");
+                ui.checkbox(&mut self.hidden, crate::lang::tr("Show Hidden Files"));
                 if item(ui, "Disconnect", "", self.connection.is_some()) {
                     self.disconnect();
                 }
             });
-            ui.menu_button("Remote", |ui| side_menu(ui, Side::Remote, out));
+            ui.menu_button(crate::lang::tr("Remote"), |ui| {
+                side_menu(ui, Side::Remote, out)
+            });
         });
 
         ui.horizontal(|ui| {
             let local = ready && !self.local.selected.is_empty();
             let remote = ready && !self.remote.selected.is_empty();
             if ui
-                .add_enabled(local, egui::Button::new("Upload ➡"))
+                .add_enabled(local, egui::Button::new(crate::lang::tr("Upload ➡")))
                 .clicked()
             {
                 out.push((Side::Local, Command::Copy));
             }
             if ui
-                .add_enabled(remote, egui::Button::new("⬅ Download"))
+                .add_enabled(remote, egui::Button::new(crate::lang::tr("⬅ Download")))
                 .clicked()
             {
                 out.push((Side::Remote, Command::Copy));
@@ -1482,7 +1487,7 @@ impl SftpView {
                 Command::Properties,
             );
             ui.separator();
-            if ui.button("Terminal").clicked() {
+            if ui.button(crate::lang::tr("Terminal")).clicked() {
                 event = Some(ViewEvent::Terminal);
             }
         });
@@ -1507,13 +1512,25 @@ impl SftpView {
         }
         ui.label(title);
         ui.horizontal(|ui| {
-            if ui.button("⬆").on_hover_text("Parent folder").clicked() {
+            if ui
+                .button("⬆")
+                .on_hover_text(crate::lang::tr("Parent folder"))
+                .clicked()
+            {
                 out.push((side, Command::Parent));
             }
-            if ui.button("🏠").on_hover_text("Home folder").clicked() {
+            if ui
+                .button("🏠")
+                .on_hover_text(crate::lang::tr("Home folder"))
+                .clicked()
+            {
                 out.push((side, Command::Home));
             }
-            if ui.button("⟳").on_hover_text("Refresh").clicked() {
+            if ui
+                .button("⟳")
+                .on_hover_text(crate::lang::tr("Refresh"))
+                .clicked()
+            {
                 out.push((side, Command::Refresh));
             }
             let field =
@@ -1768,7 +1785,7 @@ impl SftpView {
         }
         if let Some((name, done, total)) = &self.progress {
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked()
+                if ui.button(crate::lang::tr("Cancel")).clicked()
                     && let Some(c) = &self.connection
                 {
                     // Cancelling closes the connection; Reconnect restores it.
@@ -1818,7 +1835,7 @@ impl SftpView {
                     out.push((self.active, command));
                 }
             }
-            ui.weak("Tab switches sides");
+            ui.weak(crate::lang::tr("Tab switches sides"));
         });
     }
 
@@ -1970,7 +1987,7 @@ impl SftpView {
                     "Create"
                 }
                 Prompt::Rename { name, .. } => {
-                    ui.label("New name");
+                    ui.label(crate::lang::tr("New name"));
                     ui.text_edit_singleline(name).request_focus();
                     typed = true;
                     "Rename"
@@ -1990,7 +2007,9 @@ impl SftpView {
                     "Delete"
                 }
                 Prompt::Overwrite(existing, _) => {
-                    ui.label("These already exist and will be overwritten:");
+                    ui.label(crate::lang::tr(
+                        "These already exist and will be overwritten:",
+                    ));
                     names(ui, existing);
                     "Overwrite"
                 }
@@ -2015,7 +2034,7 @@ impl SftpView {
                         *octal = format!("{mode:04o}");
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Octal");
+                        ui.label(crate::lang::tr("Octal"));
                         let field = egui::TextEdit::singleline(octal).desired_width(60.0);
                         if ui.add(field).changed()
                             && let Ok(value) = u32::from_str_radix(octal, 8)
@@ -2024,7 +2043,7 @@ impl SftpView {
                             *mode = value;
                         }
                     });
-                    ui.weak("The contents of folders are not changed.");
+                    ui.weak(crate::lang::tr("The contents of folders are not changed."));
                     "Apply"
                 }
                 Prompt::Sudo { password, retry } => {
@@ -2035,14 +2054,18 @@ impl SftpView {
                         "Serve the files through sudo (as root) from now on?"
                     });
                     ui.add_space(4.0);
-                    ui.label("Password of sudo (leave empty if it needs none)");
+                    ui.label(crate::lang::tr(
+                        "Password of sudo (leave empty if it needs none)",
+                    ));
                     ui.add(
                         egui::TextEdit::singleline(&mut **password)
                             .password(true)
                             .desired_width(f32::INFINITY),
                     )
                     .request_focus();
-                    ui.weak("It stays in memory and goes only to this server.");
+                    ui.weak(crate::lang::tr(
+                        "It stays in memory and goes only to this server.",
+                    ));
                     typed = true;
                     "Use sudo"
                 }
@@ -2051,7 +2074,7 @@ impl SftpView {
                 // Enter never confirms a deletion or an overwrite.
                 let enter = typed && ui.input(|i| i.key_pressed(Key::Enter));
                 accepted = ui.button(ok_label).clicked() || enter;
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::lang::tr("Cancel")).clicked() {
                     keep = false;
                 }
             });

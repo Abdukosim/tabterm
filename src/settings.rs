@@ -187,6 +187,8 @@ pub struct Settings {
     pub font: String,
     pub font_size: f32,
     pub scheme: String,
+    /// Interface language: `en`, `uz`, or the name of a file in the lang folder.
+    pub language: String,
     pub dark_interface: bool,
     /// Path of the KeePass database with the passwords, empty for none.
     pub keepass_database: String,
@@ -260,6 +262,7 @@ impl Default for Settings {
             font: String::new(),
             font_size: 14.0,
             scheme: "Dark".into(),
+            language: "en".into(),
             dark_interface: false,
             keepass_database: String::new(),
             keepass_key_file: String::new(),

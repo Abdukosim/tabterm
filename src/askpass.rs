@@ -36,13 +36,16 @@ impl Prompt {
         ));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("  Yes, trust and save  ").clicked() {
+            if ui
+                .button(crate::lang::tr("  Yes, trust and save  "))
+                .clicked()
+            {
                 self.answer_with(ui, "yes");
             }
-            if ui.button("  No  ").clicked() {
+            if ui.button(crate::lang::tr("  No  ")).clicked() {
                 self.answer_with(ui, "no");
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(crate::lang::tr("Cancel")).clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
@@ -69,8 +72,8 @@ impl eframe::App for Prompt {
                 field.request_focus();
             }
             ui.horizontal(|ui| {
-                let ok = ui.button("OK").clicked() || enter;
-                let cancel = ui.button("Cancel").clicked();
+                let ok = ui.button(crate::lang::tr("OK")).clicked() || enter;
+                let cancel = ui.button(crate::lang::tr("Cancel")).clicked();
                 if ok {
                     *self.answer.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(self.input.clone());

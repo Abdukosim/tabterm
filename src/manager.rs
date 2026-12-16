@@ -23,10 +23,10 @@ impl App {
     pub fn manager(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // The count lives in the title so that selecting never shifts the tree.
         ui.horizontal(|ui| {
-            if ui.button("+ Session").clicked() {
+            if ui.button(crate::lang::tr("+ Session")).clicked() {
                 actions.push(Action::New(String::new()));
             }
-            if ui.button("+ Group").clicked() {
+            if ui.button(crate::lang::tr("+ Group")).clicked() {
                 // Selected sessions go into the new group.
                 let members = self.selected.iter().copied().collect();
                 actions.push(Action::NewFolder(String::new(), members));
@@ -67,8 +67,11 @@ impl App {
                 self.tree(ui, "", &folders, &visible, filtering, &mut order, actions);
                 self.order = order;
                 if self.store.sessions.is_empty() && folders.is_empty() {
-                    ui.weak("No sessions yet.");
-                    if ui.button("Import PuTTY Sessions").clicked() {
+                    ui.weak(crate::lang::tr("No sessions yet."));
+                    if ui
+                        .button(crate::lang::tr("Import PuTTY Sessions"))
+                        .clicked()
+                    {
                         actions.push(Action::Import);
                     }
                 }
@@ -167,33 +170,35 @@ impl App {
                 actions.push(Action::Move(moved, folder.clone()));
             }
             row.context_menu(|ui| {
-                if ui.button("New Session…").clicked() {
+                if ui.button(crate::lang::tr("New Session…")).clicked() {
                     actions.push(Action::New(folder.clone()));
                 }
-                if ui.button("New Subgroup…").clicked() {
+                if ui.button(crate::lang::tr("New Subgroup…")).clicked() {
                     actions.push(Action::NewFolder(folder.clone(), Vec::new()));
                 }
-                if ui.button("Name and Icon…").clicked() {
+                if ui.button(crate::lang::tr("Name and Icon…")).clicked() {
                     actions.push(Action::EditFolder(folder.clone()));
                 }
                 if ui
-                    .button("Login for All Sessions…")
-                    .on_hover_text(
+                    .button(crate::lang::tr("Login for All Sessions…"))
+                    .on_hover_text(crate::lang::tr(
                         "One KeePass login (and login script) for every session in the group",
-                    )
+                    ))
                     .clicked()
                 {
                     actions.push(Action::GroupLogin(folder.clone()));
                 }
                 if !self.settings.gateways.is_empty()
                     && ui
-                        .button("Gateway for All Sessions…")
-                        .on_hover_text("Send every session in the group through one gateway")
+                        .button(crate::lang::tr("Gateway for All Sessions…"))
+                        .on_hover_text(crate::lang::tr(
+                            "Send every session in the group through one gateway",
+                        ))
                         .clicked()
                 {
                     actions.push(Action::GroupGateway(folder.clone()));
                 }
-                if ui.button("Delete Group").clicked() {
+                if ui.button(crate::lang::tr("Delete Group")).clicked() {
                     actions.push(Action::DeleteFolder(folder.clone()));
                 }
             });
@@ -275,24 +280,24 @@ impl App {
             actions.push(Action::Connect(sessions.clone()));
         }
         if !many {
-            if ui.button("Open SFTP").clicked()
+            if ui.button(crate::lang::tr("Open SFTP")).clicked()
                 && let Some(s) = sessions.first()
             {
                 actions.push(Action::Files(s.clone()));
             }
-            if ui.button("Properties…").clicked() {
+            if ui.button(crate::lang::tr("Properties…")).clicked() {
                 actions.push(Action::Edit(clicked));
             }
-            if ui.button("Duplicate…").clicked() {
+            if ui.button(crate::lang::tr("Duplicate…")).clicked() {
                 actions.push(Action::Duplicate(clicked));
             }
         }
         ui.separator();
-        if ui.button("Group Selected…").clicked() {
+        if ui.button(crate::lang::tr("Group Selected…")).clicked() {
             actions.push(Action::NewFolder(String::new(), selected.clone()));
         }
-        ui.menu_button("Move to", |ui| {
-            if ui.button("(no group)").clicked() {
+        ui.menu_button(crate::lang::tr("Move to"), |ui| {
+            if ui.button(crate::lang::tr("(no group)")).clicked() {
                 actions.push(Action::Move(selected.clone(), String::new()));
             }
             for folder in folders {
@@ -302,7 +307,7 @@ impl App {
             }
         });
         ui.separator();
-        if ui.button("Delete…").clicked() {
+        if ui.button(crate::lang::tr("Delete…")).clicked() {
             actions.push(Action::Delete(selected));
         }
     }

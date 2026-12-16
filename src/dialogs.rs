@@ -170,7 +170,7 @@ impl App {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Protocol");
+                            ui.label(crate::lang::tr("Protocol"));
                             let shown = if draft.is_ssh() {
                                 "SSH".to_string()
                             } else if draft.is_serial() {
@@ -187,7 +187,7 @@ impl App {
                                 .width(200.0)
                                 .selected_text(shown)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut draft.protocol, String::new(), "SSH");
+                                    ui.selectable_value(&mut draft.protocol, String::new(), crate::lang::tr("SSH"));
                                     ui.selectable_value(
                                         &mut draft.protocol,
                                         "serial".into(),
@@ -240,7 +240,7 @@ impl App {
                                                 .hint_text(hint)
                                                 .desired_width(192.0),
                                         );
-                                        if ui.button("Browse…").clicked() {
+                                        if ui.button(crate::lang::tr("Browse…")).clicked() {
                                             browse_key = true;
                                         }
                                     });
@@ -256,7 +256,7 @@ impl App {
                                             .width(46.0)
                                             .show_ui(ui, |ui| {
                                                 if folders.is_empty() {
-                                                    ui.weak("No groups yet");
+                                                    ui.weak(crate::lang::tr("No groups yet"));
                                                 }
                                                 for folder in &folders {
                                                     if ui.selectable_label(false, folder).clicked() {
@@ -303,7 +303,7 @@ impl App {
                             .collect();
                         if ssh && (!gateways.is_empty() || !draft.gateway.is_empty()) {
                             ui.horizontal(|ui| {
-                                ui.label("Through");
+                                ui.label(crate::lang::tr("Through"));
                                 egui::ComboBox::from_id_salt("through gateway")
                                     .selected_text(if draft.gateway.is_empty() {
                                         "Nothing (direct)"
@@ -327,8 +327,8 @@ impl App {
                             });
                             if !draft.gateway.is_empty() {
                                 ui.weak(
-                                    "Host, User and the password below belong to the machine \
-                                     itself; the server is set in Options > Connection.",
+                                    crate::lang::tr("Host, User and the password below belong to the machine \
+                                     itself; the server is set in Options > Connection."),
                                 );
                             }
                         }
@@ -343,7 +343,7 @@ impl App {
                             .collect();
                         if ssh && draft.gateway.is_empty() && !scripts.is_empty() {
                             ui.horizontal(|ui| {
-                                ui.label("After login");
+                                ui.label(crate::lang::tr("After login"));
                                 let shown = scripts
                                     .iter()
                                     .find(|(id, _)| *id == draft.login_script)
@@ -370,7 +370,7 @@ impl App {
                         }
                         if ssh {
                             ui.horizontal(|ui| {
-                                ui.label("Proxy");
+                                ui.label(crate::lang::tr("Proxy"));
                                 let shown = if draft.proxy.is_empty() {
                                     "None"
                                 } else {
@@ -398,17 +398,17 @@ impl App {
                                 let ui = &mut cols[0];
                             ui.checkbox(
                                 &mut draft.legacy_algorithms,
-                                "Allow legacy algorithms (old switches, less secure)",
+                                crate::lang::tr("Allow legacy algorithms (old switches, less secure)"),
                             );
                             if draft.is_ssh() {
                                 ui.checkbox(
                                     &mut draft.totp,
-                                    "2FA: answer a one-time code prompt (TOTP)",
+                                    crate::lang::tr("2FA: answer a one-time code prompt (TOTP)"),
                                 )
                                 .on_hover_text(
-                                    "Needs the KeePass entry of this session to have a custom \
+                                    crate::lang::tr("Needs the KeePass entry of this session to have a custom \
                                      field TimeOtp-Secret-Base32. Works for servers that ask \
-                                     \"Verification code:\" (Google Authenticator PAM).",
+                                     \"Verification code:\" (Google Authenticator PAM)."),
                                 );
                                 if draft.totp {
                                     otp_key_ui(ui, otp_key);
@@ -418,21 +418,68 @@ impl App {
                             if draft.is_ssh() || draft.is_serial() {
                                 ui.checkbox(
                                     &mut draft.anti_idle,
-                                    "Anti-idle: send a character now and then",
+                                    crate::lang::tr("Anti-idle: send a character now and then"),
                                 )
                                 .on_hover_text(
-                                    "Keeps a server or gateway from closing the session after a \
+                                    crate::lang::tr("Keeps a server or gateway from closing the session after a \
                                      quiet time. What is sent, and how often, is set under \
-                                     Options > Connection. Your organisation's rules may forbid it.",
+                                     Options > Connection. Your organisation's rules may forbid it."),
                                 );
+                            }
+                            if draft.is_ssh() {
+                                ui.horizontal(|ui| {
+                                    ui.label(crate::lang::tr("Server system"));
+                                    let shown = crate::config::SERVER_SYSTEMS
+                                        .iter()
+                                        .find(|(key, _, _)| *key == draft.server_os)
+                                        .map(|(_, name, _)| *name)
+                                        .unwrap_or(match draft.server_os.as_str() {
+                                            "custom" => "Custom path",
+                                            _ => "Default",
+                                        });
+                                    egui::ComboBox::from_id_salt("server os")
+                                        .selected_text(crate::lang::tr(shown))
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut draft.server_os,
+                                                String::new(),
+                                                "Default",
+                                            );
+                                            for (key, name, _) in crate::config::SERVER_SYSTEMS {
+                                                ui.selectable_value(
+                                                    &mut draft.server_os,
+                                                    (*key).to_string(),
+                                                    *name,
+                                                );
+                                            }
+                                            ui.selectable_value(
+                                                &mut draft.server_os,
+                                                "custom".to_string(),
+                                                "Custom path",
+                                            );
+                                        })
+                                        .response
+                                        .on_hover_text(
+                                            crate::lang::tr("Tells where sftp-server is, for \"Use sudo\" in the \
+                                             SFTP window. Default: the path set under Options > \
+                                             Files (SFTP), or the usual places."),
+                                        );
+                                });
+                                if draft.server_os == "custom" {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.sftp_server)
+                                            .hint_text("/usr/lib/openssh/sftp-server")
+                                            .desired_width(300.0),
+                                    );
+                                }
                             }
                                 ui.checkbox(
                                     &mut draft.x11,
-                                    "Forward X11 (run graphical programs through X.Org)",
+                                    crate::lang::tr("Forward X11 (run graphical programs through X.Org)"),
                                 )
                                 .on_hover_text(
-                                    "Needs an X server on this computer: Linux has one; on Windows \
-                                     install VcXsrv or X410 and start it first.",
+                                    crate::lang::tr("Needs an X server on this computer: Linux has one; on Windows \
+                                     install VcXsrv or X410 and start it first."),
                                 );
                                 ui.add_enabled(
                                     draft.x11,
@@ -443,7 +490,7 @@ impl App {
                                 );
                             });
                             if draft.is_ssh() {
-                                ui.label("Extra SSH options");
+                                ui.label(crate::lang::tr("Extra SSH options"));
                                 egui::ComboBox::from_id_salt("ssh presets")
                                     .selected_text("Choose from the list…")
                                     .width(300.0)
@@ -460,7 +507,7 @@ impl App {
                                             }
                                         }
                                     });
-                                ui.weak("Or write your own lines, one Name=Value each:");
+                                ui.weak(crate::lang::tr("Or write your own lines, one Name=Value each:"));
                                 ui.add(
                                     egui::TextEdit::multiline(&mut draft.ssh_options)
                                         .font(egui::TextStyle::Monospace)
@@ -469,9 +516,9 @@ impl App {
                                         .hint_text("KexAlgorithms=+diffie-hellman-group1-sha1"),
                                 )
                                 .on_hover_text(
-                                    "Passed to ssh as -o options, for old or unusual servers. \
+                                    crate::lang::tr("Passed to ssh as -o options, for old or unusual servers. \
                                      Options that run programs (ProxyCommand, LocalCommand, ...) \
-                                     are refused.",
+                                     are refused."),
                                 );
                             }
                             ui.separator();
@@ -490,7 +537,7 @@ impl App {
                             ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() {
+                            if ui.button(crate::lang::tr("Save")).clicked() {
                                 let mut s = draft.clone();
                                 s.host = s.host.trim().into();
                                 s.user = s.user.trim().into();
@@ -542,7 +589,7 @@ impl App {
                                     _ => *error = "Port must be 1-65535".into(),
                                 }
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -564,7 +611,7 @@ impl App {
                                 members.len()
                             ));
                         }
-                        ui.label("Name (use / for subgroups)");
+                        ui.label(crate::lang::tr("Name (use / for subgroups)"));
                         let field = ui.text_edit_singleline(name);
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if ui.memory(|m| m.focused().is_none()) && !enter {
@@ -572,7 +619,7 @@ impl App {
                         }
                         let mut look = Look::parse(icon);
                         let icon_dir = icons::dir_of(&self.path);
-                        ui.label("Icon");
+                        ui.label(crate::lang::tr("Icon"));
                         ui.horizontal_wrapped(|ui| {
                             let color = match look.glyph {
                                 Glyph::Char(_) => look.color,
@@ -587,7 +634,7 @@ impl App {
                                 }
                             }
                         });
-                        ui.label("Color");
+                        ui.label(crate::lang::tr("Color"));
                         ui.horizontal_wrapped(|ui| {
                             for (label, color) in icons::COLORS {
                                 let chosen =
@@ -615,9 +662,9 @@ impl App {
                         });
                         let imported = icons::list(&icon_dir);
                         if imported.is_empty() {
-                            ui.weak("Your own PNG or SVG icons: Options > Icons.");
+                            ui.weak(crate::lang::tr("Your own PNG or SVG icons: Options > Icons."));
                         } else {
-                            ui.label("Imported");
+                            ui.label(crate::lang::tr("Imported"));
                             ui.horizontal_wrapped(|ui| {
                                 for name in &imported {
                                     let chosen = look.glyph == Glyph::Image(name.clone());
@@ -635,7 +682,7 @@ impl App {
                         }
                         *icon = look.to_text();
                         ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() || enter {
+                            if ui.button(crate::lang::tr("Save")).clicked() || enter {
                                 let new = normalize_folder(name);
                                 if !new.is_empty() {
                                     match old {
@@ -656,13 +703,13 @@ impl App {
                                     keep = false;
                                 }
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
                     }
                     Dialog::QuickConnect { target, error } => {
-                        ui.heading("Quick Connect");
+                        ui.heading(crate::lang::tr("Quick Connect"));
                         let field = ui.add(
                             egui::TextEdit::singleline(target)
                                 .hint_text("user@host:port")
@@ -676,7 +723,7 @@ impl App {
                             ui.colored_label(ui.visuals().error_fg_color, "Invalid address");
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Connect").clicked() || enter {
+                            if ui.button(crate::lang::tr("Connect")).clicked() || enter {
                                 match ssh::parse_target(target).filter(|s| ssh::args(s).is_ok()) {
                                     Some(s) => {
                                         self.connect(s, ui.ctx());
@@ -685,7 +732,7 @@ impl App {
                                     None => *error = true,
                                 }
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -704,7 +751,7 @@ impl App {
                             }
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Delete").clicked() {
+                            if ui.button(crate::lang::tr("Delete")).clicked() {
                                 indices.sort_unstable();
                                 // From the end so the earlier indices stay valid.
                                 for &i in indices.iter().rev() {
@@ -721,19 +768,19 @@ impl App {
                                 self.save();
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
                     }
                     Dialog::CloseTab(id) => {
-                        ui.label("The tab is still connected or transferring. Close it?");
+                        ui.label(crate::lang::tr("The tab is still connected or transferring. Close it?"));
                         ui.horizontal(|ui| {
-                            if ui.button("Close Tab").clicked() {
+                            if ui.button(crate::lang::tr("Close Tab")).clicked() {
                                 self.close_tab(*id);
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -744,13 +791,13 @@ impl App {
                             ids.len()
                         ));
                         ui.horizontal(|ui| {
-                            if ui.button("Close Tabs").clicked() {
+                            if ui.button(crate::lang::tr("Close Tabs")).clicked() {
                                 for id in ids.clone() {
                                     self.close_tab(id);
                                 }
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -760,10 +807,10 @@ impl App {
                         egui::ScrollArea::vertical()
                             .max_height(180.0)
                             .show(ui, |ui| ui.monospace(text.as_str()));
-                        ui.weak("Enter pastes, Esc cancels.");
+                        ui.weak(crate::lang::tr("Enter pastes, Esc cancels."));
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         ui.horizontal(|ui| {
-                            let paste = ui.button("Paste");
+                            let paste = ui.button(crate::lang::tr("Paste"));
                             paste.request_focus();
                             if paste.clicked() || enter {
                                 if let Some(t) = self
@@ -776,7 +823,7 @@ impl App {
                                 }
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked()
+                            if ui.button(crate::lang::tr("Cancel")).clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
                                 keep = false;
@@ -784,7 +831,7 @@ impl App {
                         });
                     }
                     Dialog::Rename { tab, text } => {
-                        ui.heading("Rename Tab");
+                        ui.heading(crate::lang::tr("Rename Tab"));
                         let edit = ui.add(
                             egui::TextEdit::singleline(text)
                                 .hint_text("New name")
@@ -795,16 +842,16 @@ impl App {
                         }
                         let enter =
                             edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.weak("Empty: use the name of the session again.");
+                        ui.weak(crate::lang::tr("Empty: use the name of the session again."));
                         ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() || enter {
+                            if ui.button(crate::lang::tr("OK")).clicked() || enter {
                                 let name = text.trim().to_string();
                                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == *tab) {
                                     t.custom = (!name.is_empty()).then_some(name);
                                 }
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -813,18 +860,18 @@ impl App {
                         let n = self.tabs.iter().filter(|t| t.needs_confirm()).count();
                         ui.label(format!("{n} tab(s) still connected. Exit anyway?"));
                         ui.horizontal(|ui| {
-                            if ui.button("Exit").clicked() {
+                            if ui.button(crate::lang::tr("Exit")).clicked() {
                                 quit = true;
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
                     }
                     Dialog::Log { title, text } => {
                         ui.strong(format!("Connection log: {title}"));
-                        ui.weak("Passwords are not written here.");
+                        ui.weak(crate::lang::tr("Passwords are not written here."));
                         egui::ScrollArea::both()
                             .max_height(380.0)
                             .max_width(640.0)
@@ -838,17 +885,17 @@ impl App {
                                 );
                             });
                         ui.horizontal(|ui| {
-                            if ui.button("Copy").clicked() {
+                            if ui.button(crate::lang::tr("Copy")).clicked() {
                                 ui.ctx().copy_text(text.clone());
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(crate::lang::tr("Close")).clicked() {
                                 keep = false;
                             }
                         });
                     }
                     Dialog::Message(text) => {
                         ui.label(text.as_str());
-                        if ui.button("OK").clicked() {
+                        if ui.button(crate::lang::tr("OK")).clicked() {
                             keep = false;
                         }
                     }
@@ -859,7 +906,7 @@ impl App {
                             .iter()
                             .filter(|s| in_group(&s.folder, folder) && s.is_ssh())
                             .count();
-                        ui.heading("Gateway for the whole group");
+                        ui.heading(crate::lang::tr("Gateway for the whole group"));
                         ui.label(format!(
                             "Sends all {count} SSH session(s) in \"{folder}\" and its subgroups \
                              through one server, or connects them directly."
@@ -871,7 +918,7 @@ impl App {
                             .map(|g| g.name.clone())
                             .collect();
                         ui.horizontal(|ui| {
-                            ui.label("Through");
+                            ui.label(crate::lang::tr("Through"));
                             egui::ComboBox::from_id_salt("group gateway")
                                 .selected_text(if gateway.is_empty() {
                                     "Nothing (direct)"
@@ -879,14 +926,14 @@ impl App {
                                     gateway.as_str()
                                 })
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(gateway, String::new(), "Nothing (direct)");
+                                    ui.selectable_value(gateway, String::new(), crate::lang::tr("Nothing (direct)"));
                                     for name in &names {
                                         ui.selectable_value(gateway, name.clone(), name);
                                     }
                                 });
                         });
                         ui.horizontal(|ui| {
-                            if ui.button("Apply").clicked() {
+                            if ui.button(crate::lang::tr("Apply")).clicked() {
                                 let folder = folder.clone();
                                 for s in &mut self.store.sessions {
                                     if s.is_ssh() && in_group(&s.folder, &folder) {
@@ -896,7 +943,7 @@ impl App {
                                 self.save();
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -914,7 +961,7 @@ impl App {
                             .iter()
                             .filter(|s| in_group(&s.folder, folder))
                             .count();
-                        ui.heading("Login for the whole group");
+                        ui.heading(crate::lang::tr("Login for the whole group"));
                         ui.label(format!(
                             "Sets the KeePass entry of all {count} SSH session(s) in \"{folder}\" \
                              and its subgroups. Change the password of that entry once, and \
@@ -940,14 +987,14 @@ impl App {
                         egui::Grid::new("group login")
                             .num_columns(2)
                             .show(ui, |ui| {
-                                ui.label("Find");
+                                ui.label(crate::lang::tr("Find"));
                                 ui.add(
                                     egui::TextEdit::singleline(search)
                                         .hint_text("narrows the list below")
                                         .desired_width(270.0),
                                 );
                                 ui.end_row();
-                                ui.label("Entry");
+                                ui.label(crate::lang::tr("Entry"));
                                 egui::ComboBox::from_id_salt("group login entry")
                                     .width(270.0)
                                     .truncate()
@@ -969,7 +1016,7 @@ impl App {
                                     .map(|p| (p.manifest.protocol.clone(), p.label().to_string()))
                                     .collect();
                                 if !scripts.is_empty() {
-                                    ui.label("After login");
+                                    ui.label(crate::lang::tr("After login"));
                                     let now = match script.as_str() {
                                         "keep" => "Keep as it is".to_string(),
                                         "" => "Nothing".to_string(),
@@ -987,7 +1034,7 @@ impl App {
                                                 "keep".to_string(),
                                                 "Keep as it is",
                                             );
-                                            ui.selectable_value(script, String::new(), "Nothing");
+                                            ui.selectable_value(script, String::new(), crate::lang::tr("Nothing"));
                                             for (id, label) in &scripts {
                                                 ui.selectable_value(script, id.clone(), label);
                                             }
@@ -997,13 +1044,13 @@ impl App {
                             });
                         ui.checkbox(
                             clear_user,
-                            "Use the user name of the entry (empty the session's)",
+                            crate::lang::tr("Use the user name of the entry (empty the session's)"),
                         );
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(
                                     !entry.is_empty() && count > 0,
-                                    egui::Button::new("Apply"),
+                                    egui::Button::new(crate::lang::tr("Apply")),
                                 )
                                 .clicked()
                             {
@@ -1024,7 +1071,7 @@ impl App {
                                 self.save();
                                 keep = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -1091,7 +1138,7 @@ impl App {
                             ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Connect").clicked() || enter {
+                            if ui.button(crate::lang::tr("Connect")).clicked() || enter {
                                 match found.script(values) {
                                     Ok(script) => {
                                         for (field, value) in
@@ -1116,7 +1163,7 @@ impl App {
                                     Err(e) => *error = format!("{e:#}"),
                                 }
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });
@@ -1126,9 +1173,9 @@ impl App {
                         error,
                         then,
                     } => {
-                        ui.heading("Unlock KeePass");
+                        ui.heading(crate::lang::tr("Unlock KeePass"));
                         ui.label(self.settings.keepass_database.as_str());
-                        ui.label("Database password");
+                        ui.label(crate::lang::tr("Database password"));
                         let field = ui.add(
                             egui::TextEdit::singleline(&mut **password)
                                 .password(true)
@@ -1143,7 +1190,7 @@ impl App {
                         }
                         ui.horizontal(|ui| {
                             let mut go = false;
-                            if ui.button("Unlock").clicked() || enter {
+                            if ui.button(crate::lang::tr("Unlock")).clicked() || enter {
                                 let path = std::path::Path::new(&self.settings.keepass_database);
                                 let key_file = &self.settings.keepass_key_file;
                                 match KeePass::open(path, password, key_file) {
@@ -1158,10 +1205,10 @@ impl App {
                                     }
                                 }
                             }
-                            if ui.button("Connect without it").clicked() {
+                            if ui.button(crate::lang::tr("Connect without it")).clicked() {
                                 go = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                             if go {
@@ -1177,12 +1224,12 @@ impl App {
                     }
                     Dialog::About => {
                         ui.heading(concat!("tabterm ", env!("CARGO_PKG_VERSION")));
-                        ui.label("Tabbed SSH session manager. MIT OR Apache-2.0.");
+                        ui.label(crate::lang::tr("Tabbed SSH session manager. MIT OR Apache-2.0."));
                         ui.label(
-                            "No telemetry. Passwords are saved only in your KeePass database.",
+                            crate::lang::tr("No telemetry. Passwords are saved only in your KeePass database."),
                         );
                         ui.label(format!("Sessions file: {}", self.path.display()));
-                        if ui.button("OK").clicked() {
+                        if ui.button(crate::lang::tr("OK")).clicked() {
                             keep = false;
                         }
                     }
@@ -1313,7 +1360,7 @@ impl App {
                         ui.end_row();
                     }
                     if keepass_used {
-                        ui.label("Login");
+                        ui.label(crate::lang::tr("Login"));
                         match &self.keepass {
                             Some(keepass) => {
                                 let entries = keepass.entries();
@@ -1361,17 +1408,17 @@ impl App {
                                     });
                             }
                             None => {
-                                ui.weak("Unlock KeePass below to choose it.");
+                                ui.weak(crate::lang::tr("Unlock KeePass below to choose it."));
                             }
                         }
                         ui.end_row();
                     }
                 });
             if keepass_used {
-                ui.weak(
+                ui.weak(crate::lang::tr(
                     "The user name and password come from this KeePass entry when \
                      connecting. Change the password there once.",
-                );
+                ));
             }
         });
     }
@@ -1380,7 +1427,7 @@ impl App {
         egui::Grid::new("serial fields")
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Port");
+                ui.label(crate::lang::tr("Port"));
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.serial_port)
@@ -1397,7 +1444,7 @@ impl App {
                         .show_ui(ui, |ui| {
                             let ports = crate::serial::ports();
                             if ports.is_empty() {
-                                ui.weak("No ports found");
+                                ui.weak(crate::lang::tr("No ports found"));
                             }
                             for port in ports {
                                 ui.selectable_value(&mut draft.serial_port, port.clone(), port);
@@ -1405,7 +1452,7 @@ impl App {
                         });
                 });
                 ui.end_row();
-                ui.label("Speed (baud)");
+                ui.label(crate::lang::tr("Speed (baud)"));
                 ui.horizontal(|ui| {
                     // Any speed can be typed; the list holds the usual ones.
                     let mut text = draft.baud.to_string();
@@ -1424,7 +1471,7 @@ impl App {
                         });
                 });
                 ui.end_row();
-                ui.label("Data bits");
+                ui.label(crate::lang::tr("Data bits"));
                 egui::ComboBox::from_id_salt("serial data")
                     .selected_text(draft.data_bits.to_string())
                     .show_ui(ui, |ui| {
@@ -1433,7 +1480,7 @@ impl App {
                         }
                     });
                 ui.end_row();
-                ui.label("Parity");
+                ui.label(crate::lang::tr("Parity"));
                 egui::ComboBox::from_id_salt("serial parity")
                     .selected_text(draft.parity.clone())
                     .show_ui(ui, |ui| {
@@ -1442,7 +1489,7 @@ impl App {
                         }
                     });
                 ui.end_row();
-                ui.label("Stop bits");
+                ui.label(crate::lang::tr("Stop bits"));
                 egui::ComboBox::from_id_salt("serial stop")
                     .selected_text(draft.stop_bits.to_string())
                     .show_ui(ui, |ui| {
@@ -1451,7 +1498,7 @@ impl App {
                         }
                     });
                 ui.end_row();
-                ui.label("Flow control");
+                ui.label(crate::lang::tr("Flow control"));
                 egui::ComboBox::from_id_salt("serial flow")
                     .selected_text(draft.flow.clone())
                     .show_ui(ui, |ui| {
@@ -1472,14 +1519,18 @@ impl App {
         search: &mut String,
         error: &mut String,
     ) {
-        ui.strong("Password (KeePass)");
+        ui.strong(crate::lang::tr("Password (KeePass)"));
         if self.settings.keepass_database.is_empty() {
-            ui.weak("To save passwords, choose a database in Options > Global > Credentials.");
+            ui.weak(crate::lang::tr(
+                "To save passwords, choose a database in Options > Global > Credentials.",
+            ));
             return;
         }
         let Some(keepass) = &self.keepass else {
             if !draft.keepass_entry.is_empty() {
-                ui.label("A saved password is linked to this session.");
+                ui.label(crate::lang::tr(
+                    "A saved password is linked to this session.",
+                ));
             }
             ui.horizontal(|ui| {
                 ui.add(
@@ -1488,7 +1539,7 @@ impl App {
                         .hint_text("database password")
                         .desired_width(200.0),
                 );
-                if ui.button("Unlock").clicked() {
+                if ui.button(crate::lang::tr("Unlock")).clicked() {
                     let path = std::path::Path::new(&self.settings.keepass_database);
                     let key_file = &self.settings.keepass_key_file;
                     match KeePass::open(path, database_password, key_file) {
@@ -1527,20 +1578,24 @@ impl App {
                 .unwrap_or_else(|| "Missing entry".into())
         };
         egui::Grid::new("entry").num_columns(2).show(ui, |ui| {
-            ui.label("Find");
+            ui.label(crate::lang::tr("Find"));
             ui.add(
                 egui::TextEdit::singleline(search)
                     .hint_text("narrows the list below")
                     .desired_width(270.0),
             );
             ui.end_row();
-            ui.label("Entry");
+            ui.label(crate::lang::tr("Entry"));
             egui::ComboBox::from_id_salt("keepass entry")
                 .width(270.0)
                 .truncate()
                 .selected_text(current)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.keepass_entry, String::new(), "None");
+                    ui.selectable_value(
+                        &mut draft.keepass_entry,
+                        String::new(),
+                        crate::lang::tr("None"),
+                    );
                     let wanted = search.to_lowercase();
                     for entry in &entries {
                         let text = describe(&entry.title, &entry.user, &entry.group);
@@ -1555,7 +1610,7 @@ impl App {
                     }
                 });
             ui.end_row();
-            ui.label("Password");
+            ui.label(crate::lang::tr("Password"));
             let hint = if !writable {
                 "read only database"
             } else if draft.keepass_entry.is_empty() {
@@ -1573,10 +1628,14 @@ impl App {
             ui.end_row();
         });
         if !writable {
-            ui.weak("KDBX 3: entries can be used. To save here, change the format to KDBX 4.");
+            ui.weak(crate::lang::tr(
+                "KDBX 3: entries can be used. To save here, change the format to KDBX 4.",
+            ));
         }
         if !draft.keepass_entry.is_empty() && !new_password.is_empty() {
-            ui.weak("Replaces the password of that entry; the old one goes to its history.");
+            ui.weak(crate::lang::tr(
+                "Replaces the password of that entry; the old one goes to its history.",
+            ));
         }
     }
 }
@@ -1614,7 +1673,7 @@ fn pick_key_file() -> Option<String> {
 /// kind it was recognised as and the code it gives now.
 pub fn otp_key_ui(ui: &mut egui::Ui, key: &mut Zeroizing<String>) {
     ui.horizontal(|ui| {
-        ui.label("2FA key");
+        ui.label(crate::lang::tr("2FA key"));
         ui.add(
             egui::TextEdit::singleline(&mut **key)
                 .password(true)

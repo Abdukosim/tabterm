@@ -56,6 +56,12 @@ pub struct Session {
     pub anti_idle: bool,
     /// Answers a one-time code prompt from the KeePass entry's TOTP secret.
     pub totp: bool,
+    /// The system of the server, which tells where its `sftp-server` is (for
+    /// sudo in the SFTP window): empty = the default of the Options,
+    /// `rhel`, `oracle`, `ubuntu`, `debian`, `freebsd`, `openbsd` or `custom`.
+    pub server_os: String,
+    /// The path of `sftp-server` when `server_os` is `custom`.
+    pub sftp_server: String,
     /// Set when connecting: seconds between keep-alive probes (0 = off).
     #[serde(skip)]
     pub keepalive: u32,
@@ -64,7 +70,33 @@ pub struct Session {
     pub proxy_command: String,
 }
 
+/// Servers whose `sftp-server` has a known place: key, name, path.
+pub const SERVER_SYSTEMS: &[(&str, &str, &str)] = &[
+    (
+        "rhel",
+        "RHEL / Rocky / Alma / CentOS",
+        "/usr/libexec/openssh/sftp-server",
+    ),
+    ("oracle", "Oracle Linux", "/usr/libexec/openssh/sftp-server"),
+    ("ubuntu", "Ubuntu", "/usr/lib/openssh/sftp-server"),
+    ("debian", "Debian", "/usr/lib/openssh/sftp-server"),
+    ("freebsd", "FreeBSD", "/usr/libexec/sftp-server"),
+    ("openbsd", "OpenBSD", "/usr/libexec/sftp-server"),
+];
+
 impl Session {
+    /// The path of the `sftp-server` program for this server; `default` (the
+    /// one of the Options, maybe empty) when the system is not chosen.
+    pub fn sftp_server_path<'a>(&'a self, default: &'a str) -> &'a str {
+        if self.server_os == "custom" {
+            return self.sftp_server.trim();
+        }
+        SERVER_SYSTEMS
+            .iter()
+            .find(|(key, _, _)| *key == self.server_os)
+            .map_or(default, |(_, _, path)| path)
+    }
+
     pub fn is_ssh(&self) -> bool {
         self.protocol.is_empty()
     }
@@ -126,6 +158,8 @@ impl Default for Session {
             ssh_options: String::new(),
             anti_idle: false,
             totp: false,
+            server_os: String::new(),
+            sftp_server: String::new(),
             keepalive: 0,
             proxy_command: String::new(),
         }

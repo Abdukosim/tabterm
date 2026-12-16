@@ -338,3 +338,13 @@ a newer version.
 
 - SFTP sudo: when the server answers "Permission denied", tabterm asks for the sudo password, reconnects with the file server started through `sudo -A` and repeats the refused action. Remote > Use sudo… does the same by hand; Remote > Stop using sudo ends it. The password goes to the server on the first input line (never on a command line) and stays in memory only.
 - Options > Files (SFTP) > "sftp-server (sudo)": the path of the server program on the remote machine (empty: tabterm tries the usual places).
+
+### 0.6.23 notes
+
+- Options tree: groups fold and unfold; only the group of the open page starts open.
+- Monokai color scheme; your own themes as files (see docs/THEMES.md).
+- Languages: English and Uzbek built in, more as files (see docs/LANGUAGES.md). Most menus, buttons and labels are translated; long dialogs may still be English.
+- The terminal right-click menu has built-in icons (an icon chosen in Options > Icons still wins).
+- Export / Import has Browse buttons.
+- The interface text slider applies the size when you let go (it no longer jitters at small sizes).
+- Session properties: "Server system" (RHEL, Oracle Linux, Ubuntu, Debian, FreeBSD, OpenBSD or a custom path) tells where sftp-server is, for SFTP sudo.

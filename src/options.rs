@@ -78,12 +78,28 @@ const TREE: [Group; 7] = [
     ("About", &[(Page::About, "About")]),
 ];
 
+/// A text-size slider that applies the size when the handle is let go.
+/// Changing it while dragging resizes the page under the pointer, which
+/// makes the handle jump back and forth.
+fn size_slider(ui: &mut egui::Ui, salt: &str, value: &mut f32) -> egui::Response {
+    let id = ui.make_persistent_id(salt);
+    let mut shown = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(*value);
+    let response = ui.add(egui::Slider::new(&mut shown, 9.0..=24.0).step_by(1.0));
+    if response.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, shown));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<f32>(id));
+        *value = shown;
+    }
+    response
+}
+
 /// The category tree on the left, like the one of PuTTY.
 fn category_tree(ui: &mut egui::Ui, page: &mut Page, gateways: Option<&str>) {
     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
         for (group, pages) in TREE {
             if pages.len() == 1 {
-                let text = RichText::new(group).strong();
+                let text = RichText::new(crate::lang::tr(group)).strong();
                 if ui.selectable_label(*page == pages[0].0, text).clicked() {
                     *page = pages[0].0;
                 }
@@ -92,13 +108,15 @@ fn category_tree(ui: &mut egui::Ui, page: &mut Page, gateways: Option<&str>) {
             let extra = gateways.filter(|_| group == "Connection");
             let holds = pages.iter().any(|(p, _)| p == page)
                 || (extra.is_some() && *page == Page::Gateways);
-            egui::CollapsingHeader::new(RichText::new(group).strong())
+            egui::CollapsingHeader::new(RichText::new(crate::lang::tr(group)).strong())
                 .id_salt(("options group", group))
-                .default_open(true)
-                .open(holds.then_some(true))
+                .default_open(holds)
                 .show(ui, |ui| {
                     for &(p, name) in pages {
-                        if ui.selectable_label(*page == p, name).clicked() {
+                        if ui
+                            .selectable_label(*page == p, crate::lang::tr(name))
+                            .clicked()
+                        {
                             *page = p;
                         }
                     }
@@ -246,13 +264,13 @@ fn note(ui: &mut egui::Ui, text: &str, failed: bool) {
 }
 
 fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
-    page_title(ui, "Keybindings");
-    ui.label(
+    page_title(ui, &crate::lang::tr("Keybindings"));
+    ui.label(crate::lang::tr(
         "Panes work like tmux: press the prefix key, release it, then press one key. \
          Press the prefix twice to send it to the program (also for a tmux on the server).",
-    );
+    ));
     ui.horizontal(|ui| {
-        ui.label("Prefix");
+        ui.label(crate::lang::tr("Prefix"));
         let name = |p: &str| match p {
             "ctrl+b" => "Ctrl+B",
             "ctrl+a" => "Ctrl+A",
@@ -347,14 +365,19 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
                         [170.0, 22.0],
                         egui::Button::new(RichText::new(text).monospace()).selected(asking),
                     )
-                    .on_hover_text("Click, then press the new shortcut. Esc cancels.")
+                    .on_hover_text(crate::lang::tr(
+                        "Click, then press the new shortcut. Esc cancels.",
+                    ))
                     .clicked()
                 {
                     capturing = (!asking).then(|| id.to_string());
                     note.clear();
                 }
                 if ui
-                    .add_enabled(settings.keys.contains_key(id), egui::Button::new("Default"))
+                    .add_enabled(
+                        settings.keys.contains_key(id),
+                        egui::Button::new(crate::lang::tr("Default")),
+                    )
                     .on_hover_text(
                         keybind::Combo::parse(default).map_or(String::new(), |c| c.label()),
                     )
@@ -363,7 +386,7 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
                     settings.keys.remove(id);
                 }
                 if ui
-                    .add_enabled(current.is_some(), egui::Button::new("Off"))
+                    .add_enabled(current.is_some(), egui::Button::new(crate::lang::tr("Off")))
                     .clicked()
                 {
                     settings.keys.insert(id.to_string(), "none".into());
@@ -413,16 +436,16 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
 }
 
 fn page_about(ui: &mut egui::Ui) {
-    page_title(ui, "tabterm");
+    page_title(ui, &crate::lang::tr("tabterm"));
     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
     ui.add_space(4.0);
-    ui.label(
+    ui.label(crate::lang::tr(
         "A tabbed SSH and serial session manager for Windows and Linux. \
          Written by Claude (Anthropic) for a user who wanted tabs in PuTTY.",
-    );
+    ));
     ui.add_space(4.0);
     ui.hyperlink("https://github.com/Abdukosim/tabterm");
-    ui.label("License: MIT OR Apache-2.0");
+    ui.label(crate::lang::tr("License: MIT OR Apache-2.0"));
 }
 
 /// A drop-down with the entries of the KeePass database.
@@ -540,7 +563,7 @@ impl App {
         ui.separator();
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("  Close  ").clicked() {
+                if ui.button(crate::lang::tr("  Close  ")).clicked() {
                     keep = false;
                 }
             });
@@ -555,7 +578,7 @@ impl App {
     }
 
     fn page_paths(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Configuration Paths");
+        page_title(ui, &crate::lang::tr("Configuration Paths"));
         let sessions = self.path.display().to_string();
         let settings = self.settings_path.display().to_string();
         egui::Grid::new("paths")
@@ -576,10 +599,10 @@ impl App {
                 );
             });
         ui.add_space(6.0);
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Set the TABTERM_CONFIG environment variable to keep the sessions \
              file somewhere else.",
-        );
+        ));
         ui.weak(if self.vault.is_some() {
             "The sessions file is encrypted with the master password."
         } else {
@@ -589,26 +612,26 @@ impl App {
 
     fn page_master(&mut self, ui: &mut egui::Ui, form: &mut MasterForm) {
         let active = self.vault.is_some();
-        page_title(ui, "Master Password");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Master Password"));
+        ui.label(crate::lang::tr(
             "Encrypts the sessions file, and can open the KeePass database as well. \
              It cannot be recovered: if you forget it, the saved sessions are lost.",
-        );
+        ));
         ui.add_space(6.0);
         egui::Grid::new("master")
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
                 if active {
-                    secret(ui, "Current", &mut form.current);
+                    secret(ui, &crate::lang::tr("Current"), &mut form.current);
                 }
-                secret(ui, "New", &mut form.new);
-                secret(ui, "Repeat new", &mut form.repeat);
+                secret(ui, &crate::lang::tr("New"), &mut form.new);
+                secret(ui, &crate::lang::tr("Repeat new"), &mut form.repeat);
             });
         note(ui, &form.error, true);
         ui.horizontal(|ui| {
             let set = ui.button(if active { "Change" } else { "Set" }).clicked();
-            let remove = active && ui.button("Remove").clicked();
+            let remove = active && ui.button(crate::lang::tr("Remove")).clicked();
             if !(set || remove) {
                 return;
             }
@@ -651,16 +674,18 @@ impl App {
         });
         if self.vault.is_some() && self.settings.master_opens_keepass {
             ui.add_space(6.0);
-            ui.weak("This password is also tried on the KeePass database.");
+            ui.weak(crate::lang::tr(
+                "This password is also tried on the KeePass database.",
+            ));
         }
     }
 
     fn page_credentials(&mut self, ui: &mut egui::Ui, form: &mut KeePassForm) {
-        page_title(ui, "Credentials");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Credentials"));
+        ui.label(crate::lang::tr(
             "Saved server passwords are kept in a KeePass database. You can open it \
              with KeePass or KeePassXC. Drag a file here to choose it.",
-        );
+        ));
         // A dropped .kdbx is the database, anything else a key file.
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
             let path = file.path().to_path_buf();
@@ -686,11 +711,11 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Database");
+                ui.label(crate::lang::tr("Database"));
                 ui.add(egui::TextEdit::singleline(&mut form.database).desired_width(330.0));
                 ui.end_row();
                 if exists {
-                    ui.label("Key file");
+                    ui.label(crate::lang::tr("Key file"));
                     ui.add(
                         egui::TextEdit::singleline(&mut form.key_file)
                             .hint_text("optional")
@@ -699,7 +724,7 @@ impl App {
                     ui.end_row();
                 }
                 if !open {
-                    ui.label("Password");
+                    ui.label(crate::lang::tr("Password"));
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut *form.password)
                             .password(true)
@@ -708,7 +733,7 @@ impl App {
                     enter = exists && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.end_row();
                     if !exists {
-                        secret(ui, "Repeat", &mut form.repeat);
+                        secret(ui, &crate::lang::tr("Repeat"), &mut form.repeat);
                     }
                 }
             });
@@ -751,22 +776,24 @@ impl App {
                 }
                 if let Some(master) = &self.master
                     && ui
-                        .button("Use master password")
-                        .on_hover_text("Fills in the master password")
+                        .button(crate::lang::tr("Use master password"))
+                        .on_hover_text(crate::lang::tr("Fills in the master password"))
                         .clicked()
                 {
                     form.password = Zeroizing::new(master.to_string());
                     form.repeat = Zeroizing::new(master.to_string());
                 }
             }
-            if !self.settings.keepass_database.is_empty() && ui.button("Stop using").clicked() {
+            if !self.settings.keepass_database.is_empty()
+                && ui.button(crate::lang::tr("Stop using")).clicked()
+            {
                 // The file itself stays where it is.
                 self.keepass = None;
                 self.settings.keepass_database.clear();
                 self.settings.keepass_key_file.clear();
                 self.save_settings();
             }
-            if open && ui.button("Lock").clicked() {
+            if open && ui.button(crate::lang::tr("Lock")).clicked() {
                 self.lock_keepass();
             }
         });
@@ -777,12 +804,12 @@ impl App {
             && ui
                 .checkbox(
                     &mut self.settings.master_opens_keepass,
-                    "Unlock this database together with the master password",
+                    crate::lang::tr("Unlock this database together with the master password"),
                 )
-                .on_hover_text(
+                .on_hover_text(crate::lang::tr(
                     "The database password is kept inside the encrypted sessions file, \
                      so it may differ from the master password.",
-                )
+                ))
                 .changed()
         {
             self.save_settings();
@@ -790,7 +817,7 @@ impl App {
             self.remember_keepass_password(on);
         }
         ui.horizontal(|ui| {
-            ui.label("Tag for hosts");
+            ui.label(crate::lang::tr("Tag for hosts"));
             let tag = ui.add(
                 egui::TextEdit::singleline(&mut self.settings.keepass_tag)
                     .desired_width(120.0)
@@ -801,10 +828,10 @@ impl App {
                 self.save_settings();
             }
         });
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Entries with this tag are suggested when you type in \"Enter host\". \
              New passwords saved by tabterm get it automatically.",
-        );
+        ));
         self.entry_table(ui, form);
     }
 
@@ -824,12 +851,14 @@ impl App {
             );
         });
         if tag.is_empty() {
-            ui.weak("Enter a tag above to mark entries.");
+            ui.weak(crate::lang::tr("Enter a tag above to mark entries."));
             return;
         }
         let writable = keepass.writable();
         if !writable {
-            ui.weak("KDBX 3 databases are read only: tags cannot be changed here.");
+            ui.weak(crate::lang::tr(
+                "KDBX 3 databases are read only: tags cannot be changed here.",
+            ));
         }
         let wanted = form.filter.to_lowercase();
         let entries = keepass.entries();
@@ -845,9 +874,9 @@ impl App {
                         .striped(true)
                         .spacing([14.0, 4.0])
                         .show(ui, |ui| {
-                            ui.weak("Title");
-                            ui.weak("User");
-                            ui.weak("Host");
+                            ui.weak(crate::lang::tr("Title"));
+                            ui.weak(crate::lang::tr("User"));
+                            ui.weak(crate::lang::tr("Host"));
                             ui.weak(format!("Tag \"{tag}\""));
                             ui.end_row();
                             for entry in &entries {
@@ -883,41 +912,61 @@ impl App {
     }
 
     fn page_backup(&mut self, ui: &mut egui::Ui, export: &mut FileForm, import: &mut FileForm) {
-        page_title(ui, "Export / Import");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Export / Import"));
+        ui.label(crate::lang::tr(
             "Saves the sessions, groups, proxies and settings, and the KeePass database with \
              the passwords, in one file, to move them to another computer.",
-        );
+        ));
         ui.add_space(8.0);
         ui.label(RichText::new("Export").strong());
         ui.checkbox(
             &mut export.with_config,
-            "Sessions, groups, proxies and settings",
+            crate::lang::tr("Sessions, groups, proxies and settings"),
         );
         let has_db = !self.settings.keepass_database.trim().is_empty();
         ui.add_enabled_ui(has_db, |ui| {
-            ui.checkbox(&mut export.with_db, "KeePass database (the passwords)")
-                .on_disabled_hover_text("No KeePass database is set up.");
+            ui.checkbox(
+                &mut export.with_db,
+                crate::lang::tr("KeePass database (the passwords)"),
+            )
+            .on_disabled_hover_text(crate::lang::tr("No KeePass database is set up."));
         });
         let with_db = has_db && export.with_db;
         if with_db {
-            ui.weak(
+            ui.weak(crate::lang::tr(
                 "The database stays locked by its own master password. The export is \
                  encrypted too, so it needs a password below. The KeePass key file, if you \
                  use one, is not included: copy it yourself.",
-            );
+            ));
         }
         ui.add_space(4.0);
         egui::Grid::new("export")
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("File");
-                ui.add(egui::TextEdit::singleline(&mut export.path).desired_width(330.0));
+                ui.label(crate::lang::tr("File"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut export.path).desired_width(330.0));
+                    if ui.button(crate::lang::tr("Browse…")).clicked() {
+                        let start = PathBuf::from(export.path.trim());
+                        let mut dialog = rfd::FileDialog::new()
+                            .set_title("Save the export as")
+                            .add_filter("tabterm export", &["json"]);
+                        if let Some(name) = start.file_name() {
+                            dialog = dialog.set_file_name(name.to_string_lossy());
+                        }
+                        if let Some(dir) = start.parent().filter(|d| d.is_dir()) {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(file) = dialog.save_file() {
+                            export.path = file.display().to_string();
+                        }
+                    }
+                });
                 ui.end_row();
-                secret(ui, "Password", &mut export.password);
+                secret(ui, &crate::lang::tr("Password"), &mut export.password);
                 if !export.password.is_empty() {
-                    secret(ui, "Repeat", &mut export.repeat);
+                    secret(ui, &crate::lang::tr("Repeat"), &mut export.repeat);
                 }
             });
         ui.weak(if with_db {
@@ -926,7 +975,7 @@ impl App {
             "A password is optional; with it the file is encrypted."
         });
         ui.horizontal(|ui| {
-            if ui.button("Export").clicked() {
+            if ui.button(crate::lang::tr("Export")).clicked() {
                 let path = PathBuf::from(export.path.trim());
                 let password = (!export.password.is_empty()).then(|| export.password.as_str());
                 let result = if !export.with_config && !with_db {
@@ -975,25 +1024,37 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("File");
-                ui.add(egui::TextEdit::singleline(&mut import.path).desired_width(330.0));
+                ui.label(crate::lang::tr("File"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut import.path).desired_width(330.0));
+                    if ui.button(crate::lang::tr("Browse…")).clicked() {
+                        let start = PathBuf::from(import.path.trim());
+                        let mut dialog = rfd::FileDialog::new().set_title("Choose the export file");
+                        if let Some(dir) = start.parent().filter(|d| d.is_dir()) {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(file) = dialog.pick_file() {
+                            import.path = file.display().to_string();
+                        }
+                    }
+                });
                 ui.end_row();
-                secret(ui, "Password", &mut import.password);
+                secret(ui, &crate::lang::tr("Password"), &mut import.password);
             });
         ui.checkbox(
             &mut import.with_settings,
-            "Also take over the program settings",
+            crate::lang::tr("Also take over the program settings"),
         );
         ui.checkbox(
             &mut import.with_db,
-            "Restore the KeePass database, if the file has one",
+            crate::lang::tr("Restore the KeePass database, if the file has one"),
         );
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Only sessions that are missing are added; nothing is deleted. A restored \
              database is saved as a new file next to the sessions file; it is used only \
              when none is set up yet.",
-        );
-        if ui.button("Import").clicked() {
+        ));
+        if ui.button(crate::lang::tr("Import")).clicked() {
             let path = PathBuf::from(import.path.trim());
             let result = if !self.can_save() {
                 Err(anyhow::anyhow!("The sessions file could not be read."))
@@ -1056,38 +1117,38 @@ impl App {
     }
 
     fn page_logging(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Session Logging");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Session Logging"));
+        ui.label(crate::lang::tr(
             "Everything a session shows (input and output, without colours) is written \
              to a log file. Logs may contain sensitive data: keep the folder private.",
-        );
+        ));
         ui.add_space(8.0);
         let before = self.settings.clone();
         let default_dir = self.log_dir().display().to_string();
         ui.checkbox(
             &mut self.settings.log_sessions,
-            "Write a log file for every session",
+            crate::lang::tr("Write a log file for every session"),
         );
         ui.add_space(6.0);
         egui::Grid::new("logging")
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Folder");
+                ui.label(crate::lang::tr("Folder"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.log_dir)
                         .hint_text(default_dir)
                         .desired_width(360.0),
                 );
                 ui.end_row();
-                ui.label("Largest file");
+                ui.label(crate::lang::tr("Largest file"));
                 ui.add(
                     egui::DragValue::new(&mut self.settings.log_max_mb)
                         .range(1..=1000)
                         .suffix(" MB"),
                 );
                 ui.end_row();
-                ui.label("Keep for");
+                ui.label(crate::lang::tr("Keep for"));
                 ui.add(
                     egui::DragValue::new(&mut self.settings.log_keep_days)
                         .range(1..=3650)
@@ -1095,13 +1156,13 @@ impl App {
                 );
                 ui.end_row();
             });
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "A file that reaches the largest size continues in a new part. Older files \
              are deleted whenever a new log is started.",
-        );
+        ));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button("Delete old logs now").clicked() {
+            if ui.button(crate::lang::tr("Delete old logs now")).clicked() {
                 let n = crate::sessionlog::clean_old(&self.log_dir(), self.settings.log_keep_days);
                 ui.data_mut(|d| {
                     d.insert_temp(
@@ -1110,7 +1171,7 @@ impl App {
                     )
                 });
             }
-            if ui.button("Open folder").clicked() {
+            if ui.button(crate::lang::tr("Open folder")).clicked() {
                 let dir = self.log_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 ui.ctx()
@@ -1126,11 +1187,11 @@ impl App {
     }
 
     fn page_command(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Command");
-        ui.label("Program of \"New Local Terminal\" (File menu, Ctrl+Shift+T). Leave empty for the default.");
+        page_title(ui, &crate::lang::tr("Command"));
+        ui.label(crate::lang::tr("Program of \"New Local Terminal\" (File menu, Ctrl+Shift+T). Leave empty for the default."));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("Local shell");
+            ui.label(crate::lang::tr("Local shell"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.settings.local_shell)
                     .hint_text(if cfg!(windows) { "cmd.exe" } else { "$SHELL" })
@@ -1138,7 +1199,7 @@ impl App {
             );
         });
         ui.horizontal(|ui| {
-            ui.label("Presets");
+            ui.label(crate::lang::tr("Presets"));
             let presets: &[&str] = if cfg!(windows) {
                 &["cmd.exe", "powershell.exe", "pwsh.exe", "wsl.exe"]
             } else {
@@ -1149,23 +1210,23 @@ impl App {
                     self.settings.local_shell = (*preset).to_string();
                 }
             }
-            if ui.button("Default").clicked() {
+            if ui.button(crate::lang::tr("Default")).clicked() {
                 self.settings.local_shell.clear();
             }
         });
         ui.add_space(4.0);
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Arguments may follow the program, separated by spaces (for example \
              `bash -l`). A saved session of the type \"Local shell\" can have its own command.",
-        );
+        ));
     }
 
     fn page_lock(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Lock");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Lock"));
+        ui.label(crate::lang::tr(
             "Locking hides every tab behind a password screen. The connections stay \
              open and keep running; the master password unlocks them again.",
-        );
+        ));
         if self.vault.is_none() {
             ui.add_space(4.0);
             ui.colored_label(
@@ -1174,7 +1235,7 @@ impl App {
             );
         }
         ui.add_space(6.0);
-        ui.label("Lock after");
+        ui.label(crate::lang::tr("Lock after"));
         // A long slider: drag it and the minutes change.
         ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(200.0, 520.0);
         ui.add(
@@ -1197,11 +1258,18 @@ impl App {
                         .ok()
                 }),
         )
-        .on_hover_text("Idle means no key press and no mouse movement. 0 = never.");
+        .on_hover_text(crate::lang::tr(
+            "Idle means no key press and no mouse movement. 0 = never.",
+        ));
         ui.add_space(6.0);
         if ui
-            .add_enabled(self.vault.is_some(), egui::Button::new("Lock now"))
-            .on_hover_text("Ctrl+Shift+L, or the padlock in the toolbar")
+            .add_enabled(
+                self.vault.is_some(),
+                egui::Button::new(crate::lang::tr("Lock now")),
+            )
+            .on_hover_text(crate::lang::tr(
+                "Ctrl+Shift+L, or the padlock in the toolbar",
+            ))
             .clicked()
         {
             self.lock_screen();
@@ -1209,9 +1277,9 @@ impl App {
     }
 
     fn page_scrolling(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Scrolling");
+        page_title(ui, &crate::lang::tr("Scrolling"));
         egui::Grid::new("scrolling").num_columns(2).show(ui, |ui| {
-            ui.label("Scrollback");
+            ui.label(crate::lang::tr("Scrollback"));
             ui.add(
                 egui::DragValue::new(&mut self.settings.scrollback)
                     .range(100..=100_000)
@@ -1220,35 +1288,39 @@ impl App {
             );
             ui.end_row();
         });
-        ui.weak("A new size applies to new tabs. The scroll bar is on the right of the terminal.");
+        ui.weak(crate::lang::tr(
+            "A new size applies to new tabs. The scroll bar is on the right of the terminal.",
+        ));
         ui.add_space(10.0);
-        ui.strong("Mouse");
+        ui.strong(crate::lang::tr("Mouse"));
         let changed = ui
             .checkbox(
                 &mut self.settings.right_click_paste,
-                "Right click pastes (instead of opening a menu)",
+                crate::lang::tr("Right click pastes (instead of opening a menu)"),
             )
             .changed();
-        ui.weak("Middle click always pastes. Shift+Insert pastes with either setting.");
+        ui.weak(crate::lang::tr(
+            "Middle click always pastes. Shift+Insert pastes with either setting.",
+        ));
         let plain = ui
             .checkbox(
                 &mut self.settings.plain_paste,
-                "Plain paste: no highlight, one Enter runs it",
+                crate::lang::tr("Plain paste: no highlight, one Enter runs it"),
             )
-            .on_hover_text(
+            .on_hover_text(crate::lang::tr(
                 "Sends the text as typed and leaves out its last line break, so the shell \
                  shows it unmarked and Enter runs it. Off: \"bracketed paste\", which a \
                  shell can show highlighted and waits for a second Enter.",
-            )
+            ))
             .changed();
         let delay = ui
             .horizontal(|ui| {
-                ui.label("Pause between pasted lines");
+                ui.label(crate::lang::tr("Pause between pasted lines"));
                 ui.add(egui::Slider::new(&mut self.settings.paste_delay_ms, 0..=1000).suffix(" ms"))
-                    .on_hover_text(
+                    .on_hover_text(crate::lang::tr(
                         "For switches and other devices that lose lines when many arrive at \
                          once. 0: paste everything at once.",
-                    )
+                    ))
                     .drag_stopped()
             })
             .inner;
@@ -1261,7 +1333,7 @@ impl App {
     }
 
     fn page_plugins(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Plugins");
+        page_title(ui, &crate::lang::tr("Plugins"));
         let dir = crate::plugin::dir_of(&self.path);
         let note_id = ui.make_persistent_id("plugins note");
         let path_id = ui.make_persistent_id("plugins path");
@@ -1270,11 +1342,11 @@ impl App {
         let mut typed: String = ui.data(|d| d.get_temp(path_id)).unwrap_or_default();
         let mut picked: String = ui.data(|d| d.get_temp(pick_id)).unwrap_or_default();
 
-        ui.label(
+        ui.label(crate::lang::tr(
             "A plugin adds a protocol, for example RDP, by starting a program of this \
              computer in a tab. Switch on only plugins you trust: an enabled plugin \
              starts the program written in its plugin.toml.",
-        );
+        ));
         ui.add_space(4.0);
         let mut sources: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
             i.raw
@@ -1289,13 +1361,13 @@ impl App {
                     .hint_text("Plugin folder or plugin.toml (or drop it here)")
                     .desired_width(300.0),
             );
-            if ui.button("Install").clicked() && !typed.trim().is_empty() {
+            if ui.button(crate::lang::tr("Install")).clicked() && !typed.trim().is_empty() {
                 sources.push(std::path::PathBuf::from(typed.trim()));
                 typed.clear();
             }
             if ui
-                .button("Load file…")
-                .on_hover_text("Choose a plugin.toml")
+                .button(crate::lang::tr("Load file…"))
+                .on_hover_text(crate::lang::tr("Choose a plugin.toml"))
                 .clicked()
                 && let Some(file) = rfd::FileDialog::new()
                     .set_title("Choose a plugin file")
@@ -1305,8 +1377,8 @@ impl App {
                 sources.push(file);
             }
             if ui
-                .button("Load folder…")
-                .on_hover_text("Choose a folder that has a plugin.toml")
+                .button(crate::lang::tr("Load folder…"))
+                .on_hover_text(crate::lang::tr("Choose a folder that has a plugin.toml"))
                 .clicked()
                 && let Some(folder) = rfd::FileDialog::new()
                     .set_title("Choose a plugin folder")
@@ -1315,8 +1387,10 @@ impl App {
                 sources.push(folder);
             }
             if ui
-                .button("Install examples")
-                .on_hover_text("A Telnet plugin, to see how a plugin looks")
+                .button(crate::lang::tr("Install examples"))
+                .on_hover_text(crate::lang::tr(
+                    "A Telnet plugin, to see how a plugin looks",
+                ))
                 .clicked()
             {
                 note = match crate::plugin::install_bundled(&dir) {
@@ -1348,7 +1422,7 @@ impl App {
                     ui.set_width(228.0);
                     ui.set_min_height(230.0);
                     if self.plugins.is_empty() {
-                        ui.weak("No plugins installed.");
+                        ui.weak(crate::lang::tr("No plugins installed."));
                     }
                     for plugin in &self.plugins {
                         let id = plugin.manifest.protocol.clone();
@@ -1374,7 +1448,7 @@ impl App {
             ui.vertical(|ui| {
                 let found = self.plugins.iter().find(|p| p.manifest.protocol == picked);
                 let Some(plugin) = found else {
-                    ui.weak("Choose a plugin to see what it does.");
+                    ui.weak(crate::lang::tr("Choose a plugin to see what it does."));
                     return;
                 };
                 let m = &plugin.manifest;
@@ -1386,20 +1460,20 @@ impl App {
                     .num_columns(2)
                     .spacing([12.0, 3.0])
                     .show(ui, |ui| {
-                        ui.weak("Protocol");
+                        ui.weak(crate::lang::tr("Protocol"));
                         ui.label(plugin.label());
                         ui.end_row();
                         if !m.version.is_empty() {
-                            ui.weak("Version");
+                            ui.weak(crate::lang::tr("Version"));
                             ui.label(&m.version);
                             ui.end_row();
                         }
                         if !m.author.is_empty() {
-                            ui.weak("Author");
+                            ui.weak(crate::lang::tr("Author"));
                             ui.label(&m.author);
                             ui.end_row();
                         }
-                        ui.weak("Folder");
+                        ui.weak(crate::lang::tr("Folder"));
                         ui.label(plugin.dir.display().to_string());
                         ui.end_row();
                     });
@@ -1413,8 +1487,8 @@ impl App {
                 ui.add_space(6.0);
                 let protocol = m.protocol.clone();
                 if ui
-                    .add_enabled(!in_use, egui::Button::new("Remove"))
-                    .on_disabled_hover_text("Sessions still use this protocol.")
+                    .add_enabled(!in_use, egui::Button::new(crate::lang::tr("Remove")))
+                    .on_disabled_hover_text(crate::lang::tr("Sessions still use this protocol."))
                     .clicked()
                 {
                     crate::plugin::remove(&dir, &protocol);
@@ -1432,12 +1506,12 @@ impl App {
     }
 
     fn page_snippets(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Snippets");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Snippets"));
+        ui.label(crate::lang::tr(
             "Commands you use often. Pick one in the Snippets menu to type it into the \
              active terminal. Write a name like Linux/Disk usage to put it in a submenu. \
              They are saved as plain text: do not put passwords here.",
-        );
+        ));
         ui.add_space(6.0);
         let sel_id = ui.make_persistent_id("snippet selected");
         let snippets = &mut self.settings.snippets;
@@ -1453,7 +1527,7 @@ impl App {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             if snippets.is_empty() {
-                                ui.weak("No snippets yet.");
+                                ui.weak(crate::lang::tr("No snippets yet."));
                             }
                             for (i, snippet) in snippets.iter().enumerate() {
                                 let name = if snippet.name.trim().is_empty() {
@@ -1468,7 +1542,7 @@ impl App {
                         });
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Add").clicked() {
+                    if ui.button(crate::lang::tr("Add")).clicked() {
                         snippets.push(crate::settings::Snippet {
                             name: "New snippet".into(),
                             ..Default::default()
@@ -1476,13 +1550,19 @@ impl App {
                         sel = snippets.len() - 1;
                     }
                     let has = !snippets.is_empty();
-                    if ui.add_enabled(has, egui::Button::new("Copy")).clicked() {
+                    if ui
+                        .add_enabled(has, egui::Button::new(crate::lang::tr("Copy")))
+                        .clicked()
+                    {
                         let mut copy = snippets[sel].clone();
                         copy.name.push_str(" copy");
                         snippets.insert(sel + 1, copy);
                         sel += 1;
                     }
-                    if ui.add_enabled(has, egui::Button::new("Delete")).clicked() {
+                    if ui
+                        .add_enabled(has, egui::Button::new(crate::lang::tr("Delete")))
+                        .clicked()
+                    {
                         snippets.remove(sel);
                         sel = sel.saturating_sub(1);
                     }
@@ -1490,7 +1570,10 @@ impl App {
                 ui.horizontal(|ui| {
                     let has = !snippets.is_empty();
                     if ui
-                        .add_enabled(has && sel > 0, egui::Button::new("Move up"))
+                        .add_enabled(
+                            has && sel > 0,
+                            egui::Button::new(crate::lang::tr("Move up")),
+                        )
                         .clicked()
                     {
                         snippets.swap(sel, sel - 1);
@@ -1499,7 +1582,7 @@ impl App {
                     if ui
                         .add_enabled(
                             has && sel + 1 < snippets.len(),
-                            egui::Button::new("Move down"),
+                            egui::Button::new(crate::lang::tr("Move down")),
                         )
                         .clicked()
                     {
@@ -1511,17 +1594,17 @@ impl App {
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 let Some(snippet) = snippets.get_mut(sel) else {
-                    ui.weak("Add a snippet to edit it here.");
+                    ui.weak(crate::lang::tr("Add a snippet to edit it here."));
                     return;
                 };
-                ui.label("Name");
+                ui.label(crate::lang::tr("Name"));
                 ui.add(
                     egui::TextEdit::singleline(&mut snippet.name)
                         .hint_text("Name, or Group/Name for a submenu")
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
-                ui.label("Command");
+                ui.label(crate::lang::tr("Command"));
                 ui.add(
                     egui::TextEdit::multiline(&mut snippet.text)
                         .hint_text("What is typed into the terminal")
@@ -1530,7 +1613,10 @@ impl App {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
-                ui.checkbox(&mut snippet.enter, "Press Enter after the text");
+                ui.checkbox(
+                    &mut snippet.enter,
+                    crate::lang::tr("Press Enter after the text"),
+                );
                 let lines = snippet.text.lines().count();
                 ui.weak(match (lines, snippet.enter) {
                     (0, _) => "Nothing is sent yet.".to_string(),
@@ -1545,12 +1631,12 @@ impl App {
     }
 
     fn page_icons(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Icons");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Icons"));
+        ui.label(crate::lang::tr(
             "Import icons to use for groups and menus: PNG, SVG or ICO pictures, a ZIP \
              of them, or a program or library with icons (shell32.dll, imageres.dll, \
              an .exe). Use Browse, drop files on this window, or type a path.",
-        );
+        ));
         ui.add_space(6.0);
         let dir = crate::icons::dir_of(&self.path);
         let note_id = ui.make_persistent_id("icons note");
@@ -1571,7 +1657,7 @@ impl App {
                     .hint_text("File or folder with icons")
                     .desired_width(330.0),
             );
-            if ui.button("Browse…").clicked()
+            if ui.button(crate::lang::tr("Browse…")).clicked()
                 && let Some(files) = rfd::FileDialog::new()
                     .add_filter(
                         "Icons, libraries and archives",
@@ -1583,7 +1669,7 @@ impl App {
             {
                 sources.extend(files);
             }
-            if ui.button("Import").clicked() && !typed.trim().is_empty() {
+            if ui.button(crate::lang::tr("Import")).clicked() && !typed.trim().is_empty() {
                 sources.push(std::path::PathBuf::from(typed.trim()));
                 typed.clear();
             }
@@ -1620,14 +1706,14 @@ impl App {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(format!("Icons in {name}"));
-                    if ui.button("Import all").clicked() {
+                    if ui.button(crate::lang::tr("Import all")).clicked() {
                         let n = all
                             .iter()
                             .filter(|p| crate::icons::save(&dir, p).is_ok())
                             .count();
                         note = format!("Imported {n} icons.");
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(crate::lang::tr("Close")).clicked() {
                         close_pick = true;
                     }
                 });
@@ -1675,9 +1761,9 @@ impl App {
         ui.add_space(6.0);
         let icons = crate::icons::list(&dir);
         if icons.is_empty() {
-            ui.weak("No imported icons yet.");
+            ui.weak(crate::lang::tr("No imported icons yet."));
         } else {
-            ui.strong("Icons in the terminal menu (right click)");
+            ui.strong(crate::lang::tr("Icons in the terminal menu (right click)"));
             let mut changed = false;
             egui::Grid::new("menu icons")
                 .num_columns(3)
@@ -1719,7 +1805,7 @@ impl App {
                 self.save_settings();
             }
             ui.add_space(6.0);
-            ui.strong("Imported icons");
+            ui.strong(crate::lang::tr("Imported icons"));
         }
         let mut remove = None;
         egui::Grid::new("imported icons")
@@ -1729,7 +1815,7 @@ impl App {
                 for name in &icons {
                     crate::icons::image(ui, &dir, name, 28.0);
                     ui.label(name);
-                    if ui.button("Remove").clicked() {
+                    if ui.button(crate::lang::tr("Remove")).clicked() {
                         remove = Some(name.clone());
                     }
                     ui.end_row();
@@ -1751,7 +1837,7 @@ impl App {
     }
 
     fn page_appearance(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Appearance");
+        page_title(ui, &crate::lang::tr("Appearance"));
         let own = self.fonts_dir();
         self.fonts
             .get_or_insert_with(|| crate::fonts::SystemFonts::load(&own));
@@ -1760,7 +1846,7 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Terminal font");
+                ui.label(crate::lang::tr("Terminal font"));
                 let shown = |name: &str| {
                     if name.is_empty() {
                         "Built-in (Hack)".to_string()
@@ -1783,8 +1869,10 @@ impl App {
                 ui.horizontal(|ui| {
                     let note_id = ui.make_persistent_id("font note");
                     if ui
-                        .button("Import font…")
-                        .on_hover_text("Copies a .ttf, .otf or .ttc file; it is offered above.")
+                        .button(crate::lang::tr("Import font…"))
+                        .on_hover_text(crate::lang::tr(
+                            "Copies a .ttf, .otf or .ttc file; it is offered above.",
+                        ))
                         .clicked()
                         && let Some(file) = rfd::FileDialog::new()
                             .set_title("Choose a font for the terminal")
@@ -1818,33 +1906,31 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label("Size");
+                ui.label(crate::lang::tr("Size"));
                 ui.add(egui::Slider::new(&mut self.settings.font_size, 8.0..=32.0).step_by(1.0));
                 ui.end_row();
-                ui.label("Interface text");
-                ui.add(egui::Slider::new(&mut self.settings.ui_font_size, 9.0..=24.0).step_by(1.0))
-                    .on_hover_text("Menus, toolbar and dialogs");
+                ui.label(crate::lang::tr("Interface text"));
+                size_slider(ui, "ui size", &mut self.settings.ui_font_size)
+                    .on_hover_text(crate::lang::tr("Menus, toolbar and dialogs"));
                 ui.end_row();
-                ui.label("Session list text");
-                ui.add(
-                    egui::Slider::new(&mut self.settings.list_font_size, 9.0..=24.0).step_by(1.0),
-                );
+                ui.label(crate::lang::tr("Session list text"));
+                size_slider(ui, "list size", &mut self.settings.list_font_size);
                 ui.end_row();
-                ui.label("Opacity");
+                ui.label(crate::lang::tr("Opacity"));
                 ui.add(
                     egui::Slider::new(&mut self.settings.terminal_opacity, 20..=100).suffix(" %"),
                 )
-                .on_hover_text(
+                .on_hover_text(crate::lang::tr(
                     "Below 100 % the terminal background lets the desktop show through. \
                      Needs a compositor (Windows has one; some Linux desktops do not).",
-                );
+                ));
                 ui.end_row();
-                ui.label("Colors");
+                ui.label(crate::lang::tr("Colors"));
                 egui::ComboBox::from_id_salt("scheme")
                     .width(250.0)
                     .selected_text(self.settings.scheme.as_str())
                     .show_ui(ui, |ui| {
-                        for scheme in theme::SCHEMES {
+                        for scheme in theme::all() {
                             ui.selectable_value(
                                 &mut self.settings.scheme,
                                 scheme.name.to_string(),
@@ -1854,8 +1940,13 @@ impl App {
                     });
                 ui.end_row();
             });
+        self.theme_files(ui);
+        self.language_row(ui);
         ui.add_space(4.0);
-        ui.checkbox(&mut self.settings.dark_interface, "Dark menus and panels");
+        ui.checkbox(
+            &mut self.settings.dark_interface,
+            crate::lang::tr("Dark menus and panels"),
+        );
 
         let scheme = theme::find(&self.settings.scheme);
         let size = self.settings.font_size;
@@ -1884,28 +1975,150 @@ impl App {
         }
     }
 
+    /// The interface language, and the folder for language files.
+    fn language_row(&mut self, ui: &mut egui::Ui) {
+        let dir = crate::lang::dir_of(&self.path);
+        let note_id = ui.make_persistent_id("language note");
+        let languages = crate::lang::available(&dir);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("Language"));
+            let shown = languages
+                .iter()
+                .find(|(code, _)| *code == self.settings.language)
+                .map_or(self.settings.language.as_str(), |(_, name)| name.as_str());
+            let mut chosen = None;
+            egui::ComboBox::from_id_salt("language")
+                .width(200.0)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (code, name) in &languages {
+                        if ui
+                            .selectable_label(*code == self.settings.language, name)
+                            .clicked()
+                        {
+                            chosen = Some(code.clone());
+                        }
+                    }
+                });
+            if let Some(code) = chosen {
+                let problem = crate::lang::select(&code, &dir);
+                self.settings.language = code;
+                ui.data_mut(|d| d.insert_temp(note_id, problem.unwrap_or_default()));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.weak(format!(
+                "{}: {}",
+                crate::lang::tr("Language files"),
+                dir.display()
+            ));
+            if ui.small_button(crate::lang::tr("Copy path")).clicked() {
+                ui.ctx().copy_text(dir.display().to_string());
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button(crate::lang::tr("New language file"))
+                .on_hover_text(crate::lang::tr(
+                    "Saves lang/new.toml with every text of the program; write the translations after the = signs, rename the file to a short code and choose it here.",
+                ))
+                .clicked()
+            {
+                let file = dir.join("new.toml");
+                let note = if file.exists() {
+                    format!("{} exists already.", file.display())
+                } else if let Err(e) = std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(&file, crate::lang::template()))
+                {
+                    format!("{e}")
+                } else {
+                    format!("Saved {}", file.display())
+                };
+                ui.data_mut(|d| d.insert_temp(note_id, note));
+            }
+            if ui.button(crate::lang::tr("Reload language")).clicked() {
+                let problem = crate::lang::select(&self.settings.language, &dir);
+                ui.data_mut(|d| d.insert_temp(note_id, problem.unwrap_or_default()));
+            }
+        });
+        if let Some(note) = ui.data(|d| d.get_temp::<String>(note_id)) {
+            ui.weak(note);
+        }
+    }
+
+    /// Where the custom themes live, and the buttons to start and reload one.
+    fn theme_files(&mut self, ui: &mut egui::Ui) {
+        let dir = theme::dir_of(&self.path);
+        let note_id = ui.make_persistent_id("theme note");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("Custom themes:"));
+            ui.weak(dir.display().to_string());
+            if ui.small_button(crate::lang::tr("Copy path")).clicked() {
+                ui.ctx().copy_text(dir.display().to_string());
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button(crate::lang::tr("New theme file from these colors"))
+                .on_hover_text(crate::lang::tr(
+                    "Saves the colors shown below as a file you can edit.",
+                ))
+                .clicked()
+            {
+                let name = format!("My {}", self.settings.scheme);
+                let file = dir.join(format!("{}.toml", name.replace(' ', "-").to_lowercase()));
+                let text = theme::template(theme::find(&self.settings.scheme), &name);
+                let note = if file.exists() {
+                    format!("{} exists already.", file.display())
+                } else if let Err(e) =
+                    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, text))
+                {
+                    format!("{e}")
+                } else {
+                    theme::load_custom(&dir);
+                    format!("Saved {}", file.display())
+                };
+                ui.data_mut(|d| d.insert_temp(note_id, note));
+            }
+            if ui.button(crate::lang::tr("Reload themes")).clicked() {
+                let problems = theme::load_custom(&dir);
+                let note = if problems.is_empty() {
+                    "Themes reloaded.".to_string()
+                } else {
+                    problems.join("  ")
+                };
+                ui.data_mut(|d| d.insert_temp(note_id, note));
+            }
+        });
+        if let Some(note) = ui.data(|d| d.get_temp::<String>(note_id)) {
+            ui.weak(note);
+        }
+    }
+
     fn page_files(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Files (SFTP)");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Files (SFTP)"));
+        ui.label(crate::lang::tr(
             "Program that opens a file when you double-click it (or press F4) in the SFTP \
              window, for example Notepad++. tabterm downloads the file to a private \
              temporary folder, starts the program, and uploads the file again every \
              time you save it. Leave empty to use the built-in editor.",
-        );
+        ));
         ui.add_space(6.0);
         let before = self.settings.clone();
         egui::Grid::new("files editor")
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Editor program");
+                ui.label(crate::lang::tr("Editor program"));
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.sftp_editor)
                             .hint_text(r"C:\Program Files\Notepad++\notepad++.exe")
                             .desired_width(330.0),
                     );
-                    if ui.button("Browse…").clicked()
+                    if ui.button(crate::lang::tr("Browse…")).clicked()
                         && let Some(file) = rfd::FileDialog::new()
                             .set_title("Choose the editor program")
                             .pick_file()
@@ -1914,14 +2127,14 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label("File types");
+                ui.label(crate::lang::tr("File types"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.sftp_editor_extensions)
                         .hint_text("txt, conf, log, sh   (empty: every file)")
                         .desired_width(330.0),
                 );
                 ui.end_row();
-                ui.label("sftp-server (sudo)");
+                ui.label(crate::lang::tr("sftp-server (sudo)"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.sftp_server_path)
                         .hint_text("empty: look in the usual places")
@@ -1930,15 +2143,15 @@ impl App {
                 ui.end_row();
             });
         ui.add_space(4.0);
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "\"Use sudo\" in the Remote menu (also offered when the server says permission \
              denied) runs the file server of the remote side through sudo, as root. The \
              path above is where that program is on the server; empty tries the usual ones.",
-        );
+        ));
         ui.add_space(4.0);
         ui.weak(
-            "Other files, and \"Edit in built-in editor\" in the right-click menu, use the \
-             editor of tabterm. The right-click menu also has \"Open with…\" for a one-off program.",
+            crate::lang::tr("Other files, and \"Edit in built-in editor\" in the right-click menu, use the \
+             editor of tabterm. The right-click menu also has \"Open with…\" for a one-off program."),
         );
         if self.settings != before {
             self.save_settings();
@@ -1946,41 +2159,45 @@ impl App {
     }
 
     fn page_ssh(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "SSH2 Options");
+        page_title(ui, &crate::lang::tr("SSH2 Options"));
         let changed = ui
             .checkbox(
                 &mut self.settings.legacy_ssh,
-                "Connect to old SSH servers (all sessions)",
+                crate::lang::tr("Connect to old SSH servers (all sessions)"),
             )
             .changed();
         ui.add_space(4.0);
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Adds old key exchange (diffie-hellman-group1/14/exchange-sha1), CBC and 3DES \
              ciphers, ssh-rsa and ssh-dss host keys and hmac-sha1/md5. They stay behind \
              the modern ones and are less secure: use it for old switches, routers and \
              servers.",
-        );
-        ui.weak("A single session can also enable this in its properties.");
-        ui.weak("SSH protocol 1 is not supported by OpenSSH any more.");
+        ));
+        ui.weak(crate::lang::tr(
+            "A single session can also enable this in its properties.",
+        ));
+        ui.weak(crate::lang::tr(
+            "SSH protocol 1 is not supported by OpenSSH any more.",
+        ));
         ui.add_space(8.0);
-        ui.strong("Known servers (known_hosts)");
+        ui.strong(crate::lang::tr("Known servers (known_hosts)"));
         ui.horizontal(|ui| {
             let path = crate::ssh::known_hosts_path();
             ui.label(egui::RichText::new(&path).monospace());
-            if ui.button("Copy path").clicked() {
+            if ui.button(crate::lang::tr("Copy path")).clicked() {
                 ui.ctx().copy_text(path);
             }
         });
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "OpenSSH keeps the keys of the servers you trusted here. If a server was \
              reinstalled, remove its line (ssh-keygen -R <host>). A session can use \
              another file: Extra SSH options > UserKnownHostsFile=...",
-        );
+        ));
         ui.add_space(10.0);
-        ui.strong("Keeping connections alive");
+        ui.strong(crate::lang::tr("Keeping connections alive"));
         let mut changed = changed;
         ui.horizontal(|ui| {
-            ui.label("Send a keep-alive every");
+            ui.label(crate::lang::tr("Send a keep-alive every"));
             changed |= ui
                 .add(
                     egui::DragValue::new(&mut self.settings.keepalive)
@@ -1988,35 +2205,38 @@ impl App {
                         .suffix(" s"),
                 )
                 .changed();
-            ui.label("(0 = off)");
+            ui.label(crate::lang::tr("(0 = off)"));
         });
-        if ui.button("Reset to default (30 s)").clicked() {
+        if ui
+            .button(crate::lang::tr("Reset to default (30 s)"))
+            .clicked()
+        {
             self.settings.keepalive = 30;
             changed = true;
         }
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Firewalls and bank networks drop idle connections. A probe now and then keeps \
              them open, and ends a dead one after four missed probes.",
-        );
+        ));
         changed |= ui
             .checkbox(
                 &mut self.settings.auto_reconnect,
-                "Connect again when a connection that worked is lost",
+                crate::lang::tr("Connect again when a connection that worked is lost"),
             )
             .changed();
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "Up to 5 tries, 5 seconds apart, for tabs that were connected for at least 20 \
              seconds. A login script runs again. For a shell that survives a lost \
              connection, run tmux or screen on the server.",
-        );
+        ));
         ui.add_space(10.0);
-        ui.strong("Anti-idle");
-        ui.weak(
+        ui.strong(crate::lang::tr("Anti-idle"));
+        ui.weak(crate::lang::tr(
             "For servers and gateways that close a quiet session (for example a PAM \
              gateway's session timeout). Switch it on per session, in its properties. \
              Check that your organisation allows it.",
-        );
-        ui.label("Send after");
+        ));
+        ui.label(crate::lang::tr("Send after"));
         ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(200.0, 520.0);
         changed |= ui
             .add(
@@ -2033,18 +2253,22 @@ impl App {
                             .ok()
                     }),
             )
-            .on_hover_text("Quiet means nothing was typed or sent in the tab.")
+            .on_hover_text(crate::lang::tr(
+                "Quiet means nothing was typed or sent in the tab.",
+            ))
             .changed();
         ui.horizontal(|ui| {
-            ui.label("Send");
+            ui.label(crate::lang::tr("Send"));
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut self.settings.anti_idle_text)
                         .desired_width(160.0),
                 )
-                .on_hover_text("\\0 is an invisible NUL character. Also: \\e \\r \\n \\b \\t \\xNN")
+                .on_hover_text(crate::lang::tr(
+                    "\\0 is an invisible NUL character. Also: \\e \\r \\n \\b \\t \\xNN",
+                ))
                 .changed();
-            if ui.button("Default").clicked() {
+            if ui.button(crate::lang::tr("Default")).clicked() {
                 self.settings.anti_idle_text = "\\0".into();
                 changed = true;
             }
@@ -2060,11 +2284,11 @@ impl App {
         edit: &mut Option<ProxyEdit>,
         selected: &mut Option<usize>,
     ) {
-        page_title(ui, "Proxies");
-        ui.label(
+        page_title(ui, &crate::lang::tr("Proxies"));
+        ui.label(crate::lang::tr(
             "A session can connect through a proxy server: choose it in the session \
              properties. HTTP (CONNECT), SOCKS 5 and SOCKS 4/4a are supported.",
-        );
+        ));
         ui.add_space(6.0);
         if let Some(form) = edit {
             if !self.proxy_form(ui, form) {
@@ -2076,7 +2300,7 @@ impl App {
             ui.set_min_height(120.0);
             ui.set_width(ui.available_width());
             if self.settings.proxies.is_empty() {
-                ui.weak("No proxies yet.");
+                ui.weak(crate::lang::tr("No proxies yet."));
             }
             egui::Grid::new("proxy list")
                 .num_columns(3)
@@ -2084,9 +2308,9 @@ impl App {
                 .spacing([14.0, 4.0])
                 .show(ui, |ui| {
                     if !self.settings.proxies.is_empty() {
-                        ui.weak("Name");
-                        ui.weak("Type");
-                        ui.weak("Server");
+                        ui.weak(crate::lang::tr("Name"));
+                        ui.weak(crate::lang::tr("Type"));
+                        ui.weak(crate::lang::tr("Server"));
                         ui.end_row();
                     }
                     for (i, proxy) in self.settings.proxies.iter().enumerate() {
@@ -2103,7 +2327,7 @@ impl App {
                 });
         });
         ui.horizontal(|ui| {
-            if ui.button("Add…").clicked() {
+            if ui.button(crate::lang::tr("Add…")).clicked() {
                 *edit = Some(ProxyEdit {
                     index: None,
                     draft: Proxy::default(),
@@ -2114,7 +2338,10 @@ impl App {
             }
             let current = selected.filter(|&i| i < self.settings.proxies.len());
             if ui
-                .add_enabled(current.is_some(), egui::Button::new("Edit…"))
+                .add_enabled(
+                    current.is_some(),
+                    egui::Button::new(crate::lang::tr("Edit…")),
+                )
                 .clicked()
                 && let Some(i) = current
             {
@@ -2128,7 +2355,10 @@ impl App {
                 });
             }
             if ui
-                .add_enabled(current.is_some(), egui::Button::new("Delete"))
+                .add_enabled(
+                    current.is_some(),
+                    egui::Button::new(crate::lang::tr("Delete")),
+                )
                 .clicked()
                 && let Some(i) = current
             {
@@ -2162,10 +2392,10 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Name");
+                ui.label(crate::lang::tr("Name"));
                 ui.add(egui::TextEdit::singleline(&mut form.draft.name).desired_width(280.0));
                 ui.end_row();
-                ui.label("Type");
+                ui.label(crate::lang::tr("Type"));
                 ui.vertical(|ui| {
                     let mut chosen = form.draft.kinds();
                     let before = chosen.clone();
@@ -2185,16 +2415,18 @@ impl App {
                             form.port = form.draft.kind.default_port().to_string();
                         }
                     }
-                    ui.weak("With several types, they are tried one after another.");
+                    ui.weak(crate::lang::tr(
+                        "With several types, they are tried one after another.",
+                    ));
                 });
                 ui.end_row();
-                ui.label("Host");
+                ui.label(crate::lang::tr("Host"));
                 ui.add(egui::TextEdit::singleline(&mut form.draft.host).desired_width(280.0));
                 ui.end_row();
-                ui.label("Port");
+                ui.label(crate::lang::tr("Port"));
                 ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(80.0));
                 ui.end_row();
-                ui.label("User");
+                ui.label(crate::lang::tr("User"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.draft.user)
                         .hint_text("none")
@@ -2207,7 +2439,7 @@ impl App {
         }
         note(ui, &form.error, true);
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            if ui.button(crate::lang::tr("Save")).clicked() {
                 let mut draft = form.draft.clone();
                 draft.name = draft.name.trim().to_string();
                 draft.host = draft.host.trim().to_string();
@@ -2250,7 +2482,7 @@ impl App {
                     _ => form.error = "Port must be 1-65535".into(),
                 }
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(crate::lang::tr("Cancel")).clicked() {
                 keep = false;
             }
         });
@@ -2259,10 +2491,10 @@ impl App {
 
     fn proxy_password_picker(&mut self, ui: &mut egui::Ui, form: &mut ProxyEdit) {
         let Some(keepass) = &self.keepass else {
-            ui.weak(
+            ui.weak(crate::lang::tr(
                 "To use a saved password for the proxy, unlock the KeePass database \
                  (Credentials). Otherwise tabterm cannot supply it.",
-            );
+            ));
             return;
         };
         let entries = keepass.entries();
@@ -2282,20 +2514,24 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Find");
+                ui.label(crate::lang::tr("Find"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.search)
                         .hint_text("narrows the list below")
                         .desired_width(280.0),
                 );
                 ui.end_row();
-                ui.label("Password");
+                ui.label(crate::lang::tr("Password"));
                 egui::ComboBox::from_id_salt("proxy entry")
                     .width(280.0)
                     .truncate()
                     .selected_text(current)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut form.draft.keepass_entry, String::new(), "None");
+                        ui.selectable_value(
+                            &mut form.draft.keepass_entry,
+                            String::new(),
+                            crate::lang::tr("None"),
+                        );
                         let wanted = form.search.to_lowercase();
                         for entry in &entries {
                             let text = describe(&entry.title, &entry.user);
@@ -2310,7 +2546,9 @@ impl App {
                     });
                 ui.end_row();
             });
-        ui.weak("The proxy password is taken from this KeePass entry.");
+        ui.weak(crate::lang::tr(
+            "The proxy password is taken from this KeePass entry.",
+        ));
     }
 
     /// The gateway plugins that are installed and switched on.
@@ -2346,14 +2584,16 @@ impl App {
             .map(|p| (p.manifest.protocol.clone(), p.label().to_string()))
             .collect();
         if plugins.is_empty() {
-            ui.label("No gateway plugin is installed and switched on (Options > Plugins).");
+            ui.label(crate::lang::tr(
+                "No gateway plugin is installed and switched on (Options > Plugins).",
+            ));
             return;
         }
-        ui.label(
+        ui.label(crate::lang::tr(
             "A gateway is a bastion server that you log in to first. A session goes \
              through it when you choose it in the session properties. The login is kept \
              in KeePass: change the password there once and all sessions follow.",
-        );
+        ));
         ui.add_space(6.0);
         if let Some(form) = edit {
             if !self.gateway_form(ui, form, &plugins) {
@@ -2365,7 +2605,7 @@ impl App {
             ui.set_min_height(120.0);
             ui.set_width(ui.available_width());
             if self.settings.gateways.is_empty() {
-                ui.weak("No servers yet.");
+                ui.weak(crate::lang::tr("No servers yet."));
             }
             egui::Grid::new("gateway list")
                 .num_columns(3)
@@ -2373,9 +2613,9 @@ impl App {
                 .spacing([14.0, 4.0])
                 .show(ui, |ui| {
                     if !self.settings.gateways.is_empty() {
-                        ui.weak("Name");
-                        ui.weak("Type");
-                        ui.weak("Server");
+                        ui.weak(crate::lang::tr("Name"));
+                        ui.weak(crate::lang::tr("Type"));
+                        ui.weak(crate::lang::tr("Server"));
                         ui.end_row();
                     }
                     for (i, gateway) in self.settings.gateways.iter().enumerate() {
@@ -2396,7 +2636,7 @@ impl App {
                 });
         });
         ui.horizontal(|ui| {
-            if ui.button("Add…").clicked() {
+            if ui.button(crate::lang::tr("Add…")).clicked() {
                 let draft = Gateway {
                     plugin: plugins[0].0.clone(),
                     ..Gateway::default()
@@ -2414,7 +2654,10 @@ impl App {
             }
             let current = selected.filter(|&i| i < self.settings.gateways.len());
             if ui
-                .add_enabled(current.is_some(), egui::Button::new("Edit…"))
+                .add_enabled(
+                    current.is_some(),
+                    egui::Button::new(crate::lang::tr("Edit…")),
+                )
                 .clicked()
                 && let Some(i) = current
             {
@@ -2431,7 +2674,10 @@ impl App {
                 });
             }
             if ui
-                .add_enabled(current.is_some(), egui::Button::new("Delete"))
+                .add_enabled(
+                    current.is_some(),
+                    egui::Button::new(crate::lang::tr("Delete")),
+                )
                 .clicked()
                 && let Some(i) = current
             {
@@ -2470,11 +2716,11 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Name");
+                ui.label(crate::lang::tr("Name"));
                 ui.add(egui::TextEdit::singleline(&mut form.draft.name).desired_width(280.0));
                 ui.end_row();
                 if plugins.len() > 1 {
-                    ui.label("Type");
+                    ui.label(crate::lang::tr("Type"));
                     let shown = plugins
                         .iter()
                         .find(|(id, _)| *id == form.draft.plugin)
@@ -2488,13 +2734,13 @@ impl App {
                         });
                     ui.end_row();
                 }
-                ui.label("Address");
+                ui.label(crate::lang::tr("Address"));
                 ui.add(egui::TextEdit::singleline(&mut form.draft.host).desired_width(280.0));
                 ui.end_row();
-                ui.label("Port");
+                ui.label(crate::lang::tr("Port"));
                 ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(80.0));
                 ui.end_row();
-                ui.label("Login");
+                ui.label(crate::lang::tr("Login"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.draft.user)
                         .hint_text("or the user of the KeePass entry")
@@ -2504,10 +2750,10 @@ impl App {
             });
         match &self.keepass {
             None => {
-                ui.weak(
+                ui.weak(crate::lang::tr(
                     "Unlock the KeePass database (Credentials) to choose or save the \
                      password of this server.",
-                );
+                ));
             }
             Some(keepass) => {
                 let entries = keepass.entries();
@@ -2516,14 +2762,14 @@ impl App {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Find");
+                        ui.label(crate::lang::tr("Find"));
                         ui.add(
                             egui::TextEdit::singleline(&mut form.search)
                                 .hint_text("narrows the lists")
                                 .desired_width(280.0),
                         );
                         ui.end_row();
-                        ui.label("KeePass entry");
+                        ui.label(crate::lang::tr("KeePass entry"));
                         entry_picker(
                             ui,
                             "gateway entry",
@@ -2533,7 +2779,7 @@ impl App {
                             "None",
                         );
                         ui.end_row();
-                        ui.label("Password");
+                        ui.label(crate::lang::tr("Password"));
                         ui.add_enabled(
                             writable,
                             egui::TextEdit::singleline(&mut *form.password)
@@ -2551,17 +2797,17 @@ impl App {
         }
         ui.checkbox(
             &mut form.draft.totp,
-            "2FA: type the one-time code from the KeePass entry (TOTP)",
+            crate::lang::tr("2FA: type the one-time code from the KeePass entry (TOTP)"),
         )
-        .on_hover_text(
+        .on_hover_text(crate::lang::tr(
             "Add the secret to the entry as a custom field named TimeOtp-Secret-Base32. \
              The server asks for a code at login; tabterm answers it.",
-        );
+        ));
         if form.draft.totp {
             crate::dialogs::otp_key_ui(ui, &mut form.otp_key);
         }
         ui.add_space(6.0);
-        ui.strong("Files (SFTP)");
+        ui.strong(crate::lang::tr("Files (SFTP)"));
         ui.weak(
             "Files may use another address, port and login. Leave empty to use the \
              address and the entry above. In the login, {user} is the user of the \
@@ -2571,17 +2817,17 @@ impl App {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Address");
+                ui.label(crate::lang::tr("Address"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.draft.sftp_host)
                         .hint_text("same as above")
                         .desired_width(280.0),
                 );
                 ui.end_row();
-                ui.label("Port");
+                ui.label(crate::lang::tr("Port"));
                 ui.add(egui::TextEdit::singleline(&mut form.sftp_port).desired_width(80.0));
                 ui.end_row();
-                ui.label("Login");
+                ui.label(crate::lang::tr("Login"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.draft.sftp_user)
                         .hint_text("the user of the session")
@@ -2590,7 +2836,7 @@ impl App {
                 ui.end_row();
                 if let Some(keepass) = &self.keepass {
                     let entries = keepass.entries();
-                    ui.label("KeePass entry");
+                    ui.label(crate::lang::tr("KeePass entry"));
                     entry_picker(
                         ui,
                         "gateway sftp entry",
@@ -2604,13 +2850,13 @@ impl App {
             });
         note(ui, &form.error, true);
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            if ui.button(crate::lang::tr("Save")).clicked() {
                 self.save_gateway(form);
                 if form.error.is_empty() {
                     keep = false;
                 }
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(crate::lang::tr("Cancel")).clicked() {
                 keep = false;
             }
         });
@@ -2711,27 +2957,27 @@ impl App {
     }
 
     fn page_updates(&mut self, ui: &mut egui::Ui) {
-        page_title(ui, "Check for Updates");
+        page_title(ui, &crate::lang::tr("Check for Updates"));
         ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
         ui.add_space(6.0);
         if ui
             .checkbox(
                 &mut self.settings.check_updates,
-                "Look for a new version when tabterm starts",
+                crate::lang::tr("Look for a new version when tabterm starts"),
             )
             .changed()
         {
             self.save_settings();
         }
-        ui.weak(
+        ui.weak(crate::lang::tr(
             "This asks github.com for the latest release and nothing else is sent. \
              Nothing is downloaded or installed automatically.",
-        );
+        ));
         ui.add_space(6.0);
         let busy = self.update_busy();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!busy, egui::Button::new("Check now"))
+                .add_enabled(!busy, egui::Button::new(crate::lang::tr("Check now")))
                 .clicked()
             {
                 self.start_update_check(ui.ctx());

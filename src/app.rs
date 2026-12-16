@@ -257,7 +257,7 @@ pub struct ScreenLock {
 fn lock_button(ui: &mut egui::Ui, size: f32, color: Color32, tip: &str, enabled: bool) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::click());
-    let response = response.on_hover_text(tip);
+    let response = response.on_hover_text(crate::lang::tr(tip));
     let color = if enabled {
         color
     } else {
@@ -477,6 +477,8 @@ impl App {
             app.start_update_check(&cc.egui_ctx);
         }
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let _ = theme::load_custom(&theme::dir_of(&app.path));
+        let _ = crate::lang::select(&app.settings.language, &crate::lang::dir_of(&app.path));
         app.apply_theme(&cc.egui_ctx);
         app.apply_font(&cc.egui_ctx);
         // The list of installed fonts is only needed in the options.
@@ -1413,7 +1415,9 @@ impl App {
                         return;
                     }
                 };
-                let server = self.settings.sftp_server_path.clone();
+                let server = session
+                    .sftp_server_path(&self.settings.sftp_server_path)
+                    .to_string();
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
                     && let Content::Files(files) = &mut tab.content
                 {
@@ -1673,34 +1677,43 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New Local Terminal").clicked() {
+            ui.menu_button(crate::lang::tr("File"), |ui| {
+                if ui.button(crate::lang::tr("New Local Terminal")).clicked() {
                     actions.push(Action::LocalTerminal);
                 }
-                if ui.button("Quick Connect…").clicked() {
+                if ui.button(crate::lang::tr("Quick Connect…")).clicked() {
                     actions.push(Action::QuickConnect);
                 }
-                if ui.button("New Session…").clicked() {
+                if ui.button(crate::lang::tr("New Session…")).clicked() {
                     actions.push(Action::New(String::new()));
                 }
-                if ui.button("New Group…").clicked() {
+                if ui.button(crate::lang::tr("New Group…")).clicked() {
                     actions.push(Action::NewFolder(String::new(), Vec::new()));
                 }
                 ui.separator();
-                if ui.button("Import PuTTY Sessions").clicked() {
+                if ui
+                    .button(crate::lang::tr("Import PuTTY Sessions"))
+                    .clicked()
+                {
                     actions.push(Action::Import);
                 }
-                if ui.button("Import from ~/.ssh/config").clicked() {
+                if ui
+                    .button(crate::lang::tr("Import from ~/.ssh/config"))
+                    .clicked()
+                {
                     actions.push(Action::ImportSshConfig);
                 }
                 ui.separator();
-                if ui.button("Exit").clicked() {
+                if ui.button(crate::lang::tr("Exit")).clicked() {
                     actions.push(Action::Quit);
                 }
             });
-            ui.menu_button("View", |ui| {
+            ui.menu_button(crate::lang::tr("View"), |ui| {
                 if ui
-                    .add_enabled(!self.tabs.is_empty(), egui::Button::new("Connection Log…"))
+                    .add_enabled(
+                        !self.tabs.is_empty(),
+                        egui::Button::new(crate::lang::tr("Connection Log…")),
+                    )
                     .clicked()
                 {
                     if let Some(tab) = self.tabs.get(self.active) {
@@ -1709,9 +1722,12 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                ui.checkbox(&mut self.show_manager, "Session Manager");
+                ui.checkbox(&mut self.show_manager, crate::lang::tr("Session Manager"));
                 if ui
-                    .checkbox(&mut self.settings.sidebar_pinned, "Pin Session Manager")
+                    .checkbox(
+                        &mut self.settings.sidebar_pinned,
+                        crate::lang::tr("Pin Session Manager"),
+                    )
                     .changed()
                 {
                     self.sidebar_open = false;
@@ -1731,10 +1747,10 @@ impl App {
                 }
                 ui.separator();
                 let mut step = 0.0;
-                if ui.button("Larger Font").clicked() {
+                if ui.button(crate::lang::tr("Larger Font")).clicked() {
                     step = 1.0;
                 }
-                if ui.button("Smaller Font").clicked() {
+                if ui.button(crate::lang::tr("Smaller Font")).clicked() {
                     step = -1.0;
                 }
                 if step != 0.0 {
@@ -1742,46 +1758,49 @@ impl App {
                     self.save_settings();
                 }
             });
-            ui.menu_button("Options", |ui| {
-                if ui.button("Global Options…").clicked() {
+            ui.menu_button(crate::lang::tr("Options"), |ui| {
+                if ui.button(crate::lang::tr("Global Options…")).clicked() {
                     actions.push(Action::Options(Page::Credentials));
                 }
                 ui.separator();
-                if ui.button("Font and Colors…").clicked() {
+                if ui.button(crate::lang::tr("Font and Colors…")).clicked() {
                     actions.push(Action::Options(Page::Appearance));
                 }
-                if ui.button("SSH Options…").clicked() {
+                if ui.button(crate::lang::tr("SSH Options…")).clicked() {
                     actions.push(Action::Options(Page::SshOptions));
                 }
-                if ui.button("Proxies…").clicked() {
+                if ui.button(crate::lang::tr("Proxies…")).clicked() {
                     actions.push(Action::Options(Page::Proxies));
                 }
                 if ui
-                    .add(egui::Button::new("Lock tabterm"))
-                    .on_hover_text("Ctrl+Shift+L")
+                    .add(egui::Button::new(crate::lang::tr("Lock tabterm")))
+                    .on_hover_text(crate::lang::tr("Ctrl+Shift+L"))
                     .clicked()
                 {
                     actions.push(Action::Lock);
                 }
-                if ui.button("Master Password…").clicked() {
+                if ui.button(crate::lang::tr("Master Password…")).clicked() {
                     actions.push(Action::Options(Page::MasterPassword));
                 }
-                if ui.button("KeePass Database…").clicked() {
+                if ui.button(crate::lang::tr("KeePass Database…")).clicked() {
                     actions.push(Action::Options(Page::Credentials));
                 }
                 let unlocked = self.keepass.is_some();
                 if ui
-                    .add_enabled(unlocked, egui::Button::new("Lock KeePass"))
+                    .add_enabled(unlocked, egui::Button::new(crate::lang::tr("Lock KeePass")))
                     .clicked()
                 {
                     actions.push(Action::LockKeePass);
                 }
                 ui.separator();
-                if ui.button("Export / Import Settings…").clicked() {
+                if ui
+                    .button(crate::lang::tr("Export / Import Settings…"))
+                    .clicked()
+                {
                     actions.push(Action::Options(Page::Backup));
                 }
             });
-            ui.menu_button("Snippets", |ui| {
+            ui.menu_button(crate::lang::tr("Snippets"), |ui| {
                 let can_send = self
                     .tabs
                     .get(self.active)
@@ -1837,16 +1856,16 @@ impl App {
                     }
                 }
                 if self.settings.snippets.is_empty() {
-                    ui.weak("No snippets yet.");
+                    ui.weak(crate::lang::tr("No snippets yet."));
                 }
                 ui.separator();
-                if ui.button("Edit Snippets…").clicked() {
+                if ui.button(crate::lang::tr("Edit Snippets…")).clicked() {
                     actions.push(Action::Options(Page::Snippets));
                     ui.close();
                 }
             });
-            ui.menu_button("Help", |ui| {
-                if ui.button("About tabterm").clicked() {
+            ui.menu_button(crate::lang::tr("Help"), |ui| {
+                if ui.button(crate::lang::tr("About tabterm")).clicked() {
                     actions.push(Action::About);
                 }
             });
@@ -1867,7 +1886,9 @@ impl App {
             let button = egui::Button::new(text)
                 .frame(false)
                 .min_size(egui::vec2(size + 10.0, size + 8.0));
-            ui.add_enabled(enabled, button).on_hover_text(tip).clicked()
+            ui.add_enabled(enabled, button)
+                .on_hover_text(crate::lang::tr(tip))
+                .clicked()
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -2095,7 +2116,9 @@ impl App {
             && !self.quick_host.trim().is_empty()
             && had_focus
         {
-            host.on_hover_text("Unlock KeePass (Options) to see tagged hosts here.");
+            host.on_hover_text(crate::lang::tr(
+                "Unlock KeePass (Options) to see tagged hosts here.",
+            ));
         }
     }
 
@@ -2157,13 +2180,13 @@ impl App {
                         .max_height(420.0)
                         .show(ui, |ui| {
                             if self.store.sessions.is_empty() {
-                                ui.weak("No sessions yet");
+                                ui.weak(crate::lang::tr("No sessions yet"));
                             }
                             self.quick_menu(ui, "", &folders, actions);
                         });
                 })
                 .response
-                .on_hover_text("Connect to a session");
+                .on_hover_text(crate::lang::tr("Connect to a session"));
             }
             ui.menu_button(egui::RichText::new("▼").size(9.0), |ui| {
                 egui::ScrollArea::vertical()
@@ -2177,10 +2200,10 @@ impl App {
                         }
                     });
                 if self.tabs.is_empty() {
-                    ui.weak("No tabs");
+                    ui.weak(crate::lang::tr("No tabs"));
                 } else {
                     ui.separator();
-                    if ui.button("Close All Tabs").clicked() {
+                    if ui.button(crate::lang::tr("Close All Tabs")).clicked() {
                         actions.push(Action::CloseTabs(self.tabs.iter().map(|t| t.id).collect()));
                         ui.close();
                     }
@@ -2216,14 +2239,14 @@ impl App {
         if overflow {
             if ui
                 .add(egui::Button::new("<").frame(false).small())
-                .on_hover_text("Scroll tabs left")
+                .on_hover_text(crate::lang::tr("Scroll tabs left"))
                 .clicked()
             {
                 jump = Some((offset - 240.0).max(0.0));
             }
             if ui
                 .add(egui::Button::new(">").frame(false).small())
-                .on_hover_text("Scroll tabs right")
+                .on_hover_text(crate::lang::tr("Scroll tabs right"))
                 .clicked()
             {
                 jump = Some(offset + 240.0);
@@ -2323,12 +2346,15 @@ impl App {
                         session_detail(&tab.session)
                     ));
                     title.context_menu(|ui| {
-                        if ui.button("Close Tab").clicked() {
+                        if ui.button(crate::lang::tr("Close Tab")).clicked() {
                             actions.push(Action::CloseTab(tab.id));
                             ui.close();
                         }
                         if ui
-                            .add_enabled(ids.len() > 1, egui::Button::new("Close Other Tabs"))
+                            .add_enabled(
+                                ids.len() > 1,
+                                egui::Button::new(crate::lang::tr("Close Other Tabs")),
+                            )
                             .clicked()
                         {
                             actions.push(Action::CloseTabs(
@@ -2339,30 +2365,33 @@ impl App {
                         if ui
                             .add_enabled(
                                 i + 1 < ids.len(),
-                                egui::Button::new("Close Tabs to the Right"),
+                                egui::Button::new(crate::lang::tr("Close Tabs to the Right")),
                             )
                             .clicked()
                         {
                             actions.push(Action::CloseTabs(ids[i + 1..].to_vec()));
                             ui.close();
                         }
-                        if ui.button("Close All Tabs").clicked() {
+                        if ui.button(crate::lang::tr("Close All Tabs")).clicked() {
                             actions.push(Action::CloseTabs(ids.clone()));
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("New Tab (same session)").clicked() {
+                        if ui
+                            .button(crate::lang::tr("New Tab (same session)"))
+                            .clicked()
+                        {
                             actions.push(match tab.content {
                                 Content::Files(_) => Action::Files(tab.session.clone()),
                                 _ => Action::Connect(vec![tab.session.clone()]),
                             });
                             ui.close();
                         }
-                        if ui.button("Reconnect").clicked() {
+                        if ui.button(crate::lang::tr("Reconnect")).clicked() {
                             actions.push(Action::Reconnect);
                             ui.close();
                         }
-                        if ui.button("Connection Log…").clicked() {
+                        if ui.button(crate::lang::tr("Connection Log…")).clicked() {
                             actions.push(Action::ShowLog(tab.id));
                             ui.close();
                         }
@@ -2370,7 +2399,7 @@ impl App {
                 }
                 if ui
                     .add(egui::Button::new("+").frame(false))
-                    .on_hover_text("Quick Connect")
+                    .on_hover_text(crate::lang::tr("Quick Connect"))
                     .clicked()
                 {
                     actions.push(Action::QuickConnect);
@@ -2384,7 +2413,7 @@ impl App {
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let Some(tab) = self.tabs.get(self.active) else {
-                ui.label("Ready");
+                ui.label(crate::lang::tr("Ready"));
                 return;
             };
             if self.prefix_until.is_some_and(|t| t > std::time::Instant::now()) {
@@ -2399,7 +2428,7 @@ impl App {
             let s = &tab.session;
             let at = if s.user.is_empty() { "" } else { "@" };
             if s.is_local() {
-                ui.label("Local terminal");
+                ui.label(crate::lang::tr("Local terminal"));
             } else if s.is_serial() {
                 ui.label(format!(
                     "{} {} {}{}{}",
@@ -2417,7 +2446,7 @@ impl App {
             }
             if s.legacy_algorithms || self.settings.legacy_ssh {
                 ui.separator();
-                ui.label("legacy algorithms");
+                ui.label(crate::lang::tr("legacy algorithms"));
             }
             if s.x11 {
                 ui.separator();
@@ -2426,7 +2455,7 @@ impl App {
             if let Some(t) = tab.content.terminal() {
                 let size = t.size();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("xterm-256color");
+                    ui.label(crate::lang::tr("xterm-256color"));
                     ui.separator();
                     ui.label(format!("{} Rows, {} Cols", size.rows, size.cols));
                 });
@@ -2437,11 +2466,11 @@ impl App {
     /// The title bar of the Session Manager with its pin and close buttons.
     fn manager_title(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong("Session Manager");
+            ui.strong(crate::lang::tr("Session Manager"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(egui::Button::new("×").frame(false).small())
-                    .on_hover_text("Hide (View > Session Manager)")
+                    .on_hover_text(crate::lang::tr("Hide (View > Session Manager)"))
                     .clicked()
                 {
                     self.show_manager = false;
@@ -2495,7 +2524,10 @@ impl App {
             egui::epaint::TextShape::new(pos, galley, color)
                 .with_angle(-std::f32::consts::FRAC_PI_2),
         );
-        if response.on_hover_text("Show the Session Manager").clicked() {
+        if response
+            .on_hover_text(crate::lang::tr("Show the Session Manager"))
+            .clicked()
+        {
             self.sidebar_open = !self.sidebar_open;
         }
     }
@@ -2523,7 +2555,9 @@ impl App {
         }
         let Some(tab) = self.tabs.get_mut(self.active) else {
             ui.centered_and_justified(|ui| {
-                ui.weak("Double-click a session, or use Quick Connect.");
+                ui.weak(crate::lang::tr(
+                    "Double-click a session, or use Quick Connect.",
+                ));
             });
             return;
         };
@@ -2551,7 +2585,9 @@ impl App {
                 ..
             } => {
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                ui.label("tabterm uses the system OpenSSH client (`ssh`).");
+                ui.label(crate::lang::tr(
+                    "tabterm uses the system OpenSSH client (`ssh`).",
+                ));
             }
             Content::Split(panes) => {
                 let shown = panes.show(ui, font_size, scheme, grab, blocked);
@@ -2640,8 +2676,10 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() / 3.0);
-                ui.heading("tabterm is locked");
-                ui.label("Your connections are still running. Enter the master password.");
+                ui.heading(crate::lang::tr("tabterm is locked"));
+                ui.label(crate::lang::tr(
+                    "Your connections are still running. Enter the master password.",
+                ));
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut *lock.password)
                         .password(true)
@@ -2654,7 +2692,7 @@ impl App {
                 if !lock.error.is_empty() {
                     ui.colored_label(ui.visuals().error_fg_color, &lock.error);
                 }
-                if ui.button("Unlock").clicked() || enter {
+                if ui.button(crate::lang::tr("Unlock")).clicked() || enter {
                     if vault.matches(&lock.password) {
                         open = true;
                     } else {
@@ -2679,8 +2717,8 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() / 3.0);
-                ui.heading("tabterm is locked");
-                ui.label("Enter the master password.");
+                ui.heading(crate::lang::tr("tabterm is locked"));
+                ui.label(crate::lang::tr("Enter the master password."));
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut *locked.password)
                         .password(true)
@@ -2693,7 +2731,7 @@ impl App {
                 if !locked.error.is_empty() {
                     ui.colored_label(ui.visuals().error_fg_color, &locked.error);
                 }
-                if ui.button("Unlock").clicked() || enter {
+                if ui.button(crate::lang::tr("Unlock")).clicked() || enter {
                     match Store::unlock(&locked.envelope, &locked.password) {
                         Ok(result) => unlocked = Some(result),
                         Err(e) => {

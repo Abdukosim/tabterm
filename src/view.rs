@@ -124,18 +124,66 @@ pub struct MenuIcons {
     pub map: std::collections::BTreeMap<String, String>,
 }
 
-/// A menu entry; `name` is the key of its icon, `label` what is shown.
+/// The built-in line pictures of the menu (white strokes, tinted when drawn).
+fn builtin_icon(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Copy" => {
+            r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/>"#
+        }
+        "Paste" => {
+            r#"<rect x="3" y="3.5" width="10" height="10.5" rx="1.5"/><rect x="5.5" y="1.8" width="5" height="3" rx="1"/>"#
+        }
+        "Split Horizontally" => {
+            r#"<rect x="2" y="2" width="12" height="12" rx="1.5"/><path d="M2 8h12"/>"#
+        }
+        "Split Vertically" => {
+            r#"<rect x="2" y="2" width="12" height="12" rx="1.5"/><path d="M8 2v12"/>"#
+        }
+        "Close Pane" => r#"<path d="M4 4l8 8M12 4l-8 8"/>"#,
+        "Rename Tab" => {
+            r#"<path d="M3 13l.7-3L11 2.7l2.3 2.3L6 12.3z"/><path d="M9.8 4l2.3 2.3"/>"#
+        }
+        "Session Settings" => {
+            r#"<circle cx="8" cy="8" r="2.3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/>"#
+        }
+        "Reconnect" => r#"<path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 2.5v3h-3"/>"#,
+        "Connection Log" => {
+            r#"<rect x="3" y="2" width="10" height="12" rx="1.5"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/>"#
+        }
+        _ => return None,
+    })
+}
+
+/// A menu entry; `name` is the key of its icon, `label` what is shown. An
+/// icon chosen in Options wins over the built-in picture.
 fn item(ui: &mut egui::Ui, icons: &MenuIcons, name: &str, label: &str, enabled: bool) -> bool {
-    let image = icons
+    let chosen = icons
         .map
         .get(name)
         .filter(|f| Path::new(f).file_name().and_then(|n| n.to_str()) == Some(f.as_str()))
-        .map(|file| {
-            egui::Image::new(format!("file://{}", icons.dir.join(file).display()))
-                .fit_to_exact_size(Vec2::splat(16.0))
-        });
+        .map(|file| egui::Image::new(format!("file://{}", icons.dir.join(file).display())));
+    let image = chosen.or_else(|| {
+        let body = builtin_icon(name)?;
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" \
+             stroke=\"white\" stroke-width=\"1.3\" stroke-linecap=\"round\" \
+             stroke-linejoin=\"round\">{body}</svg>"
+        );
+        let tint = if enabled {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        Some(
+            egui::Image::from_bytes(format!("bytes://tabterm-menu-{name}.svg"), svg.into_bytes())
+                .tint(tint),
+        )
+    });
+    let label = crate::lang::tr(label);
     let button = match image {
-        Some(image) => egui::Button::image_and_text(image, label),
+        Some(image) => {
+            egui::Button::image_and_text(image.fit_to_exact_size(Vec2::splat(16.0)), label)
+        }
         None => egui::Button::new(label),
     };
     ui.add_enabled(enabled, button).clicked()
