@@ -269,6 +269,37 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
         "Panes work like tmux: press the prefix key, release it, then press one key. \
          Press the prefix twice to send it to the program (also for a tmux on the server).",
     ));
+    ui.add_space(6.0);
+    ui.strong(crate::lang::tr("Terminal keys"));
+    ui.checkbox(
+        &mut settings.keyboard.backspace_ctrl_h,
+        crate::lang::tr("Backspace sends Ctrl-H (8) instead of 127"),
+    );
+    ui.checkbox(
+        &mut settings.keyboard.rxvt_home_end,
+        crate::lang::tr("Home and End send ESC [ 1 ~ and ESC [ 4 ~ (rxvt)"),
+    );
+    ui.horizontal(|ui| {
+        ui.label(crate::lang::tr("Function keys"));
+        let current = crate::keys::FunctionKeys::ALL
+            .iter()
+            .find(|(f, _)| *f == settings.keyboard.function)
+            .map_or("", |(_, n)| *n);
+        egui::ComboBox::from_id_salt("fn_keys")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (f, name) in crate::keys::FunctionKeys::ALL {
+                    ui.selectable_value(&mut settings.keyboard.function, f, name);
+                }
+            });
+    });
+    ui.weak(crate::lang::tr(
+        "Change these only if a server or device sends the wrong characters (for example \
+         Backspace showing ^H, or Home and End not working). The defaults are what most \
+         systems expect. Keys pressed with Shift, Ctrl or Alt keep the xterm form.",
+    ));
+    ui.add_space(8.0);
+    ui.strong(crate::lang::tr("Panes"));
     ui.horizontal(|ui| {
         ui.label(crate::lang::tr("Prefix"));
         let name = |p: &str| match p {
@@ -2215,8 +2246,76 @@ impl App {
              another file: Extra SSH options > UserKnownHostsFile=...",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Keeping connections alive"));
+        ui.strong(crate::lang::tr("Default login"));
         let mut changed = changed;
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("User name when none is given"));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.default_user)
+                        .desired_width(160.0),
+                )
+                .changed();
+        });
+        ui.weak(crate::lang::tr(
+            "Used by sessions with an empty user name (and a KeePass entry without one) and by \
+             Quick Connect targets without user@. Empty: the user of this computer.",
+        ));
+        ui.add_space(10.0);
+        ui.strong(crate::lang::tr("Quick Connect history"));
+        changed |= ui
+            .checkbox(
+                &mut self.settings.quick_history_on,
+                crate::lang::tr("Remember the last 50 Quick Connect targets"),
+            )
+            .changed();
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "{} {}",
+                self.settings.quick_history.len(),
+                crate::lang::tr("saved")
+            ));
+            if ui.button(crate::lang::tr("Clear history")).clicked() {
+                self.settings.quick_history.clear();
+                changed = true;
+            }
+        });
+        ui.weak(crate::lang::tr(
+            "Only user@host:port is kept, never passwords. It is part of the settings export.",
+        ));
+        ui.add_space(10.0);
+        ui.strong(crate::lang::tr("Terminal type (TERM)"));
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("Sent to the server as"));
+            egui::ComboBox::from_id_salt("term_type")
+                .selected_text(self.settings.term_type.clone())
+                .show_ui(ui, |ui| {
+                    for t in [
+                        "xterm-256color",
+                        "xterm",
+                        "xterm-color",
+                        "screen-256color",
+                        "tmux-256color",
+                        "linux",
+                        "vt220",
+                        "vt100",
+                        "ansi",
+                    ] {
+                        changed |= ui
+                            .selectable_value(&mut self.settings.term_type, t.to_string(), t)
+                            .changed();
+                    }
+                });
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut self.settings.term_type).desired_width(140.0))
+                .changed();
+        });
+        ui.weak(crate::lang::tr(
+            "Applies to new tabs. Old switches and routers may need vt100 or xterm. Use a \
+             name the server knows.",
+        ));
+        ui.add_space(10.0);
+        ui.strong(crate::lang::tr("Keeping connections alive"));
         ui.horizontal(|ui| {
             ui.label(crate::lang::tr("Send a keep-alive every"));
             changed |= ui

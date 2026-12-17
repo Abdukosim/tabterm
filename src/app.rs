@@ -946,6 +946,9 @@ impl App {
         {
             session.user = found.user;
         }
+        if session.user.trim().is_empty() && !self.settings.default_user.trim().is_empty() {
+            session.user = self.settings.default_user.trim().to_string();
+        }
         session.legacy_algorithms |= self.settings.legacy_ssh;
         session.keepalive = self.settings.keepalive;
         let proxy = proxy::find(&self.settings.proxies, &session).map_err(|e| format!("{e:#}"))?;
@@ -1109,6 +1112,7 @@ impl App {
         let routed = self.routed(session);
         let offer = self.offer(&routed);
         let mut envs = offer.as_ref().map_or(&[][..], Offer::envs).to_vec();
+        envs.push(("TERM".into(), self.term_type()));
         if session.x11 && cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
             // The usual address of VcXsrv and X410.
             envs.push(("DISPLAY".into(), "localhost:0.0".into()));
@@ -1888,6 +1892,20 @@ impl App {
         });
     }
 
+    /// The TERM value sent to programs; a safe default if the setting is odd.
+    fn term_type(&self) -> String {
+        let t = self.settings.term_type.trim();
+        if t.is_empty()
+            || !t
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c))
+        {
+            "xterm-256color".into()
+        } else {
+            t.to_string()
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // Flat icon buttons; the tooltip names the command.
         fn tool(
@@ -2485,7 +2503,7 @@ impl App {
             if let Some(t) = tab.content.terminal() {
                 let size = t.size();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(crate::lang::tr("xterm-256color"));
+                    ui.label(self.term_type());
                     ui.separator();
                     ui.label(format!("{} Rows, {} Cols", size.rows, size.cols));
                 });
@@ -3005,6 +3023,7 @@ impl eframe::App for App {
                 files.poll();
             }
         }
+        crate::keys::set_layout(self.settings.keyboard);
         self.tray_tick(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed

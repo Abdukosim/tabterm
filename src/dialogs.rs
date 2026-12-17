@@ -769,10 +769,61 @@ impl App {
                         if *error {
                             ui.colored_label(ui.visuals().error_fg_color, "Invalid address");
                         }
+                        // History: click fills the field, double-click connects.
+                        let mut pick: Option<(String, bool)> = None;
+                        let mut remove: Option<usize> = None;
+                        let mut clear = false;
+                        if self.settings.quick_history_on && !self.settings.quick_history.is_empty() {
+                            ui.add_space(4.0);
+                            ui.strong(crate::lang::tr("Recent"));
+                            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                                for (i, entry) in self.settings.quick_history.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let r = ui.selectable_label(entry == target.as_str(), entry);
+                                        if r.double_clicked() {
+                                            pick = Some((entry.clone(), true));
+                                        } else if r.clicked() {
+                                            pick = Some((entry.clone(), false));
+                                        }
+                                        if ui
+                                            .add(egui::Button::new("×").frame(false).small())
+                                            .on_hover_text(crate::lang::tr("Remove from history"))
+                                            .clicked()
+                                        {
+                                            remove = Some(i);
+                                        }
+                                    });
+                                }
+                            });
+                            if ui.small_button(crate::lang::tr("Clear history")).clicked() {
+                                clear = true;
+                            }
+                        }
+                        if let Some(i) = remove {
+                            self.settings.quick_history.remove(i);
+                            self.save_settings();
+                        }
+                        if clear {
+                            self.settings.quick_history.clear();
+                            self.save_settings();
+                        }
+                        let mut go = enter;
+                        if let Some((text, now)) = pick {
+                            *target = text;
+                            go |= now;
+                        }
                         ui.horizontal(|ui| {
-                            if ui.button(crate::lang::tr("Connect")).clicked() || enter {
+                            if ui.button(crate::lang::tr("Connect")).clicked() || go {
                                 match ssh::parse_target(target).filter(|s| ssh::args(s).is_ok()) {
                                     Some(s) => {
+                                        if self.settings.quick_history_on {
+                                            let t = target.trim().to_string();
+                                            let h = &mut self.settings.quick_history;
+                                            h.retain(|e| *e != t);
+                                            h.insert(0, t);
+                                            h.truncate(50);
+                                            self.save_settings();
+                                        }
                                         self.connect(s, ui.ctx());
                                         keep = false;
                                     }

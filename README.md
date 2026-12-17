@@ -357,3 +357,9 @@ a newer version.
 
 - New application icon (a tab strip with a `>_` prompt): in the exe, the window, the taskbar and the installer.
 - Windows: optional tray icon (left click shows or hides the window; menu: Show tabterm, Lock, Quit). Options > Appearance > System tray: "Minimize to tray" and "Close button hides to tray" (both off by default). The tray code was written without a Windows machine to test on, so please report problems.
+
+### 0.6.26 notes
+
+- Toolbar buttons light up under the pointer.
+- Options > SSH: "Default login" (user name for sessions and Quick Connect targets that have none), "Terminal type (TERM)" (xterm-256color, xterm, vt100, linux, ... or your own; shown in the status bar) and "Quick Connect history" (last 50 `user@host:port`, no passwords; Quick Connect shows them: click to fill, double-click to connect, x to remove).
+- Options > Keyboard: Backspace as Ctrl-H or 127, Home/End in rxvt style, function keys as Xterm R6, VT400, Linux, VT100+ or SCO. Defaults are unchanged.

@@ -203,6 +203,15 @@ pub struct Settings {
     pub legacy_ssh: bool,
     /// Seconds between keep-alive probes of SSH sessions (0 = off).
     pub keepalive: u32,
+    /// User name for sessions and Quick Connect targets that have none; empty: the system user.
+    pub default_user: String,
+    /// Quick Connect: remember the last targets (`user@host:port`, never passwords).
+    pub quick_history_on: bool,
+    pub quick_history: Vec<String>,
+    /// The Keyboard page: Backspace, Home/End and function keys.
+    pub keyboard: crate::keys::Layout,
+    /// TERM sent to remote and local shells.
+    pub term_type: String,
     /// Connect again when an SSH connection is lost.
     pub auto_reconnect: bool,
     /// Seconds of quiet before an anti-idle character is sent.
@@ -275,6 +284,11 @@ impl Default for Settings {
             sidebar_pinned: true,
             legacy_ssh: false,
             keepalive: 30,
+            default_user: String::new(),
+            quick_history_on: true,
+            quick_history: Vec::new(),
+            keyboard: crate::keys::Layout::default(),
+            term_type: "xterm-256color".into(),
             auto_reconnect: true,
             anti_idle_secs: 120,
             anti_idle_text: "\\0".into(),
