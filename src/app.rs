@@ -1729,43 +1729,55 @@ impl App {
     fn menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(crate::lang::tr("File"), |ui| {
-                if ui.button(crate::lang::tr("New Local Terminal")).clicked() {
+                if crate::iconset::button(ui, "New Local Terminal", "New Local Terminal", true)
+                    .clicked()
+                {
                     actions.push(Action::LocalTerminal);
                 }
-                if ui.button(crate::lang::tr("Quick Connect…")).clicked() {
+                if crate::iconset::button(ui, "Quick Connect…", "Quick Connect…", true).clicked()
+                {
                     actions.push(Action::QuickConnect);
                 }
-                if ui.button(crate::lang::tr("New Session…")).clicked() {
+                if crate::iconset::button(ui, "New Session…", "New Session…", true).clicked() {
                     actions.push(Action::New(String::new()));
                 }
-                if ui.button(crate::lang::tr("New Group…")).clicked() {
+                if crate::iconset::button(ui, "New Group…", "New Group…", true).clicked() {
                     actions.push(Action::NewFolder(String::new(), Vec::new()));
                 }
                 ui.separator();
-                if ui
-                    .button(crate::lang::tr("Import PuTTY Sessions"))
-                    .clicked()
+                if crate::iconset::button(
+                    ui,
+                    "Import PuTTY Sessions",
+                    "Import PuTTY Sessions",
+                    true,
+                )
+                .clicked()
                 {
                     actions.push(Action::Import);
                 }
-                if ui
-                    .button(crate::lang::tr("Import from ~/.ssh/config"))
-                    .clicked()
+                if crate::iconset::button(
+                    ui,
+                    "Import from ~/.ssh/config",
+                    "Import from ~/.ssh/config",
+                    true,
+                )
+                .clicked()
                 {
                     actions.push(Action::ImportSshConfig);
                 }
                 ui.separator();
-                if ui.button(crate::lang::tr("Exit")).clicked() {
+                if crate::iconset::button(ui, "Exit", "Exit", true).clicked() {
                     actions.push(Action::Quit);
                 }
             });
             ui.menu_button(crate::lang::tr("View"), |ui| {
-                if ui
-                    .add_enabled(
-                        !self.tabs.is_empty(),
-                        egui::Button::new(crate::lang::tr("Connection Log…")),
-                    )
-                    .clicked()
+                if crate::iconset::button(
+                    ui,
+                    "Connection Log",
+                    "Connection Log…",
+                    !self.tabs.is_empty(),
+                )
+                .clicked()
                 {
                     if let Some(tab) = self.tabs.get(self.active) {
                         actions.push(Action::ShowLog(tab.id));
@@ -1792,16 +1804,16 @@ impl App {
                     ("Zoom Pane", PaneCmd::Zoom),
                     ("Close Pane", PaneCmd::Close),
                 ] {
-                    if ui.button(text).clicked() {
+                    if crate::iconset::button(ui, text, text, true).clicked() {
                         actions.push(Action::Pane(cmd));
                     }
                 }
                 ui.separator();
                 let mut step = 0.0;
-                if ui.button(crate::lang::tr("Larger Font")).clicked() {
+                if crate::iconset::button(ui, "Larger Font", "Larger Font", true).clicked() {
                     step = 1.0;
                 }
-                if ui.button(crate::lang::tr("Smaller Font")).clicked() {
+                if crate::iconset::button(ui, "Smaller Font", "Smaller Font", true).clicked() {
                     step = -1.0;
                 }
                 if step != 0.0 {
@@ -1810,43 +1822,50 @@ impl App {
                 }
             });
             ui.menu_button(crate::lang::tr("Options"), |ui| {
-                if ui.button(crate::lang::tr("Global Options…")).clicked() {
+                if crate::iconset::button(ui, "Global Options…", "Global Options…", true).clicked()
+                {
                     actions.push(Action::Options(Page::Credentials));
                 }
                 ui.separator();
-                if ui.button(crate::lang::tr("Font and Colors…")).clicked() {
+                if crate::iconset::button(ui, "Font and Colors…", "Font and Colors…", true)
+                    .clicked()
+                {
                     actions.push(Action::Options(Page::Appearance));
                 }
-                if ui.button(crate::lang::tr("SSH Options…")).clicked() {
+                if crate::iconset::button(ui, "SSH Options…", "SSH Options…", true).clicked() {
                     actions.push(Action::Options(Page::SshOptions));
                 }
-                if ui.button(crate::lang::tr("Proxies…")).clicked() {
+                if crate::iconset::button(ui, "Proxies…", "Proxies…", true).clicked() {
                     actions.push(Action::Options(Page::Proxies));
                 }
-                if ui
-                    .add(egui::Button::new(crate::lang::tr("Lock tabterm")))
+                if crate::iconset::button(ui, "Lock tabterm", "Lock tabterm", true)
                     .on_hover_text(crate::lang::tr("Ctrl+Shift+L"))
                     .clicked()
                 {
                     actions.push(Action::Lock);
                 }
-                if ui.button(crate::lang::tr("Master Password…")).clicked() {
+                if crate::iconset::button(ui, "Master Password…", "Master Password…", true)
+                    .clicked()
+                {
                     actions.push(Action::Options(Page::MasterPassword));
                 }
-                if ui.button(crate::lang::tr("KeePass Database…")).clicked() {
+                if crate::iconset::button(ui, "KeePass Database…", "KeePass Database…", true)
+                    .clicked()
+                {
                     actions.push(Action::Options(Page::Credentials));
                 }
                 let unlocked = self.keepass.is_some();
-                if ui
-                    .add_enabled(unlocked, egui::Button::new(crate::lang::tr("Lock KeePass")))
-                    .clicked()
-                {
+                if crate::iconset::button(ui, "Lock KeePass", "Lock KeePass", unlocked).clicked() {
                     actions.push(Action::LockKeePass);
                 }
                 ui.separator();
-                if ui
-                    .button(crate::lang::tr("Export / Import Settings…"))
-                    .clicked()
+                if crate::iconset::button(
+                    ui,
+                    "Export / Import Settings…",
+                    "Export / Import Settings…",
+                    true,
+                )
+                .clicked()
                 {
                     actions.push(Action::Options(Page::Backup));
                 }
@@ -1910,13 +1929,14 @@ impl App {
                     ui.weak(crate::lang::tr("No snippets yet."));
                 }
                 ui.separator();
-                if ui.button(crate::lang::tr("Edit Snippets…")).clicked() {
+                if crate::iconset::button(ui, "Edit Snippets…", "Edit Snippets…", true).clicked()
+                {
                     actions.push(Action::Options(Page::Snippets));
                     ui.close();
                 }
             });
             ui.menu_button(crate::lang::tr("Help"), |ui| {
-                if ui.button(crate::lang::tr("About tabterm")).clicked() {
+                if crate::iconset::button(ui, "About tabterm", "About tabterm", true).clicked() {
                     actions.push(Action::About);
                 }
             });
@@ -1995,10 +2015,29 @@ impl App {
             tip: &str,
             enabled: bool,
         ) -> bool {
-            let text = egui::RichText::new(icon).size(size).color(color);
-            let button = egui::Button::new(text)
-                .frame(false)
-                .min_size(egui::vec2(size + 10.0, size + 8.0));
+            // A style other than lines (or an icon picked by hand) draws a picture.
+            let icons: crate::iconset::MenuIcons = ui
+                .ctx()
+                .data(|d| d.get_temp(egui::Id::NULL))
+                .unwrap_or_default();
+            let key = match tip {
+                "Global Options" => "Global Options…",
+                other => other,
+            };
+            let picture = (icons.style != "line" || icons.map.contains_key(key))
+                .then(|| crate::iconset::icon(ui, &icons, key, enabled))
+                .flatten();
+            let button = match picture {
+                Some(image) => {
+                    egui::Button::image(image.fit_to_exact_size(egui::Vec2::splat(size)))
+                }
+                None => {
+                    let text = egui::RichText::new(icon).size(size).color(color);
+                    egui::Button::new(text)
+                }
+            }
+            .frame(false)
+            .min_size(egui::vec2(size + 10.0, size + 8.0));
             let response = ui.add_enabled(enabled, button);
             if enabled && response.hovered() {
                 // Flat buttons have no frame; show a soft highlight on hover.
@@ -3084,8 +3123,9 @@ impl eframe::App for App {
             paste_delay: self.settings.paste_delay_ms,
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, view_keys));
-        let menu_icons = view::MenuIcons {
+        let menu_icons = crate::iconset::MenuIcons {
             dir: crate::icons::dir_of(&self.path),
+            style: self.settings.icon_style.clone(),
             map: self.settings.menu_icons.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, menu_icons));

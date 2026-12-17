@@ -9,6 +9,7 @@ mod connlog;
 mod dialogs;
 mod fonts;
 mod icons;
+mod iconset;
 mod keybind;
 mod keys;
 mod keystore;

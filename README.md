@@ -378,3 +378,8 @@ a newer version.
 ### 0.6.29 notes
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
+
+### 0.6.30 notes
+
+- Icons in the top menus (File, View, Options, Snippets, Help), in the toolbar and in the right-click menu. Options > Window > Icons > "Icon style": **Lines** (the old look, the default), **Tango** (the Tango icon library, public domain, see `assets/tango/README.txt`) or **Glossy** (drawn for tabterm; entries without a glossy picture use the line icon).
+- The same page lists every entry with a preview and a drop-down to pick your own imported icon for it ("Style default" goes back to the style); "Reset all to the style" clears them.

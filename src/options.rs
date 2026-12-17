@@ -1716,6 +1716,45 @@ impl App {
              an .exe). Use Browse, drop files on this window, or type a path.",
         ));
         ui.add_space(6.0);
+        ui.strong(crate::lang::tr(
+            "Icon style (menus and the right-click menu)",
+        ));
+        let mut style_changed = false;
+        ui.horizontal(|ui| {
+            for (key, name) in crate::iconset::STYLES {
+                style_changed |= ui
+                    .radio_value(
+                        &mut self.settings.icon_style,
+                        (*key).to_string(),
+                        crate::lang::tr(name),
+                    )
+                    .changed();
+            }
+        });
+        ui.horizontal(|ui| {
+            for key in [
+                "New Local Terminal",
+                "Quick Connect…",
+                "New Session…",
+                "New Group…",
+                "Copy",
+                "Paste",
+                "Reconnect",
+                "Lock tabterm",
+            ] {
+                if let Some(img) = crate::iconset::picture(ui, &self.settings.icon_style, key, true)
+                {
+                    ui.add(img.fit_to_exact_size(egui::vec2(28.0, 28.0)));
+                }
+            }
+        });
+        ui.weak(crate::lang::tr(
+            "Tango icons are in the public domain. Glossy icons are drawn for tabterm; entries without one use the line icon.",
+        ));
+        if style_changed {
+            self.save_settings();
+        }
+        ui.add_space(6.0);
         let dir = crate::icons::dir_of(&self.path);
         let note_id = ui.make_persistent_id("icons note");
         let path_id = ui.make_persistent_id("icons path");
@@ -1838,52 +1877,85 @@ impl App {
         }
         ui.add_space(6.0);
         let icons = crate::icons::list(&dir);
-        if icons.is_empty() {
-            ui.weak(crate::lang::tr("No imported icons yet."));
-        } else {
-            ui.strong(crate::lang::tr("Icons in the terminal menu (right click)"));
-            let mut changed = false;
-            egui::Grid::new("menu icons")
-                .num_columns(3)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    for item in crate::view::MENU_ITEMS {
-                        ui.label(*item);
-                        let current = self.settings.menu_icons.get(*item).cloned();
-                        match &current {
-                            Some(file) if icons.contains(file) => {
-                                crate::icons::image(ui, &dir, file, 16.0)
-                            }
-                            _ => {
-                                ui.label("");
-                            }
-                        }
-                        egui::ComboBox::from_id_salt(("menu icon", *item))
-                            .width(180.0)
-                            .selected_text(current.clone().unwrap_or_else(|| "None".into()))
-                            .show_ui(ui, |ui| {
-                                if ui.selectable_label(current.is_none(), "None").clicked() {
-                                    self.settings.menu_icons.remove(*item);
-                                    changed = true;
+        ui.strong(crate::lang::tr("Icon for each entry"));
+        ui.weak(crate::lang::tr(
+            "An icon picked here wins over the style above. Import icons first to pick your own.",
+        ));
+        let mut changed = false;
+        egui::ScrollArea::vertical()
+            .id_salt("menu icons scroll")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                egui::Grid::new("menu icons")
+                    .num_columns(3)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        for item in crate::iconset::keys() {
+                            ui.label(crate::lang::tr(item));
+                            let current = self.settings.menu_icons.get(item).cloned();
+                            match &current {
+                                Some(file) if icons.contains(file) => {
+                                    crate::icons::image(ui, &dir, file, 16.0)
                                 }
-                                for name in &icons {
-                                    let on = current.as_deref() == Some(name.as_str());
-                                    if ui.selectable_label(on, name).clicked() {
-                                        self.settings
-                                            .menu_icons
-                                            .insert((*item).to_string(), name.clone());
-                                        changed = true;
+                                _ => {
+                                    if let Some(img) = crate::iconset::picture(
+                                        ui,
+                                        &self.settings.icon_style,
+                                        item,
+                                        true,
+                                    ) {
+                                        ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
+                                    } else {
+                                        ui.label("");
                                     }
                                 }
-                            });
-                        ui.end_row();
-                    }
-                });
-            if changed {
-                self.save_settings();
-            }
-            ui.add_space(6.0);
-            ui.strong(crate::lang::tr("Imported icons"));
+                            }
+                            egui::ComboBox::from_id_salt(("menu icon", item))
+                                .width(180.0)
+                                .selected_text(
+                                    current
+                                        .clone()
+                                        .unwrap_or_else(|| crate::lang::tr("Style default")),
+                                )
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            current.is_none(),
+                                            crate::lang::tr("Style default"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings.menu_icons.remove(item);
+                                        changed = true;
+                                    }
+                                    for name in &icons {
+                                        let on = current.as_deref() == Some(name.as_str());
+                                        if ui.selectable_label(on, name).clicked() {
+                                            self.settings
+                                                .menu_icons
+                                                .insert(item.to_string(), name.clone());
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+                        }
+                    });
+            });
+        if ui
+            .button(crate::lang::tr("Reset all to the style"))
+            .clicked()
+        {
+            self.settings.menu_icons.clear();
+            changed = true;
+        }
+        if changed {
+            self.save_settings();
+        }
+        ui.add_space(6.0);
+        ui.strong(crate::lang::tr("Imported icons"));
+        if icons.is_empty() {
+            ui.weak(crate::lang::tr("No imported icons yet."));
         }
         let mut remove = None;
         egui::Grid::new("imported icons")

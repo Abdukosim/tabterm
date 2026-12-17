@@ -265,6 +265,8 @@ pub struct Settings {
     /// Extensions (comma separated) opened in that program; empty means all files.
     pub sftp_editor_extensions: String,
     /// Icons of the items of the terminal menu: item name to icon file.
+    /// The style of the menu and toolbar icons: `line`, `tango` or `glossy`.
+    pub icon_style: String,
     pub menu_icons: std::collections::BTreeMap<String, String>,
     /// Lock the screen after this many idle minutes (0 = never).
     pub lock_minutes: u32,
@@ -319,6 +321,7 @@ impl Default for Settings {
             scrollback: 10000,
             lock_minutes: 0,
             keys: Default::default(),
+            icon_style: "line".into(),
             menu_icons: Default::default(),
             sftp_editor: String::new(),
             sftp_server_path: String::new(),
