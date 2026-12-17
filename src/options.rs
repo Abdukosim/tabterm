@@ -1028,6 +1028,7 @@ impl App {
                     Err(anyhow::anyhow!("The passwords differ."))
                 } else {
                     let db = std::path::PathBuf::from(self.settings.keepass_database.trim());
+                    crate::audit::log("settings export", &path.display().to_string());
                     backup::export(
                         &path,
                         &self.store,
@@ -1094,6 +1095,7 @@ impl App {
                     "This file is encrypted: enter its password."
                 ))
             } else {
+                crate::audit::log("settings import", &path.display().to_string());
                 backup::import(&path, &import.password)
             };
             match result {
@@ -1212,6 +1214,51 @@ impl App {
         if let Some(note) = ui.data(|d| d.get_temp::<String>(ui.make_persistent_id("log note"))) {
             ui.weak(note);
         }
+        ui.add_space(14.0);
+        ui.separator();
+        ui.strong(crate::lang::tr("Audit log"));
+        ui.weak(crate::lang::tr(
+            "One line for each start, lock, connection, file transfer and change of sessions, with the time and the user of this computer. Passwords and keys are never written.",
+        ));
+        ui.checkbox(
+            &mut self.settings.audit_on,
+            crate::lang::tr("Write the audit log"),
+        );
+        let audit_dir = self.settings_dir();
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("Largest file"));
+            ui.add(
+                egui::DragValue::new(&mut self.settings.audit_max_mb)
+                    .range(1..=1024)
+                    .suffix(" MB"),
+            );
+        });
+        let used = crate::audit::size(&audit_dir);
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "{}: {}",
+                crate::lang::tr("Size now"),
+                crate::sftp_view::size_text(used)
+            ));
+            if ui.button(crate::lang::tr("Open folder")).clicked() {
+                let _ = std::fs::create_dir_all(&audit_dir);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                    "file://{}",
+                    audit_dir.display()
+                )));
+            }
+            if ui.button(crate::lang::tr("Clear audit log")).clicked() {
+                crate::audit::clear(&audit_dir);
+            }
+        });
+        ui.weak(format!(
+            "{}: {}",
+            crate::lang::tr("File"),
+            crate::audit::file_in(&audit_dir).display()
+        ));
+        ui.weak(crate::lang::tr(
+            "When the file reaches the largest size, it continues in a new file; one older file is kept.",
+        ));
         if self.settings != before {
             self.save_settings();
         }
@@ -2269,6 +2316,12 @@ impl App {
                 crate::lang::tr("Remember the last 50 Quick Connect targets"),
             )
             .changed();
+        changed |= ui
+            .checkbox(
+                &mut self.settings.quick_history_group,
+                crate::lang::tr("Also save each target as a session in the History group"),
+            )
+            .changed();
         ui.horizontal(|ui| {
             ui.label(format!(
                 "{} {}",
@@ -2281,7 +2334,7 @@ impl App {
             }
         });
         ui.weak(crate::lang::tr(
-            "Only user@host:port is kept, never passwords. It is part of the settings export.",
+            "The History group holds only host, port and user, never passwords; delete sessions there any time. The list is part of the settings export.",
         ));
         ui.add_space(10.0);
         ui.strong(crate::lang::tr("Terminal type (TERM)"));

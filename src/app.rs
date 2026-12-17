@@ -591,6 +591,7 @@ impl App {
 
     /// After a manual unlock: a remembered password follows a changed one.
     pub fn keepass_unlocked(&mut self) {
+        crate::audit::log("keepass unlocked", "");
         if self.settings.master_opens_keepass && self.vault.is_some() {
             self.remember_keepass_password(true);
         }
@@ -776,6 +777,7 @@ impl App {
     }
 
     pub fn lock_keepass(&mut self) {
+        crate::audit::log("keepass locked", "");
         self.keepass = None;
         // Locked on purpose: do not open it again by itself.
         self.master_tried = true;
@@ -783,6 +785,10 @@ impl App {
 
     /// Takes the new master password (or none) for later use.
     pub fn set_master(&mut self, password: Option<&str>) {
+        crate::audit::log(
+            "master password",
+            if password.is_some() { "set" } else { "removed" },
+        );
         self.master = password.map(|p| Zeroizing::new(p.to_string()));
         if password.is_none() {
             self.store.keepass_password.clear();
@@ -1145,6 +1151,14 @@ impl App {
     }
 
     /// The folder of the log files.
+    /// The folder of the settings file (the audit log goes there too).
+    pub fn settings_dir(&self) -> std::path::PathBuf {
+        self.settings_path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default()
+    }
+
     pub fn log_dir(&self) -> std::path::PathBuf {
         let chosen = self.settings.log_dir.trim();
         if chosen.is_empty() {
@@ -1349,12 +1363,29 @@ impl App {
     }
 
     pub fn connect(&mut self, session: Session, ctx: &egui::Context) {
+        crate::audit::log(
+            "connect",
+            &format!(
+                "{} -> {}@{}:{} ({})",
+                session.name,
+                session.user,
+                session.host,
+                session.port,
+                if session.protocol.is_empty() {
+                    "ssh"
+                } else {
+                    &session.protocol
+                }
+            ),
+        );
         let content = self.shell(&session, ctx);
         self.add_tab(session, content);
     }
 
     pub fn close_tab(&mut self, id: u64) {
         if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+            let s = &self.tabs[i].session;
+            crate::audit::log("disconnect", &format!("{} ({}@{})", s.name, s.user, s.host));
             self.tabs.remove(i);
             if self.active > i || self.active >= self.tabs.len() {
                 self.active = self.active.saturating_sub(1);
@@ -1892,6 +1923,48 @@ impl App {
         });
     }
 
+    /// Remembers a Quick Connect target: in the history list, and (when on)
+    /// as a session in the History group, named by its host or IP address.
+    pub fn quick_used(&mut self, target: &str, session: &Session) {
+        let mut changed = false;
+        if self.settings.quick_history_on {
+            let t = target.trim().to_string();
+            let h = &mut self.settings.quick_history;
+            h.retain(|e| *e != t);
+            h.insert(0, t);
+            h.truncate(50);
+            self.save_settings();
+        }
+        if self.settings.quick_history_group && session.is_ssh() {
+            let known = self.store.sessions.iter().any(|s| {
+                s.is_ssh()
+                    && s.host.eq_ignore_ascii_case(&session.host)
+                    && s.port == session.port
+                    && s.user == session.user
+            });
+            if !known {
+                let mut saved = Session {
+                    name: session.host.clone(),
+                    folder: "History".into(),
+                    host: session.host.clone(),
+                    port: session.port,
+                    user: session.user.clone(),
+                    ..Default::default()
+                };
+                if self.store.sessions.iter().any(|s| s.name == saved.name)
+                    && !saved.user.is_empty()
+                {
+                    saved.name = format!("{}@{}", saved.user, saved.host);
+                }
+                self.store.sessions.push(saved);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
+    }
+
     /// The TERM value sent to programs for a session: its own choice, else
     /// the global one; a safe default if the text is odd.
     fn term_type_of(&self, session: Option<&Session>) -> String {
@@ -2131,6 +2204,7 @@ impl App {
         } else {
             self.quick_rect = None;
         }
+        let mut remember: Option<(String, Session)> = None;
         if host.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if let Some(i) = self.quick_sel.filter(|&i| i < matches.len()) {
                 chosen = Some(i);
@@ -2148,12 +2222,16 @@ impl App {
                             }
                             session.name.clone_from(&only.name);
                         }
+                        remember = Some((text.clone(), session.clone()));
                         actions.push(Action::Connect(vec![session]));
                     }
                     None if text.trim().is_empty() => {}
                     None => self.dialog = Some(Dialog::Message(format!("Invalid host: {text}"))),
                 }
             }
+        }
+        if let Some((text, session)) = remember {
+            self.quick_used(&text, &session);
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) && had_focus {
             self.quick_sel = None;
@@ -2745,6 +2823,7 @@ impl App {
         }
         self.dialog = None;
         self.sidebar_open = false;
+        crate::audit::log("screen locked", "");
         self.screen_lock = Some(ScreenLock::default());
     }
 
@@ -2784,6 +2863,7 @@ impl App {
             });
         });
         if open {
+            crate::audit::log("screen unlocked", "");
             self.screen_lock = None;
             self.focus_terminal = true;
             ui.ctx().request_repaint();
@@ -2975,6 +3055,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::audit::log("exit", "");
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         // See-through only when the terminal is meant to be; otherwise the
         // window is as solid as any other.
@@ -3038,6 +3122,11 @@ impl eframe::App for App {
             None => self.settings.keyboard,
         };
         crate::keys::set_layout(layout);
+        crate::audit::configure(
+            &self.settings_dir(),
+            self.settings.audit_on,
+            self.settings.audit_max_mb,
+        );
         self.tray_tick(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed

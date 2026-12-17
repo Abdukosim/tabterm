@@ -755,6 +755,10 @@ let (ssh, serial, local) =
                                         match checked {
                                             Ok(()) => {
                                                 draft.keepass_entry.clone_from(&s.keepass_entry);
+                                                crate::audit::log(
+                                                    if index.is_some() { "session changed" } else { "session added" },
+                                                    &format!("{} ({}@{})", s.name, s.user, s.host),
+                                                );
                                                 match *index {
                                                     Some(i) if i < self.store.sessions.len() => {
                                                         self.store.sessions[i] = s
@@ -950,14 +954,7 @@ let (ssh, serial, local) =
                             if ui.button(crate::lang::tr("Connect")).clicked() || go {
                                 match ssh::parse_target(target).filter(|s| ssh::args(s).is_ok()) {
                                     Some(s) => {
-                                        if self.settings.quick_history_on {
-                                            let t = target.trim().to_string();
-                                            let h = &mut self.settings.quick_history;
-                                            h.retain(|e| *e != t);
-                                            h.insert(0, t);
-                                            h.truncate(50);
-                                            self.save_settings();
-                                        }
+                                        self.quick_used(target, &s);
                                         self.connect(s, ui.ctx());
                                         keep = false;
                                     }
@@ -991,7 +988,12 @@ let (ssh, serial, local) =
                                         continue;
                                     }
                                     // Keep the group even if it is now empty.
-                                    let folder = self.store.sessions.remove(i).folder;
+                                    let gone = self.store.sessions.remove(i);
+                                    crate::audit::log(
+                                        "session deleted",
+                                        &format!("{} ({}@{})", gone.name, gone.user, gone.host),
+                                    );
+                                    let folder = gone.folder;
                                     if !folder.is_empty() && !self.store.folders.contains(&folder) {
                                         self.store.folders.push(folder);
                                     }

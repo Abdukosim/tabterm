@@ -2,6 +2,7 @@
 
 mod app;
 mod askpass;
+mod audit;
 mod backup;
 mod config;
 mod connlog;

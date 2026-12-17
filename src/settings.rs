@@ -208,6 +208,8 @@ pub struct Settings {
     /// Quick Connect: remember the last targets (`user@host:port`, never passwords).
     pub quick_history_on: bool,
     pub quick_history: Vec<String>,
+    /// Also save each Quick Connect target as a session in the History group.
+    pub quick_history_group: bool,
     /// The Keyboard page: Backspace, Home/End and function keys.
     pub keyboard: crate::keys::Layout,
     /// TERM sent to remote and local shells.
@@ -242,6 +244,9 @@ pub struct Settings {
     pub check_updates: bool,
     /// Write what each session shows to a log file.
     pub log_sessions: bool,
+    /// The audit log (security events, no secrets) and its size limit in MB.
+    pub audit_on: bool,
+    pub audit_max_mb: u32,
     /// Folder of the log files; empty means `logs` beside the sessions file.
     pub log_dir: String,
     pub log_max_mb: u32,
@@ -287,6 +292,7 @@ impl Default for Settings {
             default_user: String::new(),
             quick_history_on: true,
             quick_history: Vec::new(),
+            quick_history_group: true,
             keyboard: crate::keys::Layout::default(),
             term_type: "xterm-256color".into(),
             auto_reconnect: true,
@@ -305,6 +311,8 @@ impl Default for Settings {
             master_opens_keepass: true,
             check_updates: true,
             log_sessions: true,
+            audit_on: true,
+            audit_max_mb: 10,
             log_dir: String::new(),
             log_max_mb: 5,
             log_keep_days: 7,

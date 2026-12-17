@@ -319,6 +319,8 @@ pub struct SftpView {
     never_ask_sudo: bool,
     /// The last request, to send again after sudo.
     last_request: Option<Request>,
+    /// `user@host:port`, for the audit log.
+    audit_host: String,
     /// An event for the application, from a prompt.
     event: Option<ViewEvent>,
     edit_wait: Option<EditWait>,
@@ -342,7 +344,7 @@ fn chrono_now() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
-fn size_text(size: u64) -> String {
+pub fn size_text(size: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
     let mut value = size as f64;
     let mut unit = 0;
@@ -510,6 +512,7 @@ impl SftpView {
             sudo: false,
             never_ask_sudo: session.sftp_mode == "plain",
             last_request: None,
+            audit_host: format!("{}@{}:{}", session.user, session.host, session.port),
             event: None,
             edit_wait: None,
             watches: Vec::new(),
@@ -839,6 +842,41 @@ impl SftpView {
         let Some(connection) = &self.connection else {
             return;
         };
+        let (what, detail) = match &request {
+            Request::Download { items, to, .. } => (
+                "sftp download",
+                format!(
+                    "{} -> {}",
+                    items
+                        .iter()
+                        .map(|(p, _)| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    to.display()
+                ),
+            ),
+            Request::Upload { files, to, .. } => (
+                "sftp upload",
+                format!(
+                    "{} -> {to}",
+                    files
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ),
+            Request::Mkdir(p) => ("sftp mkdir", p.clone()),
+            Request::Rename(a, b) => ("sftp rename", format!("{a} -> {b}")),
+            Request::Delete(p) => ("sftp delete", p.join(", ")),
+            Request::Chmod(p, mode) => ("sftp chmod", format!("{:o} {}", mode, p.join(", "))),
+            Request::Write(p, data) => ("sftp write", format!("{p} ({} bytes)", data.len())),
+            _ => ("", String::new()),
+        };
+        if !what.is_empty() {
+            let sudo = if self.sudo { " [sudo]" } else { "" };
+            crate::audit::log(what, &format!("{}{sudo}: {detail}", self.audit_host));
+        }
         if matches!(
             request,
             Request::Download { .. } | Request::Upload { .. } | Request::Delete(_)

@@ -369,3 +369,8 @@ a newer version.
 - Fixed: the "Open download page" link of the update notice (and other links) now opens the browser.
 - Session Properties has three tabs: General (name, host, user, KeePass password right under the user, key file, options in one column), SFTP, and Advanced (SSH protocol version, jump host, gateway, proxy, TERM type, keyboard, extra SSH options).
 - TERM type, Backspace, Home/End and function keys can be set for each host ("Default (global)" uses Options). Old sessions are not changed.
+
+### 0.6.28 notes
+
+- Quick Connect: every target you connect to is also saved as a session in the **History** group, named by its host or IP (host, port and user only, never passwords). Options > SSH > Quick Connect history can switch this off.
+- Audit log (Options > Logging): one line for each start and exit, screen lock and unlock, KeePass lock and unlock, master password change, connection and disconnection, file transfer or change in SFTP (also with sudo), session added, changed or deleted, and settings export or import. File `audit.log` next to the settings file; its size is shown in the options, with Open folder and Clear. When it reaches the largest size (default 10 MB) it continues in a new file and keeps one older file. Passwords and keys are never written.
