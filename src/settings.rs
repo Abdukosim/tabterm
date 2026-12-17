@@ -189,6 +189,10 @@ pub struct Settings {
     pub scheme: String,
     /// Interface language: `en`, `uz`, or the name of a file in the lang folder.
     pub language: String,
+    /// Windows: minimizing hides the window in the tray.
+    pub tray_minimize: bool,
+    /// Windows: closing the window hides it in the tray instead of quitting.
+    pub tray_close: bool,
     pub dark_interface: bool,
     /// Path of the KeePass database with the passwords, empty for none.
     pub keepass_database: String,
@@ -263,6 +267,8 @@ impl Default for Settings {
             font_size: 14.0,
             scheme: "Dark".into(),
             language: "en".into(),
+            tray_minimize: false,
+            tray_close: false,
             dark_interface: false,
             keepass_database: String::new(),
             keepass_key_file: String::new(),

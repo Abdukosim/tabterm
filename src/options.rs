@@ -1942,6 +1942,7 @@ impl App {
             });
         self.theme_files(ui);
         self.language_row(ui);
+        self.tray_row(ui);
         ui.add_space(4.0);
         ui.checkbox(
             &mut self.settings.dark_interface,
@@ -1973,6 +1974,26 @@ impl App {
         {
             self.apply_theme(ui.ctx());
         }
+    }
+
+    /// The icon in the Windows tray (the choices only matter there).
+    fn tray_row(&mut self, ui: &mut egui::Ui) {
+        if !cfg!(windows) {
+            return;
+        }
+        ui.add_space(10.0);
+        ui.strong(crate::lang::tr("System tray"));
+        ui.checkbox(
+            &mut self.settings.tray_minimize,
+            crate::lang::tr("Minimize to the tray (the taskbar button goes away)"),
+        );
+        ui.checkbox(
+            &mut self.settings.tray_close,
+            crate::lang::tr("The close button hides the window in the tray"),
+        );
+        ui.weak(crate::lang::tr(
+            "Connections keep running while the window is hidden. Click the tray icon to show it again; Quit in its menu really closes tabterm.",
+        ));
     }
 
     /// The interface language, and the folder for language files.

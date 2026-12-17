@@ -352,3 +352,8 @@ a newer version.
 ### 0.6.24 notes
 
 - Session properties have their own SFTP section: "Server system" (Linux: RHEL, Oracle, Ubuntu, Debian, SUSE, Arch, Alpine; Unix: FreeBSD, OpenBSD, NetBSD, Solaris, AIX, or a custom path) and "Open SFTP": Normal (sudo is offered when access is denied), With sudo (the sudo password is asked when the window opens), Without sudo (never offered by itself).
+
+### 0.6.25 notes
+
+- New application icon (a tab strip with a `>_` prompt): in the exe, the window, the taskbar and the installer.
+- Windows: optional tray icon (left click shows or hides the window; menu: Show tabterm, Lock, Quit). Options > Appearance > System tray: "Minimize to tray" and "Close button hides to tray" (both off by default). The tray code was written without a Windows machine to test on, so please report problems.

@@ -405,6 +405,10 @@ pub struct App {
     /// Set after the pane prefix key (like Ctrl+B of tmux): the next key is a command.
     pub prefix_until: Option<std::time::Instant>,
     pub quit_confirmed: bool,
+    /// The icon in the Windows tray.
+    tray: Option<crate::tray::Tray>,
+    /// "Quit" of the tray menu was chosen: the window really closes.
+    quit_from_tray: bool,
 }
 
 impl App {
@@ -454,6 +458,8 @@ impl App {
             focus_terminal: false,
             prefix_until: None,
             quit_confirmed: false,
+            tray: None,
+            quit_from_tray: false,
             path,
         };
         app.reload_plugins();
@@ -479,6 +485,16 @@ impl App {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let _ = theme::load_custom(&theme::dir_of(&app.path));
         let _ = crate::lang::select(&app.settings.language, &crate::lang::dir_of(&app.path));
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = cc.window_handle()
+                && let RawWindowHandle::Win32(win) = handle.as_raw()
+                && let Some((rgba, size)) = crate::tray::icon_rgba()
+            {
+                app.tray = crate::tray::start(&cc.egui_ctx, win.hwnd.get(), rgba, size);
+            }
+        }
         app.apply_theme(&cc.egui_ctx);
         app.apply_font(&cc.egui_ctx);
         // The list of installed fonts is only needed in the options.
@@ -2629,6 +2645,33 @@ impl App {
         }
     }
 
+    /// Tray icon: its menu, and hiding the window into it.
+    fn tray_tick(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            return;
+        }
+        if crate::tray::take_lock() {
+            self.lock_screen();
+        }
+        if crate::tray::take_quit() {
+            self.quit_from_tray = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        let (closing, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.close_requested(), v.minimized == Some(true))
+        });
+        if closing && self.settings.tray_close && !self.quit_from_tray {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            crate::tray::hide_window();
+        } else if minimized && self.settings.tray_minimize {
+            crate::tray::hide_window();
+        }
+        if closing {
+            self.quit_from_tray = false;
+        }
+    }
+
     /// Locks the screen when it has been idle for the time set in Options.
     fn watch_idle(&mut self, ctx: &egui::Context) {
         let active = ctx.input(|i| {
@@ -2948,6 +2991,7 @@ impl eframe::App for App {
                 files.poll();
             }
         }
+        self.tray_tick(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed
             && self.tabs.iter().any(Tab::is_running)

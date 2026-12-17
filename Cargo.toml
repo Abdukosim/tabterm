@@ -1,6 +1,6 @@
 [package]
 name = "tabterm"
-version = "0.6.24"
+version = "0.6.25"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"
@@ -46,6 +46,9 @@ pelite = { version = "0.10.0", default-features = false, features = ["std"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+tray-icon = { version = "0.28.0", default-features = false }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.55"
 
 [target."cfg(unix)".dependencies]
@@ -64,3 +67,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.blake2b_simd]
 opt-level = 3
+
+[build-dependencies]
+winresource = "0.1.34"

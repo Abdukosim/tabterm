@@ -31,6 +31,7 @@ mod terminal;
 mod theme;
 mod totp;
 mod transfer;
+mod tray;
 mod update;
 mod vault;
 mod view;
@@ -75,12 +76,22 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         wgpu_options,
         renderer,
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_transparent(true)
-            .with_title("tabterm")
-            .with_app_id("tabterm")
-            .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([640.0, 400.0]),
+        viewport: {
+            let mut viewport = eframe::egui::ViewportBuilder::default()
+                .with_transparent(true)
+                .with_title("tabterm")
+                .with_app_id("tabterm")
+                .with_inner_size([1100.0, 700.0])
+                .with_min_inner_size([640.0, 400.0]);
+            if let Some((rgba, size)) = tray::icon_rgba() {
+                viewport = viewport.with_icon(eframe::egui::IconData {
+                    rgba,
+                    width: size,
+                    height: size,
+                });
+            }
+            viewport
+        },
         ..Default::default()
     };
     let result = eframe::run_native(
