@@ -24,6 +24,8 @@ pub enum Dialog {
         otp_key: Zeroizing<String>,
         database_password: Zeroizing<String>,
         search: String,
+        /// The page of the form: 0 General, 1 SFTP, 2 Advanced.
+        tab: u8,
     },
     /// Gives every session of a group the same KeePass login (and, if wanted,
     /// the same login script), so a changed password is changed in one place.
@@ -96,6 +98,7 @@ pub enum Dialog {
 impl Dialog {
     pub fn edit(index: Option<usize>, draft: Session) -> Self {
         Self::Edit {
+            tab: 0,
             index,
             port: draft.port.to_string(),
             draft,
@@ -117,6 +120,31 @@ impl Dialog {
 }
 
 pub const MIN_PASSWORD: usize = 8;
+
+/// A labelled drop-down that stores the key of the chosen option.
+fn choice_row(
+    ui: &mut egui::Ui,
+    salt: &str,
+    label: &str,
+    value: &mut String,
+    options: &[(&str, &str)],
+) {
+    ui.horizontal(|ui| {
+        ui.label(crate::lang::tr(label));
+        let shown = options
+            .iter()
+            .find(|(k, _)| *k == value.as_str())
+            .map_or("Default (global)", |(_, n)| *n);
+        egui::ComboBox::from_id_salt(salt)
+            .width(220.0)
+            .selected_text(crate::lang::tr(shown))
+            .show_ui(ui, |ui| {
+                for (k, n) in options {
+                    ui.selectable_value(value, (*k).to_string(), crate::lang::tr(n));
+                }
+            });
+    });
+}
 
 pub fn secret(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.label(label);
@@ -158,6 +186,7 @@ impl App {
                         otp_key,
                         database_password,
                         search,
+                        tab,
                     } => {
                         ui.heading(if index.is_some() {
                             "Session Properties"
@@ -210,9 +239,26 @@ impl App {
                                     }
                                 });
                         });
-                        let (ssh, serial, local) =
+let (ssh, serial, local) =
                             (draft.is_ssh(), draft.is_serial(), draft.is_local());
                         let mut browse_key = false;
+                        let tab_now = if ssh { *tab } else { 0 };
+                        if ssh {
+                            ui.horizontal(|ui| {
+                                for (i, name) in ["General", "SFTP", "Advanced"].iter().enumerate() {
+                                    if ui
+                                        .selectable_label(*tab == i as u8, crate::lang::tr(name))
+                                        .clicked()
+                                    {
+                                        *tab = i as u8;
+                                    }
+                                }
+                            });
+                            ui.separator();
+                        } else {
+                            *tab = 0;
+                        }
+                        if tab_now == 0 {
                         egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
                             for (label, value, hint, show) in [
                                 ("Name", &mut draft.name, "same as host", true),
@@ -221,13 +267,6 @@ impl App {
                                 ("Port", &mut *port, "22", !serial && !local),
                                 ("User", &mut draft.user, "", !serial && !local),
                                 ("Command", &mut draft.command, "default shell", local),
-                                (
-                                    "Key file",
-                                    &mut draft.identity_file,
-                                    "OpenSSH private key",
-                                    ssh,
-                                ),
-                                ("Jump host", &mut draft.jump_host, "user@bastion:22", ssh),
                             ] {
                                 if !show {
                                     continue;
@@ -275,6 +314,30 @@ impl App {
                                 ui.end_row();
                             }
                         });
+
+                        if ssh {
+                            ui.add_space(4.0);
+                            self.password_section(
+                                ui,
+                                draft,
+                                new_password,
+                                database_password,
+                                search,
+                                error,
+                            );
+                            ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(crate::lang::tr("Key file"));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.identity_file)
+                                            .hint_text("OpenSSH private key")
+                                            .desired_width(300.0),
+                                    );
+                                    if ui.button(crate::lang::tr("Browse…")).clicked() {
+                                        browse_key = true;
+                                    }
+                                });
+                        }
                         if browse_key && let Some(file) = pick_key_file() {
                             draft.identity_file = file;
                         }
@@ -287,50 +350,6 @@ impl App {
                         }
                         if serial {
                             self.serial_fields(ui, draft);
-                        }
-                        let gateways: Vec<String> = self
-                            .settings
-                            .gateways
-                            .iter()
-                            .filter(|g| {
-                                self.plugins.iter().any(|p| {
-                                    p.is_gateway()
-                                        && p.manifest.protocol == g.plugin
-                                        && self.settings.plugins_enabled.contains(&g.plugin)
-                                })
-                            })
-                            .map(|g| g.name.clone())
-                            .collect();
-                        if ssh && (!gateways.is_empty() || !draft.gateway.is_empty()) {
-                            ui.horizontal(|ui| {
-                                ui.label(crate::lang::tr("Through"));
-                                egui::ComboBox::from_id_salt("through gateway")
-                                    .selected_text(if draft.gateway.is_empty() {
-                                        "Nothing (direct)"
-                                    } else {
-                                        draft.gateway.as_str()
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut draft.gateway,
-                                            String::new(),
-                                            "Nothing (direct)",
-                                        );
-                                        for name in &gateways {
-                                            ui.selectable_value(
-                                                &mut draft.gateway,
-                                                name.clone(),
-                                                name,
-                                            );
-                                        }
-                                    });
-                            });
-                            if !draft.gateway.is_empty() {
-                                ui.weak(
-                                    crate::lang::tr("Host, User and the password below belong to the machine \
-                                     itself; the server is set in Options > Connection."),
-                                );
-                            }
                         }
                         let scripts: Vec<(String, String)> = self
                             .plugins
@@ -368,34 +387,13 @@ impl App {
                             });
                             self.script_settings(ui, draft);
                         }
+
                         if ssh {
-                            ui.horizontal(|ui| {
-                                ui.label(crate::lang::tr("Proxy"));
-                                let shown = if draft.proxy.is_empty() {
-                                    "None"
-                                } else {
-                                    draft.proxy.as_str()
-                                };
-                                egui::ComboBox::from_id_salt("session proxy")
-                                    .width(200.0)
-                                    .selected_text(shown)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut draft.proxy,
-                                            String::new(),
-                                            "None",
-                                        );
-                                        for proxy in &self.settings.proxies {
-                                            ui.selectable_value(
-                                                &mut draft.proxy,
-                                                proxy.name.clone(),
-                                                &proxy.name,
-                                            );
-                                        }
-                                    });
-                            });
-                            ui.columns(2, |cols| {
-                                let ui = &mut cols[0];
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.strong(crate::lang::tr("Options"));
+{
+
                             ui.checkbox(
                                 &mut draft.legacy_algorithms,
                                 crate::lang::tr("Allow legacy algorithms (old switches, less secure)"),
@@ -414,7 +412,7 @@ impl App {
                                     otp_key_ui(ui, otp_key);
                                 }
                             }
-                                let ui = &mut cols[1];
+
                             if draft.is_ssh() || draft.is_serial() {
                                 ui.checkbox(
                                     &mut draft.anti_idle,
@@ -441,8 +439,11 @@ impl App {
                                         "Trusted forwarding (ssh -Y)",
                                     ),
                                 );
-                            });
-                            if draft.is_ssh() {
+                            }
+
+                        }
+                        } else if tab_now == 1 {
+                        if draft.is_ssh() {
                                 ui.add_space(6.0);
                                 ui.separator();
                                 ui.strong(crate::lang::tr("SFTP"));
@@ -536,7 +537,148 @@ impl App {
                                 ui.add_space(6.0);
                                 ui.separator();
                             }
-                            if draft.is_ssh() {
+
+                        } else {
+                        let _ = &folders;
+                        ui.horizontal(|ui| {
+                            ui.label(crate::lang::tr("SSH protocol version"));
+                            egui::ComboBox::from_id_salt("ssh protocol version")
+                                .selected_text("2")
+                                .show_ui(ui, |ui| {
+                                    let _ = ui.selectable_label(true, "2");
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::selectable(false, "1"),
+                                    )
+                                    .on_disabled_hover_text(crate::lang::tr(
+                                        "OpenSSH has not supported protocol 1 since version 7.6.",
+                                    ));
+                                });
+                        });
+                        ui.add_space(4.0);
+                        ui.strong(crate::lang::tr("Connection"));
+                        ui.horizontal(|ui| {
+                            ui.label(crate::lang::tr("Jump host"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.jump_host)
+                                    .hint_text("user@bastion:22")
+                                    .desired_width(270.0),
+                            );
+                        });
+                        let gateways: Vec<String> = self
+                            .settings
+                            .gateways
+                            .iter()
+                            .filter(|g| {
+                                self.plugins.iter().any(|p| {
+                                    p.is_gateway()
+                                        && p.manifest.protocol == g.plugin
+                                        && self.settings.plugins_enabled.contains(&g.plugin)
+                                })
+                            })
+                            .map(|g| g.name.clone())
+                            .collect();
+                        if ssh && (!gateways.is_empty() || !draft.gateway.is_empty()) {
+                            ui.horizontal(|ui| {
+                                ui.label(crate::lang::tr("Through"));
+                                egui::ComboBox::from_id_salt("through gateway")
+                                    .selected_text(if draft.gateway.is_empty() {
+                                        "Nothing (direct)"
+                                    } else {
+                                        draft.gateway.as_str()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.gateway,
+                                            String::new(),
+                                            "Nothing (direct)",
+                                        );
+                                        for name in &gateways {
+                                            ui.selectable_value(
+                                                &mut draft.gateway,
+                                                name.clone(),
+                                                name,
+                                            );
+                                        }
+                                    });
+                            });
+                            if !draft.gateway.is_empty() {
+                                ui.weak(
+                                    crate::lang::tr("Host, User and the password below belong to the machine \
+                                     itself; the server is set in Options > Connection."),
+                                );
+                            }
+                        }
+                        if ssh {
+                            ui.horizontal(|ui| {
+                                ui.label(crate::lang::tr("Proxy"));
+                                let shown = if draft.proxy.is_empty() {
+                                    "None"
+                                } else {
+                                    draft.proxy.as_str()
+                                };
+                                egui::ComboBox::from_id_salt("session proxy")
+                                    .width(200.0)
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.proxy,
+                                            String::new(),
+                                            "None",
+                                        );
+                                        for proxy in &self.settings.proxies {
+                                            ui.selectable_value(
+                                                &mut draft.proxy,
+                                                proxy.name.clone(),
+                                                &proxy.name,
+                                            );
+                                        }
+                                    });
+                            });
+                            }
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.strong(crate::lang::tr("Terminal (empty = the global setting)"));
+                        let mut terms = vec![("", "Default (global)")];
+                        terms.extend(crate::config::TERM_TYPES.iter().map(|t| (*t, *t)));
+                        choice_row(ui, "host term", "TERM type", &mut draft.term_type, &terms);
+                        choice_row(
+                            ui,
+                            "host backspace",
+                            "Backspace",
+                            &mut draft.key_backspace,
+                            &[
+                                ("", "Default (global)"),
+                                ("del", "127 (Delete)"),
+                                ("ctrl_h", "Ctrl-H (8)"),
+                            ],
+                        );
+                        choice_row(
+                            ui,
+                            "host home end",
+                            "Home and End",
+                            &mut draft.key_home_end,
+                            &[
+                                ("", "Default (global)"),
+                                ("std", "Standard (ESC [ H / F)"),
+                                ("rxvt", "rxvt (ESC [ 1 ~ / 4 ~)"),
+                            ],
+                        );
+                        let mut functions = vec![("", "Default (global)")];
+                        functions.extend(
+                            crate::keys::FunctionKeys::ALL.iter().map(|(f, n)| (f.key(), *n)),
+                        );
+                        choice_row(
+                            ui,
+                            "host function keys",
+                            "Function keys",
+                            &mut draft.key_function,
+                            &functions,
+                        );
+                        ui.add_space(6.0);
+                        ui.separator();
+                        if draft.is_ssh() {
                                 ui.label(crate::lang::tr("Extra SSH options"));
                                 egui::ComboBox::from_id_salt("ssh presets")
                                     .selected_text("Choose from the list…")
@@ -568,15 +710,7 @@ impl App {
                                      are refused."),
                                 );
                             }
-                            ui.separator();
-                            self.password_section(
-                                ui,
-                                draft,
-                                new_password,
-                                database_password,
-                                search,
-                                error,
-                            );
+
                         }
                             });
                         ui.separator();

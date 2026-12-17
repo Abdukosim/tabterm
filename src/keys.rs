@@ -22,6 +22,20 @@ pub enum FunctionKeys {
 }
 
 impl FunctionKeys {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Xterm => "xterm",
+            Self::Vt400 => "vt400",
+            Self::Linux => "linux",
+            Self::Vt100Plus => "vt100plus",
+            Self::Sco => "sco",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().map(|(f, _)| *f).find(|f| f.key() == key)
+    }
+
     pub const ALL: [(Self, &'static str); 5] = [
         (Self::Xterm, "Xterm R6"),
         (Self::Vt400, "VT400 (ESC [ n ~)"),
@@ -40,6 +54,27 @@ pub struct Layout {
     /// Home and End send `ESC [ 1 ~` and `ESC [ 4 ~` (rxvt) instead of `ESC [ H` and `ESC [ F`.
     pub rxvt_home_end: bool,
     pub function: FunctionKeys,
+}
+
+impl Layout {
+    /// The global layout with the choices of one session on top; an empty
+    /// or unknown choice keeps the global one.
+    pub fn with_session(mut self, backspace: &str, home_end: &str, function: &str) -> Self {
+        match backspace {
+            "del" => self.backspace_ctrl_h = false,
+            "ctrl_h" => self.backspace_ctrl_h = true,
+            _ => {}
+        }
+        match home_end {
+            "std" => self.rxvt_home_end = false,
+            "rxvt" => self.rxvt_home_end = true,
+            _ => {}
+        }
+        if let Some(f) = FunctionKeys::from_key(function) {
+            self.function = f;
+        }
+        self
+    }
 }
 
 static LAYOUT: Mutex<Layout> = Mutex::new(Layout {
@@ -249,6 +284,10 @@ mod tests {
         };
         let enc = |k| encode_with(k, none, TermMode::NONE, &rxvt);
         assert_eq!(enc(Key::Backspace), Some(vec![8]));
+        let host = Layout::default().with_session("ctrl_h", "rxvt", "sco");
+        assert!(host.backspace_ctrl_h && host.rxvt_home_end);
+        assert!(host.function == FunctionKeys::Sco);
+        assert!(Layout::default().with_session("", "?", "nope") == Layout::default());
         assert_eq!(enc(Key::Home), Some(b"\x1b[1~".to_vec()));
         assert_eq!(enc(Key::F1), Some(b"\x1b[[A".to_vec()));
         assert_eq!(enc(Key::F6), Some(b"\x1b[17~".to_vec()));

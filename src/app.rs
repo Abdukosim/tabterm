@@ -1112,7 +1112,7 @@ impl App {
         let routed = self.routed(session);
         let offer = self.offer(&routed);
         let mut envs = offer.as_ref().map_or(&[][..], Offer::envs).to_vec();
-        envs.push(("TERM".into(), self.term_type()));
+        envs.push(("TERM".into(), self.term_type_of(Some(session))));
         if session.x11 && cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
             // The usual address of VcXsrv and X410.
             envs.push(("DISPLAY".into(), "localhost:0.0".into()));
@@ -1892,9 +1892,15 @@ impl App {
         });
     }
 
-    /// The TERM value sent to programs; a safe default if the setting is odd.
-    fn term_type(&self) -> String {
-        let t = self.settings.term_type.trim();
+    /// The TERM value sent to programs for a session: its own choice, else
+    /// the global one; a safe default if the text is odd.
+    fn term_type_of(&self, session: Option<&Session>) -> String {
+        let own = session.map_or("", |s| s.term_type.trim());
+        let t = if own.is_empty() {
+            self.settings.term_type.trim()
+        } else {
+            own
+        };
         if t.is_empty()
             || !t
                 .chars()
@@ -2503,7 +2509,7 @@ impl App {
             if let Some(t) = tab.content.terminal() {
                 let size = t.size();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(self.term_type());
+                    ui.label(self.term_type_of(Some(&tab.session)));
                     ui.separator();
                     ui.label(format!("{} Rows, {} Cols", size.rows, size.cols));
                 });
@@ -3023,7 +3029,15 @@ impl eframe::App for App {
                 files.poll();
             }
         }
-        crate::keys::set_layout(self.settings.keyboard);
+        let layout = match self.tabs.get(self.active) {
+            Some(t) => self.settings.keyboard.with_session(
+                &t.session.key_backspace,
+                &t.session.key_home_end,
+                &t.session.key_function,
+            ),
+            None => self.settings.keyboard,
+        };
+        crate::keys::set_layout(layout);
         self.tray_tick(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed

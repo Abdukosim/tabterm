@@ -66,6 +66,14 @@ pub struct Session {
     /// access is denied), `sudo` = asks for the sudo password at once,
     /// `plain` = never offers sudo by itself.
     pub sftp_mode: String,
+    /// TERM for this host; empty = the global setting (Options > SSH).
+    pub term_type: String,
+    /// Keyboard of this host; each empty = the global setting. Backspace:
+    /// `del` (127) or `ctrl_h` (8); Home/End: `std` or `rxvt`; function keys:
+    /// the key of a `keys::FunctionKeys`.
+    pub key_backspace: String,
+    pub key_home_end: String,
+    pub key_function: String,
     /// Set when connecting: seconds between keep-alive probes (0 = off).
     #[serde(skip)]
     pub keepalive: u32,
@@ -93,6 +101,19 @@ pub const SERVER_SYSTEMS: &[(&str, &str, &str)] = &[
     ("netbsd", "NetBSD", "/usr/libexec/sftp-server"),
     ("solaris", "Solaris / illumos", "/usr/lib/ssh/sftp-server"),
     ("aix", "AIX", "/usr/sbin/sftp-server"),
+];
+
+/// The TERM values offered in the lists.
+pub const TERM_TYPES: &[&str] = &[
+    "xterm-256color",
+    "xterm",
+    "xterm-color",
+    "screen-256color",
+    "tmux-256color",
+    "linux",
+    "vt220",
+    "vt100",
+    "ansi",
 ];
 
 /// How many of `SERVER_SYSTEMS` are Linux; the rest are other Unix systems.
@@ -175,6 +196,10 @@ impl Default for Session {
             server_os: String::new(),
             sftp_server: String::new(),
             sftp_mode: String::new(),
+            term_type: String::new(),
+            key_backspace: String::new(),
+            key_home_end: String::new(),
+            key_function: String::new(),
             keepalive: 0,
             proxy_command: String::new(),
         }

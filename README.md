@@ -363,3 +363,9 @@ a newer version.
 - Toolbar buttons light up under the pointer.
 - Options > SSH: "Default login" (user name for sessions and Quick Connect targets that have none), "Terminal type (TERM)" (xterm-256color, xterm, vt100, linux, ... or your own; shown in the status bar) and "Quick Connect history" (last 50 `user@host:port`, no passwords; Quick Connect shows them: click to fill, double-click to connect, x to remove).
 - Options > Keyboard: Backspace as Ctrl-H or 127, Home/End in rxvt style, function keys as Xterm R6, VT400, Linux, VT100+ or SCO. Defaults are unchanged.
+
+### 0.6.27 notes
+
+- Fixed: the "Open download page" link of the update notice (and other links) now opens the browser.
+- Session Properties has three tabs: General (name, host, user, KeePass password right under the user, key file, options in one column), SFTP, and Advanced (SSH protocol version, jump host, gateway, proxy, TERM type, keyboard, extra SSH options).
+- TERM type, Backspace, Home/End and function keys can be set for each host ("Default (global)" uses Options). Old sessions are not changed.
