@@ -17,7 +17,6 @@ VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\tabterm
 DefaultGroupName=tabterm
 SetupIconFile=..\assets\icon.ico
-UninstallDisplayIcon={app}\tabterm.exe
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
