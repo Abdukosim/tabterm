@@ -1902,9 +1902,23 @@ impl App {
             let button = egui::Button::new(text)
                 .frame(false)
                 .min_size(egui::vec2(size + 10.0, size + 8.0));
-            ui.add_enabled(enabled, button)
-                .on_hover_text(crate::lang::tr(tip))
-                .clicked()
+            let response = ui.add_enabled(enabled, button);
+            if enabled && response.hovered() {
+                // Flat buttons have no frame; show a soft highlight on hover.
+                let fill = ui.visuals().widgets.hovered.weak_bg_fill;
+                let alpha = if response.is_pointer_button_down_on() {
+                    90
+                } else {
+                    55
+                };
+                ui.painter().rect_filled(
+                    response.rect,
+                    4.0,
+                    Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), alpha),
+                );
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            response.on_hover_text(crate::lang::tr(tip)).clicked()
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
