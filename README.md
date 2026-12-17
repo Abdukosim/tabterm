@@ -374,3 +374,7 @@ a newer version.
 
 - Quick Connect: every target you connect to is also saved as a session in the **History** group, named by its host or IP (host, port and user only, never passwords). Options > SSH > Quick Connect history can switch this off.
 - Audit log (Options > Logging): one line for each start and exit, screen lock and unlock, KeePass lock and unlock, master password change, connection and disconnection, file transfer or change in SFTP (also with sudo), session added, changed or deleted, and settings export or import. File `audit.log` next to the settings file; its size is shown in the options, with Open folder and Clear. When it reaches the largest size (default 10 MB) it continues in a new file and keeps one older file. Passwords and keys are never written.
+
+### 0.6.29 notes
+
+- Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.

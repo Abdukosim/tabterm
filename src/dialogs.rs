@@ -121,6 +121,21 @@ impl Dialog {
 
 pub const MIN_PASSWORD: usize = 8;
 
+/// Width of the label column of the session form, so all fields line up.
+const LABEL_W: f32 = 130.0;
+
+/// A label in a fixed-width cell, for rows that are not in a grid.
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(LABEL_W, 20.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(LABEL_W, 20.0));
+            ui.label(crate::lang::tr(text));
+        },
+    );
+}
+
 /// A labelled drop-down that stores the key of the chosen option.
 fn choice_row(
     ui: &mut egui::Ui,
@@ -130,13 +145,13 @@ fn choice_row(
     options: &[(&str, &str)],
 ) {
     ui.horizontal(|ui| {
-        ui.label(crate::lang::tr(label));
+        field_label(ui, label);
         let shown = options
             .iter()
             .find(|(k, _)| *k == value.as_str())
             .map_or("Default (global)", |(_, n)| *n);
         egui::ComboBox::from_id_salt(salt)
-            .width(220.0)
+            .width(270.0)
             .selected_text(crate::lang::tr(shown))
             .show_ui(ui, |ui| {
                 for (k, n) in options {
@@ -193,13 +208,17 @@ impl App {
                         } else {
                             "New Session"
                         });
-                        let max_height = (ui.ctx().content_rect().height() - 190.0).max(300.0);
+                        let max_height = (ui.ctx().content_rect().height() - 190.0).clamp(300.0, 600.0);
+                        // The same height on every tab, so the window stays where it is.
+                        let fixed = draft.is_ssh();
                         egui::ScrollArea::vertical()
                             .max_height(max_height)
-                            .auto_shrink([false, true])
+                            .min_scrolled_height(if fixed { max_height } else { 0.0 })
+                            .auto_shrink([false, !fixed])
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                             .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(crate::lang::tr("Protocol"));
+                            field_label(ui, "Protocol");
                             let shown = if draft.is_ssh() {
                                 "SSH".to_string()
                             } else if draft.is_serial() {
@@ -213,7 +232,7 @@ impl App {
                                     .map_or(draft.protocol.clone(), |p| p.label().to_string())
                             };
                             egui::ComboBox::from_id_salt("session protocol")
-                                .width(200.0)
+                                .width(270.0)
                                 .selected_text(shown)
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut draft.protocol, String::new(), crate::lang::tr("SSH"));
@@ -259,7 +278,7 @@ let (ssh, serial, local) =
                             *tab = 0;
                         }
                         if tab_now == 0 {
-                        egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
+                        egui::Grid::new("edit").num_columns(2).min_col_width(LABEL_W).show(ui, |ui| {
                             for (label, value, hint, show) in [
                                 ("Name", &mut draft.name, "same as host", true),
                                 ("Group", &mut draft.folder, "e.g. Office/Linux", true),
@@ -327,11 +346,11 @@ let (ssh, serial, local) =
                             );
                             ui.add_space(4.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(crate::lang::tr("Key file"));
+                                    field_label(ui, "Key file");
                                     ui.add(
                                         egui::TextEdit::singleline(&mut draft.identity_file)
                                             .hint_text("OpenSSH private key")
-                                            .desired_width(300.0),
+                                            .desired_width(270.0),
                                     );
                                     if ui.button(crate::lang::tr("Browse…")).clicked() {
                                         browse_key = true;
@@ -362,13 +381,13 @@ let (ssh, serial, local) =
                             .collect();
                         if ssh && draft.gateway.is_empty() && !scripts.is_empty() {
                             ui.horizontal(|ui| {
-                                ui.label(crate::lang::tr("After login"));
+                                field_label(ui, "After login");
                                 let shown = scripts
                                     .iter()
                                     .find(|(id, _)| *id == draft.login_script)
                                     .map_or("Nothing", |(_, label)| label.as_str());
                                 egui::ComboBox::from_id_salt("session login script")
-                                    .width(200.0)
+                                    .width(270.0)
                                     .selected_text(shown)
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
@@ -448,7 +467,7 @@ let (ssh, serial, local) =
                                 ui.separator();
                                 ui.strong(crate::lang::tr("SFTP"));
                                 ui.horizontal(|ui| {
-                                    ui.label(crate::lang::tr("Server system"));
+                                    field_label(ui, "Server system");
                                     let shown = crate::config::SERVER_SYSTEMS
                                         .iter()
                                         .find(|(key, _, _)| *key == draft.server_os)
@@ -459,7 +478,7 @@ let (ssh, serial, local) =
                                         });
                                     egui::ComboBox::from_id_salt("server os")
                                         .selected_text(crate::lang::tr(shown))
-                                        .width(260.0)
+                                        .width(270.0)
                                         .show_ui(ui, |ui| {
                                             ui.selectable_value(
                                                 &mut draft.server_os,
@@ -492,11 +511,11 @@ let (ssh, serial, local) =
                                 });
                                 if draft.server_os == "custom" {
                                     ui.horizontal(|ui| {
-                                        ui.label("sftp-server");
+                                        field_label(ui, "sftp-server");
                                         ui.add(
                                             egui::TextEdit::singleline(&mut draft.sftp_server)
                                                 .hint_text("/usr/lib/openssh/sftp-server")
-                                                .desired_width(300.0),
+                                                .desired_width(270.0),
                                         );
                                     });
                                 } else if let Some((_, _, path)) = crate::config::SERVER_SYSTEMS
@@ -506,13 +525,14 @@ let (ssh, serial, local) =
                                     ui.weak(format!("sftp-server: {path}"));
                                 }
                                 ui.horizontal(|ui| {
-                                    ui.label(crate::lang::tr("Open SFTP"));
+                                    field_label(ui, "Open SFTP");
                                     let shown = match draft.sftp_mode.as_str() {
                                         "sudo" => "With sudo",
                                         "plain" => "Without sudo",
                                         _ => "Normal",
                                     };
                                     egui::ComboBox::from_id_salt("sftp mode")
+                                        .width(270.0)
                                         .selected_text(crate::lang::tr(shown))
                                         .show_ui(ui, |ui| {
                                             for (key, name) in [
@@ -541,8 +561,9 @@ let (ssh, serial, local) =
                         } else {
                         let _ = &folders;
                         ui.horizontal(|ui| {
-                            ui.label(crate::lang::tr("SSH protocol version"));
+                            field_label(ui, "SSH version");
                             egui::ComboBox::from_id_salt("ssh protocol version")
+                                .width(270.0)
                                 .selected_text("2")
                                 .show_ui(ui, |ui| {
                                     let _ = ui.selectable_label(true, "2");
@@ -558,7 +579,7 @@ let (ssh, serial, local) =
                         ui.add_space(4.0);
                         ui.strong(crate::lang::tr("Connection"));
                         ui.horizontal(|ui| {
-                            ui.label(crate::lang::tr("Jump host"));
+                            field_label(ui, "Jump host");
                             ui.add(
                                 egui::TextEdit::singleline(&mut draft.jump_host)
                                     .hint_text("user@bastion:22")
@@ -580,8 +601,9 @@ let (ssh, serial, local) =
                             .collect();
                         if ssh && (!gateways.is_empty() || !draft.gateway.is_empty()) {
                             ui.horizontal(|ui| {
-                                ui.label(crate::lang::tr("Through"));
+                                field_label(ui, "Through");
                                 egui::ComboBox::from_id_salt("through gateway")
+                                    .width(270.0)
                                     .selected_text(if draft.gateway.is_empty() {
                                         "Nothing (direct)"
                                     } else {
@@ -611,14 +633,14 @@ let (ssh, serial, local) =
                         }
                         if ssh {
                             ui.horizontal(|ui| {
-                                ui.label(crate::lang::tr("Proxy"));
+                                field_label(ui, "Proxy");
                                 let shown = if draft.proxy.is_empty() {
                                     "None"
                                 } else {
                                     draft.proxy.as_str()
                                 };
                                 egui::ComboBox::from_id_salt("session proxy")
-                                    .width(200.0)
+                                    .width(270.0)
                                     .selected_text(shown)
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
@@ -1811,56 +1833,63 @@ let (ssh, serial, local) =
                 .map(|e| describe(&e.title, &e.user, &e.group))
                 .unwrap_or_else(|| "Missing entry".into())
         };
-        egui::Grid::new("entry").num_columns(2).show(ui, |ui| {
-            ui.label(crate::lang::tr("Find"));
-            ui.add(
-                egui::TextEdit::singleline(search)
-                    .hint_text("narrows the list below")
-                    .desired_width(270.0),
-            );
-            ui.end_row();
-            ui.label(crate::lang::tr("Entry"));
-            egui::ComboBox::from_id_salt("keepass entry")
-                .width(270.0)
-                .truncate()
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut draft.keepass_entry,
-                        String::new(),
-                        crate::lang::tr("None"),
-                    );
-                    let wanted = search.to_lowercase();
-                    for entry in &entries {
-                        let text = describe(&entry.title, &entry.user, &entry.group);
-                        if text.to_lowercase().contains(&wanted)
-                            && ui
-                                .selectable_value(&mut draft.keepass_entry, entry.id.clone(), text)
-                                .clicked()
-                            && draft.user.is_empty()
-                        {
-                            draft.user.clone_from(&entry.user);
+        egui::Grid::new("entry")
+            .num_columns(2)
+            .min_col_width(LABEL_W)
+            .show(ui, |ui| {
+                ui.label(crate::lang::tr("Find"));
+                ui.add(
+                    egui::TextEdit::singleline(search)
+                        .hint_text("narrows the list below")
+                        .desired_width(270.0),
+                );
+                ui.end_row();
+                ui.label(crate::lang::tr("Entry"));
+                egui::ComboBox::from_id_salt("keepass entry")
+                    .width(270.0)
+                    .truncate()
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut draft.keepass_entry,
+                            String::new(),
+                            crate::lang::tr("None"),
+                        );
+                        let wanted = search.to_lowercase();
+                        for entry in &entries {
+                            let text = describe(&entry.title, &entry.user, &entry.group);
+                            if text.to_lowercase().contains(&wanted)
+                                && ui
+                                    .selectable_value(
+                                        &mut draft.keepass_entry,
+                                        entry.id.clone(),
+                                        text,
+                                    )
+                                    .clicked()
+                                && draft.user.is_empty()
+                            {
+                                draft.user.clone_from(&entry.user);
+                            }
                         }
-                    }
-                });
-            ui.end_row();
-            ui.label(crate::lang::tr("Password"));
-            let hint = if !writable {
-                "read only database"
-            } else if draft.keepass_entry.is_empty() {
-                "type to save it"
-            } else {
-                "leave empty to keep it"
-            };
-            ui.add_enabled(
-                writable,
-                egui::TextEdit::singleline(&mut **new_password)
-                    .password(true)
-                    .hint_text(hint)
-                    .desired_width(270.0),
-            );
-            ui.end_row();
-        });
+                    });
+                ui.end_row();
+                ui.label(crate::lang::tr("Password"));
+                let hint = if !writable {
+                    "read only database"
+                } else if draft.keepass_entry.is_empty() {
+                    "type to save it"
+                } else {
+                    "leave empty to keep it"
+                };
+                ui.add_enabled(
+                    writable,
+                    egui::TextEdit::singleline(&mut **new_password)
+                        .password(true)
+                        .hint_text(hint)
+                        .desired_width(270.0),
+                );
+                ui.end_row();
+            });
         if !writable {
             ui.weak(crate::lang::tr(
                 "KDBX 3: entries can be used. To save here, change the format to KDBX 4.",
