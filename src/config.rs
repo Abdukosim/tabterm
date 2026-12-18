@@ -74,6 +74,8 @@ pub struct Session {
     pub key_backspace: String,
     pub key_home_end: String,
     pub key_function: String,
+    /// Colours of this session's tabs; empty fields come from its group.
+    pub style: TabStyle,
     /// Set when connecting: seconds between keep-alive probes (0 = off).
     #[serde(skip)]
     pub keepalive: u32,
@@ -200,8 +202,51 @@ impl Default for Session {
             key_backspace: String::new(),
             key_home_end: String::new(),
             key_function: String::new(),
+            style: TabStyle::default(),
             keepalive: 0,
             proxy_command: String::new(),
+        }
+    }
+}
+
+/// The colours of a session or a group: so that tabs of different servers
+/// cannot be mistaken for each other. An empty field is inherited: from the
+/// group of the session, then from the parent group, then from the Options.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TabStyle {
+    /// Name of a terminal colour scheme.
+    pub theme: String,
+    /// Background of the terminal, `#rrggbb`: it replaces the theme's.
+    pub background: String,
+    /// Colour of the tab, `#rrggbb`.
+    pub tab: String,
+}
+
+impl TabStyle {
+    pub fn is_empty(&self) -> bool {
+        self.theme.is_empty() && self.background.is_empty() && self.tab.is_empty()
+    }
+
+    /// This style, with its empty fields taken from `base`. A theme chosen
+    /// here is not given the background of `base`.
+    pub fn or(&self, base: &TabStyle) -> TabStyle {
+        let pick = |own: &String, other: &String| {
+            if own.is_empty() {
+                other.clone()
+            } else {
+                own.clone()
+            }
+        };
+        TabStyle {
+            theme: pick(&self.theme, &base.theme),
+            // A theme chosen here comes with its own background.
+            background: if self.theme.is_empty() {
+                pick(&self.background, &base.background)
+            } else {
+                self.background.clone()
+            },
+            tab: pick(&self.tab, &base.tab),
         }
     }
 }
@@ -217,6 +262,8 @@ pub struct Store {
     pub sessions: Vec<Session>,
     /// Folder path to icon character.
     pub icons: BTreeMap<String, String>,
+    /// Folder path to the colours its sessions inherit.
+    pub group_styles: BTreeMap<String, TabStyle>,
 }
 
 /// The sessions file as found on disk.
@@ -298,6 +345,33 @@ impl Store {
         write_atomic(path, &text)
     }
 
+    /// The colours a group gives its sessions: its own, then its parents'.
+    pub fn group_style(&self, folder: &str) -> TabStyle {
+        let mut style = TabStyle::default();
+        let mut path = folder;
+        while !path.is_empty() {
+            if let Some(own) = self.group_styles.get(path) {
+                style = style.or(own);
+            }
+            path = path.rsplit_once('/').map_or("", |(up, _)| up);
+        }
+        style
+    }
+
+    /// The colours of a session's tabs, with what its groups give it.
+    pub fn style_of(&self, session: &Session) -> TabStyle {
+        session.style.or(&self.group_style(&session.folder))
+    }
+
+    /// Sets the colours of a group; an empty style removes them.
+    pub fn set_group_style(&mut self, folder: &str, style: TabStyle) {
+        if style.is_empty() {
+            self.group_styles.remove(folder);
+        } else {
+            self.group_styles.insert(folder.to_string(), style);
+        }
+    }
+
     /// Every folder that exists, including parents of nested ones.
     pub fn all_folders(&self) -> Vec<String> {
         let mut out = std::collections::BTreeSet::new();
@@ -344,6 +418,10 @@ impl Store {
             .into_iter()
             .map(|(path, icon)| (moved(&path).unwrap_or(path), icon))
             .collect();
+        self.group_styles = std::mem::take(&mut self.group_styles)
+            .into_iter()
+            .map(|(path, style)| (moved(&path).unwrap_or(path), style))
+            .collect();
         self.folders.sort();
         self.folders.dedup();
     }
@@ -375,6 +453,8 @@ impl Store {
             .retain(|f| f != folder && !f.starts_with(&prefix));
         self.icons
             .retain(|f, _| f != folder && !f.starts_with(&prefix));
+        self.group_styles
+            .retain(|f, _| f != folder && !f.starts_with(&prefix));
     }
 }
 
@@ -402,6 +482,36 @@ mod tests {
         assert_eq!(store.sessions[0].folder, "z/b");
         assert_eq!(store.sessions[1].folder, "ab");
         assert!(store.icons.contains_key("z/b"));
+    }
+
+    #[test]
+    fn styles_are_inherited_from_groups() {
+        let style = |theme: &str, tab: &str| TabStyle {
+            theme: theme.into(),
+            tab: tab.into(),
+            ..Default::default()
+        };
+        let mut store = Store {
+            group_styles: [
+                ("prod".to_string(), style("Monokai", "#ff0000")),
+                ("prod/db".to_string(), style("", "#00ff00")),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut s = session("prod/db");
+        assert_eq!(store.style_of(&s), style("Monokai", "#00ff00"));
+        s.style.theme = "Nord".into();
+        assert_eq!(store.style_of(&s), style("Nord", "#00ff00"));
+        store.group_styles.get_mut("prod").unwrap().background = "#200000".into();
+        assert_eq!(store.style_of(&s).background, "");
+        s.style.theme.clear();
+        assert_eq!(store.style_of(&s).background, "#200000");
+        assert_eq!(store.style_of(&session("test")), TabStyle::default());
+        store.rename_folder("prod", "live");
+        assert_eq!(store.group_style("live/db").theme, "Monokai");
+        store.remove_folder("live");
+        assert!(store.group_styles.is_empty());
     }
 
     #[test]

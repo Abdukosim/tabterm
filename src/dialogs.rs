@@ -79,6 +79,13 @@ pub enum Dialog {
         tab: u64,
         text: String,
     },
+    /// The colours of a tab, a session or a group.
+    Color {
+        target: crate::app::ColorTarget,
+        style: crate::config::TabStyle,
+        /// What the groups give when a field is empty.
+        inherited: crate::config::TabStyle,
+    },
     /// A new name for a tab.
     Rename {
         tab: u64,
@@ -188,6 +195,8 @@ impl App {
                     930.0
                 } else if matches!(dialog, Dialog::Edit { .. }) {
                     720.0
+                } else if matches!(dialog, Dialog::Color { .. }) {
+                    540.0
                 } else {
                     390.0
                 });
@@ -261,23 +270,44 @@ impl App {
 let (ssh, serial, local) =
                             (draft.is_ssh(), draft.is_serial(), draft.is_local());
                         let mut browse_key = false;
-                        let tab_now = if ssh { *tab } else { 0 };
-                        if ssh {
-                            ui.horizontal(|ui| {
-                                for (i, name) in ["General", "SFTP", "Advanced"].iter().enumerate() {
-                                    if ui
-                                        .selectable_label(*tab == i as u8, crate::lang::tr(name))
-                                        .clicked()
-                                    {
-                                        *tab = i as u8;
-                                    }
-                                }
-                            });
-                            ui.separator();
-                        } else {
+                        // Other protocols have no SFTP and Advanced pages.
+                        if !ssh && (*tab == 1 || *tab == 2) {
                             *tab = 0;
                         }
-                        if tab_now == 0 {
+                        let tab_now = *tab;
+                        let pages: &[(u8, &str)] = if ssh {
+                            &[(0, "General"), (1, "SFTP"), (2, "Advanced"), (3, "Colors")]
+                        } else {
+                            &[(0, "General"), (3, "Colors")]
+                        };
+                        ui.horizontal(|ui| {
+                            for (i, name) in pages {
+                                if ui
+                                    .selectable_label(*tab == *i, crate::lang::tr(name))
+                                    .clicked()
+                                {
+                                    *tab = *i;
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if tab_now == 3 {
+                            let inherited = self.store.group_style(&normalize_folder(&draft.folder));
+                            ui.label(crate::lang::tr(
+                                "Own colors for this host, so that its tabs are not mistaken for another server's.",
+                            ));
+                            ui.add_space(4.0);
+                            crate::tabcolor::editor(
+                                ui,
+                                "session",
+                                &mut draft.style,
+                                &inherited,
+                                &self.settings.scheme,
+                            );
+                            if ui.button(crate::lang::tr("Reset")).clicked() {
+                                draft.style = crate::config::TabStyle::default();
+                            }
+                        } else if tab_now == 0 {
                         egui::Grid::new("edit").num_columns(2).min_col_width(LABEL_W).show(ui, |ui| {
                             for (label, value, hint, show) in [
                                 ("Name", &mut draft.name, "same as host", true),
@@ -783,6 +813,8 @@ let (ssh, serial, local) =
                                                 );
                                                 match *index {
                                                     Some(i) if i < self.store.sessions.len() => {
+                                                        let old = self.store.sessions[i].clone();
+                                                        self.session_changed(&old, &s);
                                                         self.store.sessions[i] = s
                                                     }
                                                     _ => self.store.sessions.push(s),
@@ -1082,6 +1114,55 @@ let (ssh, serial, local) =
                             if ui.button(crate::lang::tr("Cancel")).clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Color {
+                        target,
+                        style,
+                        inherited,
+                    } => {
+                        let what = match target {
+                            crate::app::ColorTarget::Group(folder) => {
+                                format!("{}: {folder}", crate::lang::tr("Group"))
+                            }
+                            crate::app::ColorTarget::Session(i) => self
+                                .store
+                                .sessions
+                                .get(*i)
+                                .map(|s| s.name.clone())
+                                .unwrap_or_default(),
+                            crate::app::ColorTarget::Tab(id) => self
+                                .tabs
+                                .iter()
+                                .find(|t| t.id == *id)
+                                .map(|t| t.session.name.clone())
+                                .unwrap_or_default(),
+                        };
+                        ui.heading(crate::lang::tr("Set Color"));
+                        ui.label(what);
+                        ui.add_space(4.0);
+                        crate::tabcolor::editor(ui, "dialog", style, inherited, &self.settings.scheme);
+                        ui.add_space(4.0);
+                        ui.weak(crate::lang::tr(match target {
+                            crate::app::ColorTarget::Group(_) => {
+                                "Sessions of the group take these colors unless they have their own."
+                            }
+                            _ => "Saved with the session: its tabs get these colors every time.",
+                        }));
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button(crate::lang::tr("OK")).clicked() {
+                                let target = target.clone();
+                                let style = style.clone();
+                                self.set_style(&target, style);
+                                keep = false;
+                            }
+                            if ui.button(crate::lang::tr("Reset")).clicked() {
+                                *style = crate::config::TabStyle::default();
+                            }
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
                             }
                         });

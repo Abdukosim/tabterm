@@ -225,6 +225,18 @@ Groups in the Session Manager have a coloured icon: choose the symbol and the co
 
 Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
 
+## Tab colors and groups
+
+So that two servers are never mistaken for each other, each session can have its own colors. Right-click a tab (or the terminal, or a session or group in the Session Manager) and choose **Set Color…**:
+
+- **Theme**: the terminal color scheme for this session.
+- **Background**: a background color of its own, over the theme's.
+- **Tab color**: the color of the tab. Without one, the tab takes the background color, or the background of the chosen theme.
+
+Colors are saved with the session, so its tabs open in them every time. They can also be set in Session Properties > Colors. A group (Session Manager) can have colors too: its sessions take them unless they have their own, and subgroups take them from their parent.
+
+Right-click a tab and tick **Group Tabs** to show tabs together under the group of their session. Click a group's heading to fold or unfold its tabs; its right-click menu sets the group's color or closes its tabs.
+
 ## Lock
 
 The idle time is set with a slider in *Options > Lock*. Shortcuts can be changed in *Options > Keyboard*.
@@ -378,6 +390,11 @@ a newer version.
 ### 0.6.29 notes
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
+
+### 0.6.31 notes
+
+- Tab colors: Set Color… in the tab menu, the terminal menu and the Session Manager gives a session (or a whole group) its own theme, background and tab color. Session Properties has a new Colors page. Colors are saved and come back each time the session opens.
+- Group Tabs (tab menu): tabs are shown under the group of their session, with the group's color; a group can be folded.
 
 ### 0.6.30 notes
 

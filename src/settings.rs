@@ -187,6 +187,8 @@ pub struct Settings {
     pub font: String,
     pub font_size: f32,
     pub scheme: String,
+    /// Tabs are shown together by the group of their session.
+    pub group_tabs: bool,
     /// Interface language: `en`, `uz`, or the name of a file in the lang folder.
     pub language: String,
     /// Windows: minimizing hides the window in the tray.
@@ -282,6 +284,7 @@ impl Default for Settings {
             font: String::new(),
             font_size: 14.0,
             scheme: "Dark".into(),
+            group_tabs: false,
             language: "en".into(),
             tray_minimize: false,
             tray_close: false,

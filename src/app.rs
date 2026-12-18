@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, Key, Modifiers, Sense, ViewportCommand};
 use zeroize::Zeroizing;
 
-use crate::config::{Loaded, Session, Store};
+use crate::config::{Loaded, Session, Store, TabStyle};
 use crate::dialogs::Dialog;
 use crate::fonts::SystemFonts;
 use crate::keybind;
@@ -335,11 +335,31 @@ pub enum Action {
     SessionSettings(u64),
     /// Shows what the active tab printed while connecting.
     ShowLog(u64),
+    /// Asks for the colours of a tab, a session or a group.
+    SetColor(ColorTarget),
+    /// Shows the tabs side by side by the group of their session.
+    GroupTabs(bool),
     Disconnect,
     Options(Page),
     LockKeePass,
     About,
     Quit,
+}
+
+/// An entry of the tab bar.
+enum TabItem {
+    Tab(usize),
+    /// The heading of a group: its folder and how many tabs it has.
+    Group(String, usize),
+}
+
+/// What a "Set Color" dialog changes.
+#[derive(Clone, Debug)]
+pub enum ColorTarget {
+    /// The session of an open tab (saved into it when it is a saved session).
+    Tab(u64),
+    Session(usize),
+    Group(String),
 }
 
 struct Locked {
@@ -409,6 +429,8 @@ pub struct App {
     tray: Option<crate::tray::Tray>,
     /// "Quit" of the tray menu was chosen: the window really closes.
     quit_from_tray: bool,
+    /// Groups folded in the tab bar.
+    pub folded_groups: BTreeSet<String>,
 }
 
 impl App {
@@ -460,6 +482,7 @@ impl App {
             quit_confirmed: false,
             tray: None,
             quit_from_tray: false,
+            folded_groups: BTreeSet::new(),
             path,
         };
         app.reload_plugins();
@@ -1494,11 +1517,7 @@ impl App {
             Action::SessionSettings(id) => {
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
                     let session = tab.session.clone();
-                    let index = self
-                        .store
-                        .sessions
-                        .iter()
-                        .position(|s| s.name == session.name && s.host == session.host);
+                    let index = self.saved_index(&session);
                     self.dialog = Some(match index {
                         Some(i) => Dialog::edit(Some(i), self.store.sessions[i].clone()),
                         // Not a saved session (Quick Connect): offer to save it.
@@ -1655,6 +1674,43 @@ impl App {
                         self.close_tab(id);
                     }
                 }
+            }
+            Action::SetColor(target) => {
+                let found = match &target {
+                    ColorTarget::Tab(id) => self.tabs.iter().find(|t| t.id == *id).map(|t| {
+                        (
+                            t.session.style.clone(),
+                            self.store.group_style(&t.session.folder),
+                        )
+                    }),
+                    ColorTarget::Session(i) => self
+                        .store
+                        .sessions
+                        .get(*i)
+                        .map(|s| (s.style.clone(), self.store.group_style(&s.folder))),
+                    ColorTarget::Group(folder) => {
+                        let parent = folder.rsplit_once('/').map_or("", |(up, _)| up);
+                        Some((
+                            self.store
+                                .group_styles
+                                .get(folder)
+                                .cloned()
+                                .unwrap_or_default(),
+                            self.store.group_style(parent),
+                        ))
+                    }
+                };
+                if let Some((style, inherited)) = found {
+                    self.dialog = Some(Dialog::Color {
+                        target,
+                        style,
+                        inherited,
+                    });
+                }
+            }
+            Action::GroupTabs(on) => {
+                self.settings.group_tabs = on;
+                self.save_settings();
             }
             Action::ShowLog(id) => {
                 let found = self.tabs.iter().find(|t| t.id == id).map(|t| {
@@ -2309,6 +2365,98 @@ impl App {
             .collect()
     }
 
+    /// What the tab bar shows, in order: the tabs, and with "Group Tabs" a
+    /// heading for each group before its tabs. A folded group hides its tabs,
+    /// except the one in use.
+    fn tab_items(&self) -> Vec<TabItem> {
+        if !self.settings.group_tabs {
+            return (0..self.tabs.len()).map(TabItem::Tab).collect();
+        }
+        let mut items: Vec<TabItem> = (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].session.folder.is_empty())
+            .map(TabItem::Tab)
+            .collect();
+        let mut groups: Vec<&str> = Vec::new();
+        for tab in &self.tabs {
+            let folder = tab.session.folder.as_str();
+            if !folder.is_empty() && !groups.contains(&folder) {
+                groups.push(folder);
+            }
+        }
+        for folder in groups {
+            let members: Vec<usize> = (0..self.tabs.len())
+                .filter(|&i| self.tabs[i].session.folder == folder)
+                .collect();
+            items.push(TabItem::Group(folder.to_string(), members.len()));
+            let folded = self.folded_groups.contains(folder);
+            items.extend(
+                members
+                    .into_iter()
+                    .filter(|&i| !folded || i == self.active)
+                    .map(TabItem::Tab),
+            );
+        }
+        items
+    }
+
+    /// The saved session a tab was opened from.
+    fn saved_index(&self, session: &Session) -> Option<usize> {
+        self.store
+            .sessions
+            .iter()
+            .position(|s| s.name == session.name && s.host == session.host)
+    }
+
+    /// Gives new colours to a tab's session (or a saved session) and to every
+    /// open tab of it. Saved sessions keep them.
+    pub fn set_style(&mut self, target: &ColorTarget, style: TabStyle) {
+        let key = match target {
+            ColorTarget::Tab(id) => self
+                .tabs
+                .iter()
+                .find(|t| t.id == *id)
+                .map(|t| (t.session.name.clone(), t.session.host.clone())),
+            ColorTarget::Session(i) => self
+                .store
+                .sessions
+                .get(*i)
+                .map(|s| (s.name.clone(), s.host.clone())),
+            ColorTarget::Group(folder) => {
+                self.store.set_group_style(folder, style);
+                self.save();
+                return;
+            }
+        };
+        let Some((name, host)) = key else {
+            return;
+        };
+        for tab in &mut self.tabs {
+            if tab.session.name == name && tab.session.host == host {
+                tab.session.style = style.clone();
+            }
+        }
+        if let Some(saved) = self
+            .store
+            .sessions
+            .iter_mut()
+            .find(|s| s.name == name && s.host == host)
+        {
+            saved.style = style;
+            self.save();
+        }
+    }
+
+    /// After a session was changed in its properties, its open tabs take the
+    /// new colours and group.
+    pub fn session_changed(&mut self, old: &Session, new: &Session) {
+        for tab in &mut self.tabs {
+            if tab.session.name == old.name && tab.session.host == old.host {
+                tab.session.style = new.style.clone();
+                tab.session.folder = new.folder.clone();
+            }
+        }
+    }
+
     /// Groups as submenus and the sessions in them as entries.
     fn quick_menu(
         &self,
@@ -2425,6 +2573,13 @@ impl App {
         }
 
         let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        let colors: Vec<Option<Color32>> = self
+            .tabs
+            .iter()
+            .map(|t| crate::tabcolor::tab_color(&self.store.style_of(&t.session)))
+            .collect();
+        let items = self.tab_items();
+        let group_tabs = self.settings.group_tabs;
         let mut area = egui::ScrollArea::horizontal()
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if let Some(x) = jump {
@@ -2443,8 +2598,78 @@ impl App {
                     sw: 0,
                     se: 0,
                 };
-                for (i, tab) in self.tabs.iter().enumerate() {
+                for item in &items {
+                    let i = match item {
+                        TabItem::Tab(i) => *i,
+                        TabItem::Group(folder, count) => {
+                            let folded = self.folded_groups.contains(folder);
+                            let color = crate::tabcolor::tab_color(&self.store.group_style(folder));
+                            let name = folder.rsplit('/').next().unwrap_or(folder);
+                            let arrow = if folded { "▶" } else { "▼" };
+                            let fg = color.map_or(visuals.text_color(), crate::tabcolor::text_on);
+                            let chip = ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("{arrow} {name} ({count})"))
+                                            .size(11.5)
+                                            .color(fg),
+                                    )
+                                    .fill(color.unwrap_or(visuals.widgets.inactive.weak_bg_fill))
+                                    .corner_radius(8),
+                                )
+                                .on_hover_text(format!(
+                                    "{folder}\n{}",
+                                    crate::lang::tr("Click to fold or unfold the group")
+                                ));
+                            if chip.clicked() {
+                                if folded {
+                                    self.folded_groups.remove(folder);
+                                } else {
+                                    self.folded_groups.insert(folder.clone());
+                                }
+                            }
+                            let members: Vec<u64> = self
+                                .tabs
+                                .iter()
+                                .filter(|t| t.session.folder == *folder)
+                                .map(|t| t.id)
+                                .collect();
+                            chip.context_menu(|ui| {
+                                if crate::iconset::button(ui, "Set Color", "Set Group Color…", true)
+                                    .clicked()
+                                {
+                                    actions
+                                        .push(Action::SetColor(ColorTarget::Group(folder.clone())));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(crate::lang::tr("Close Tabs of the Group"))
+                                    .clicked()
+                                {
+                                    actions.push(Action::CloseTabs(members.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button(crate::lang::tr("Do Not Group Tabs")).clicked() {
+                                    actions.push(Action::GroupTabs(false));
+                                    ui.close();
+                                }
+                            });
+                            continue;
+                        }
+                    };
+                    let tab = &self.tabs[i];
                     let current = i == self.active;
+                    let color = colors[i];
+                    // A coloured tab keeps its colour; the ones in the
+                    // background are a little paler.
+                    let rest_fill = color.map(|c| {
+                        if current {
+                            c
+                        } else {
+                            c.lerp_to_gamma(visuals.faint_bg_color, 0.35)
+                        }
+                    });
                     // Painted under the tab once its size and hover are known.
                     let back = ui.painter().add(egui::Shape::Noop);
                     let frame = egui::Frame::new()
@@ -2456,7 +2681,12 @@ impl App {
                             ui.painter()
                                 .circle_filled(dot.center(), 3.5, tab.status().0);
                             let mut text = egui::RichText::new(shorten(&labels[i], 24));
-                            if current {
+                            if let Some(fill) = rest_fill {
+                                text = text.color(crate::tabcolor::text_on(fill));
+                                if current {
+                                    text = text.strong();
+                                }
+                            } else if current {
                                 text = text.strong();
                             } else {
                                 text = text.color(visuals.weak_text_color());
@@ -2480,7 +2710,13 @@ impl App {
                         .is_some_and(|p| rect.contains(p));
                     // The current tab shares the colour of the terminal's frame;
                     // the others sink into the bar and light up under the mouse.
-                    let fill = if current {
+                    let fill = if let Some(fill) = rest_fill {
+                        if hovered && !current {
+                            color.unwrap_or(fill)
+                        } else {
+                            fill
+                        }
+                    } else if current {
                         visuals.panel_fill
                     } else if hovered {
                         visuals.widgets.hovered.weak_bg_fill
@@ -2564,6 +2800,30 @@ impl App {
                         }
                         if ui.button(crate::lang::tr("Connection Log…")).clicked() {
                             actions.push(Action::ShowLog(tab.id));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if crate::iconset::button(ui, "Set Color", "Set Color…", true).clicked() {
+                            actions.push(Action::SetColor(ColorTarget::Tab(tab.id)));
+                            ui.close();
+                        }
+                        if !tab.session.folder.is_empty()
+                            && ui.button(crate::lang::tr("Set Group Color…")).clicked()
+                        {
+                            actions.push(Action::SetColor(ColorTarget::Group(
+                                tab.session.folder.clone(),
+                            )));
+                            ui.close();
+                        }
+                        let mut grouped = group_tabs;
+                        if ui
+                            .checkbox(&mut grouped, crate::lang::tr("Group Tabs"))
+                            .on_hover_text(crate::lang::tr(
+                                "Show tabs together under the group of their session",
+                            ))
+                            .clicked()
+                        {
+                            actions.push(Action::GroupTabs(grouped));
                             ui.close();
                         }
                     });
@@ -2706,7 +2966,13 @@ impl App {
     fn central(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let blocked = self.dialog.is_some();
         let grab = !blocked && std::mem::take(&mut self.focus_terminal);
-        let mut scheme = theme::find(&self.settings.scheme).clone();
+        // Each tab may have colours of its own (its session's or its group's).
+        let style = self
+            .tabs
+            .get(self.active)
+            .map(|t| self.store.style_of(&t.session))
+            .unwrap_or_default();
+        let mut scheme = crate::tabcolor::scheme(&style, &self.settings.scheme);
         scheme.background = scheme
             .background
             .gamma_multiply(f32::from(self.settings.terminal_opacity.clamp(20, 100)) / 100.0);
@@ -2796,6 +3062,7 @@ impl App {
             }
             Some(view::Menu::Reconnect) => actions.push(Action::Reconnect),
             Some(view::Menu::Log) => actions.push(Action::ShowLog(id)),
+            Some(view::Menu::Color) => actions.push(Action::SetColor(ColorTarget::Tab(id))),
             None => {}
         }
     }
