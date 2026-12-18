@@ -274,11 +274,6 @@ pub struct Settings {
     pub ui_font_size: f32,
     /// Size of the text in the Session Manager.
     pub list_font_size: f32,
-    /// The X server for sessions that forward X11 (Windows).
-    pub x11: crate::xserver::XSettings,
-    /// Default plugins already put in place and switched on once; the user
-    /// may switch them off or remove them afterwards.
-    pub default_plugins_done: Vec<String>,
 }
 
 impl Default for Settings {
@@ -334,8 +329,6 @@ impl Default for Settings {
             terminal_opacity: 100,
             ui_font_size: 13.0,
             list_font_size: 13.0,
-            x11: Default::default(),
-            default_plugins_done: Vec::new(),
         }
     }
 }

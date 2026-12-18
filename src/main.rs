@@ -37,7 +37,6 @@ mod tray;
 mod update;
 mod vault;
 mod view;
-mod xserver;
 
 fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some(proxy::HELPER_FLAG) {

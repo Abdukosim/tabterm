@@ -11,9 +11,8 @@ use crate::serial::SerialLine;
 use crate::sessionlog::{LogConfig, Logger};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
-use alacritty_terminal::term::cell::Cell;
-use alacritty_terminal::term::{Config, TermMode};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::Config;
 use alacritty_terminal::vte::ansi::Processor;
 use anyhow::{Result, anyhow};
 use eframe::egui;
@@ -62,18 +61,6 @@ impl EventListener for Listener {
     }
 }
 
-/// The screen and scrollback of an earlier connection, kept on a reconnect.
-pub struct History(Grid<Cell>);
-
-impl History {
-    fn size(&self) -> Size {
-        Size {
-            cols: self.0.columns(),
-            rows: self.0.screen_lines(),
-        }
-    }
-}
-
 pub struct Terminal {
     term: Arc<Mutex<Term<Listener>>>,
     input: Sender<Vec<u8>>,
@@ -104,14 +91,12 @@ impl Terminal {
         envs: &[(String, String)],
         scrollback: usize,
         log: Option<LogConfig>,
-        history: Option<History>,
         ctx: egui::Context,
     ) -> Result<Self> {
-        Self::spawn_script(program, args, envs, scrollback, log, None, history, ctx)
+        Self::spawn_script(program, args, envs, scrollback, log, None, ctx)
     }
 
     /// Like `spawn`, and answers the prompts of `script` as they appear.
-    #[allow(clippy::too_many_arguments)]
     pub fn spawn_script(
         program: &str,
         args: &[String],
@@ -119,12 +104,9 @@ impl Terminal {
         scrollback: usize,
         log: Option<LogConfig>,
         script: Option<LoginScript>,
-        history: Option<History>,
         ctx: egui::Context,
     ) -> Result<Self> {
-        let size = history
-            .as_ref()
-            .map_or(Size { cols: 80, rows: 24 }, History::size);
+        let size = Size { cols: 80, rows: 24 };
         let pair = native_pty_system().openpty(size.pty())?;
         let mut command = CommandBuilder::new(program);
         command.args(args);
@@ -156,7 +138,6 @@ impl Terminal {
             scrollback,
             log,
             script,
-            history,
             ctx.clone(),
         );
 
@@ -181,14 +162,11 @@ impl Terminal {
         line: &SerialLine,
         scrollback: usize,
         log: Option<LogConfig>,
-        history: Option<History>,
         ctx: egui::Context,
     ) -> Result<Self> {
         let port = line.open()?;
         let reader = port.try_clone()?;
-        let size = history
-            .as_ref()
-            .map_or(Size { cols: 80, rows: 24 }, History::size);
+        let size = Size { cols: 80, rows: 24 };
         let exit = Arc::new(Mutex::new(None));
         Ok(Self::assemble(
             Box::new(reader),
@@ -200,7 +178,6 @@ impl Terminal {
             scrollback,
             log,
             None,
-            history,
             ctx,
         ))
     }
@@ -216,7 +193,6 @@ impl Terminal {
         scrollback: usize,
         log: Option<LogConfig>,
         mut script: Option<LoginScript>,
-        history: Option<History>,
         ctx: egui::Context,
     ) -> Self {
         // Writing on its own thread keeps a large paste from freezing the UI.
@@ -236,11 +212,11 @@ impl Terminal {
             scrolling_history: scrollback,
             ..Default::default()
         };
-        let mut screen = Term::new(config, &size, Listener(input.clone()));
-        if let Some(history) = history {
-            restore(&mut screen, history, scrollback);
-        }
-        let term = Arc::new(Mutex::new(screen));
+        let term = Arc::new(Mutex::new(Term::new(
+            config,
+            &size,
+            Listener(input.clone()),
+        )));
 
         let stop = Arc::new(AtomicBool::new(false));
         let serial = master.is_none();
@@ -366,18 +342,6 @@ impl Terminal {
         }
     }
 
-    /// The screen and scrollback, for the next connection of this tab to
-    /// show above its own output. Leaves this terminal on its main screen.
-    pub fn take_history(&self) -> History {
-        let mut term = self.screen();
-        if term.mode().contains(TermMode::ALT_SCREEN) {
-            // A full-screen program (vim, mc, top) was open: keep what was
-            // under it, which is where the scrollback is.
-            term.swap_alt();
-        }
-        History(term.grid().clone())
-    }
-
     /// What the connection printed so far, for the connection log.
     pub fn connection_log(&self) -> String {
         lock(&self.conn).text()
@@ -479,31 +443,6 @@ impl Terminal {
             let _ = killer.kill();
         }
     }
-}
-
-/// Puts an earlier connection's lines into a new screen, with a line that
-/// marks where the new connection starts.
-fn restore(term: &mut Term<Listener>, history: History, scrollback: usize) {
-    let mut grid = history.0;
-    grid.update_history(scrollback);
-    grid.scroll_display(Scroll::Bottom);
-    // Drop the colours and character set the old connection left set.
-    let point = grid.cursor.point;
-    grid.cursor = Default::default();
-    grid.cursor.point = point;
-    grid.saved_cursor = grid.cursor.clone();
-    let mut text = String::new();
-    if point.column.0 > 0 {
-        text.push_str("\r\n");
-    }
-    let time = chrono::Local::now().format("%H:%M:%S");
-    text.push_str(&format!(
-        "\x1b[2m──── {} {time} ────\x1b[0m\r\n\x1b[J",
-        crate::lang::tr("reconnected")
-    ));
-    *term.grid_mut() = grid;
-    let mut parser: Processor = Processor::new();
-    parser.advance(term, text.as_bytes());
 }
 
 impl Drop for Terminal {

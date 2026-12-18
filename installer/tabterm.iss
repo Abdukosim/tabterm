@@ -40,8 +40,6 @@ Source: "..\target\release\tabterm.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
-; VcXsrv, when CI could fetch it (see build.yml).
-Source: "..\xserver\*"; DestDir: "{app}\xserver"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\tabterm"; Filename: "{app}\tabterm.exe"
