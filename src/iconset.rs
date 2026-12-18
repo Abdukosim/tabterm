@@ -297,6 +297,14 @@ const ENTRIES: &[Entry] = &[
             r##"<path d="M1.5 4a1 1 0 0 1 1-1h3.2l1.3 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="url(#blue)" stroke="#245fa8" stroke-width=".8"/><path d="M5.5 9h5M8.8 7.2L10.5 9 8.8 10.8" stroke="#fff" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"##,
         ),
     },
+    Entry {
+        key: "Set Color",
+        line: r##"<path d="M8 2a6 6 0 1 0 0 12c1 0 1.3-.8.9-1.5-.5-.9 0-1.8 1-1.8H11a3 3 0 0 0 3-3C14 4.6 11.3 2 8 2z"/><circle cx="5" cy="7" r=".8"/><circle cx="7.5" cy="4.8" r=".8"/><circle cx="10.5" cy="5.5" r=".8"/>"##,
+        tango: tango!("preferences-desktop-theme"),
+        glossy: Some(
+            r##"<path d="M8 1.5a6.5 6.5 0 1 0 0 13c1.1 0 1.4-.9 1-1.6-.5-.9 0-1.9 1.1-1.9h1.2a3.2 3.2 0 0 0 3.2-3.2C14.5 4.3 11.6 1.5 8 1.5z" fill="url(#amber)" stroke="#b27208" stroke-width=".8"/><circle cx="4.8" cy="7.2" r="1.1" fill="#e04b4b"/><circle cx="7.4" cy="4.6" r="1.1" fill="#3b82f6"/><circle cx="10.6" cy="5.4" r="1.1" fill="#3fb950"/>"##,
+        ),
+    },
 ];
 
 /// The keys of all menu entries that have an icon.

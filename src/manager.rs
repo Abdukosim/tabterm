@@ -152,6 +152,15 @@ impl App {
             let header = state.show_header(ui, |ui| {
                 look.show(ui, &icon_dir, size + 2.0);
                 ui.add(egui::Label::new(egui::RichText::new(name).size(size)).selectable(false));
+                if let Some(color) = self
+                    .store
+                    .group_styles
+                    .get(folder)
+                    .and_then(crate::tabcolor::tab_color)
+                {
+                    ui.label(egui::RichText::new("●").size(size - 2.0).color(color))
+                        .on_hover_text(crate::lang::tr("Color of the group's tabs"));
+                }
             });
             let (_, head, _) = header
                 .body(|ui| self.tree(ui, folder, folders, visible, filtering, order, actions));
@@ -178,6 +187,11 @@ impl App {
                 }
                 if ui.button(crate::lang::tr("Name and Icon…")).clicked() {
                     actions.push(Action::EditFolder(folder.clone()));
+                }
+                if crate::iconset::button(ui, "Set Color", "Set Color…", true).clicked() {
+                    actions.push(Action::SetColor(crate::app::ColorTarget::Group(
+                        folder.clone(),
+                    )));
                 }
                 if ui
                     .button(crate::lang::tr("Login for All Sessions…"))
@@ -228,8 +242,16 @@ impl App {
             job.append(
                 &session.name,
                 0.0,
-                egui::TextFormat::simple(font, Color32::PLACEHOLDER),
+                egui::TextFormat::simple(font.clone(), Color32::PLACEHOLDER),
             );
+            // Its own tab colour, so that it is seen before connecting.
+            let own = !session.style.is_empty();
+            if let Some(color) = own
+                .then(|| crate::tabcolor::tab_color(&self.store.style_of(&session)))
+                .flatten()
+            {
+                job.append(" ●", 0.0, egui::TextFormat::simple(font, color));
+            }
             let response = ui
                 .add(
                     egui::Button::selectable(self.selected.contains(&i), job)
@@ -290,6 +312,9 @@ impl App {
             }
             if ui.button(crate::lang::tr("Duplicate…")).clicked() {
                 actions.push(Action::Duplicate(clicked));
+            }
+            if crate::iconset::button(ui, "Set Color", "Set Color…", true).clicked() {
+                actions.push(Action::SetColor(crate::app::ColorTarget::Session(clicked)));
             }
         }
         ui.separator();

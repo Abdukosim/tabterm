@@ -68,6 +68,8 @@ pub enum Menu {
     Reconnect,
     Log,
     ClosePane,
+    /// The colours of the tab.
+    Color,
 }
 
 pub struct Output {
@@ -140,6 +142,7 @@ fn context_menu(ui: &mut egui::Ui, selected: Option<String>, output: &mut Output
     for (name, label, menu) in [
         ("Rename Tab", "Rename Tab…", Menu::Rename),
         ("Session Settings", "Session Settings…", Menu::Settings),
+        ("Set Color", "Set Color…", Menu::Color),
         ("Reconnect", "Reconnect", Menu::Reconnect),
         ("Connection Log", "Connection Log…", Menu::Log),
     ] {
