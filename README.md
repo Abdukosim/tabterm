@@ -274,7 +274,7 @@ when it is not set already, and a server tabterm started is stopped when
 tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm uses trusted
 forwarding (`-Y`), as `-X` would not work.
 
-Options > X11, like the X11 tab of MobaXterm, sets the display mode
+Options > X11 sets the display mode
 (multiwindow, windowed, fullscreen, rootless), clipboard, OpenGL (hardware or
 software), DPI, display number, remote access (`-ac`, off by default: anyone
 on the network could then draw on the screen) and extra arguments, and shows
@@ -409,5 +409,5 @@ a newer version.
 
 ### 0.6.31 notes
 
-- X11 (Windows), like MobaXterm: the **X11 server (VcXsrv)** plugin comes with tabterm and is on by default (Options > Plugins turns it off). It adds the X server button at the top right of the toolbar (▶ start, ■ stop, a green dot while a server runs) and the Options > X11 page (display mode, clipboard, OpenGL, DPI, display number, remote access, extra arguments). The X server never starts by itself unless that page says so. The Windows zip and installer bring VcXsrv in the `xserver` folder. `DISPLAY` is set for `ssh`, and `-Y` is used on Windows (no `xauth` there).
+- X11 (Windows): the **X11 server (VcXsrv)** plugin comes with tabterm and is on by default (Options > Plugins turns it off). It adds the X server button at the top right of the toolbar (▶ start, ■ stop, a green dot while a server runs) and the Options > X11 page (display mode, clipboard, OpenGL, DPI, display number, remote access, extra arguments). The X server never starts by itself unless that page says so. The Windows zip and installer bring VcXsrv in the `xserver` folder. `DISPLAY` is set for `ssh`, and `-Y` is used on Windows (no `xauth` there).
 - Reconnecting a tab keeps what the terminal showed before.
