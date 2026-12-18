@@ -338,6 +338,8 @@ pub enum Action {
     Disconnect,
     Options(Page),
     LockKeePass,
+    /// Start (true) or stop (false) the X server (Windows).
+    XServer(bool),
     About,
     Quit,
 }
@@ -478,6 +480,12 @@ impl App {
                     "{e:#}\n\nChanges will not be saved until the file is fixed."
                 )));
             }
+        }
+        if app.settings.x11.autostart
+            && cfg!(windows)
+            && let Err(e) = crate::xserver::ensure(&app.settings.x11)
+        {
+            crate::audit::log("x server not started", &format!("{e:#}"));
         }
         if app.settings.check_updates {
             app.start_update_check(&cc.egui_ctx);
@@ -1119,9 +1127,22 @@ impl App {
         let offer = self.offer(&routed);
         let mut envs = offer.as_ref().map_or(&[][..], Offer::envs).to_vec();
         envs.push(("TERM".into(), self.term_type_of(Some(session))));
-        if session.x11 && cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
-            // The usual address of VcXsrv and X410.
-            envs.push(("DISPLAY".into(), "localhost:0.0".into()));
+        // What the X server check found, for the connection log.
+        let mut x11_note = None;
+        if session.x11 && cfg!(windows) {
+            x11_note = Some(match crate::xserver::ensure(&self.settings.x11) {
+                Ok(crate::xserver::Status::Started(program)) => {
+                    format!("X11: started the X server {}", program.display())
+                }
+                Ok(_) => "X11: an X server is running".to_string(),
+                Err(e) => format!("X11: {e:#}"),
+            });
+            if std::env::var_os("DISPLAY").is_none() {
+                envs.push((
+                    "DISPLAY".into(),
+                    crate::xserver::display_var(&self.settings.x11),
+                ));
+            }
         }
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
         let log = self.log_config(session);
@@ -1140,6 +1161,9 @@ impl App {
                 })
                 .map_err(|e| format!("{e:#}"))
         });
+        if let (Ok(t), Some(note)) = (&terminal, &x11_note) {
+            t.note(note);
+        }
         if let (Ok(t), Some((_, plugin))) = (&terminal, self.gateway_of(session)) {
             t.set_watch(plugin.manifest.reconnect_on.clone());
         }
@@ -1721,6 +1745,17 @@ impl App {
                 self.dialog = Some(Dialog::Options(Box::new(state)));
             }
             Action::LockKeePass => self.lock_keepass(),
+            Action::XServer(true) => {
+                let message = match crate::xserver::ensure(&self.settings.x11) {
+                    Ok(crate::xserver::Status::Started(program)) => {
+                        format!("Started the X server {}.", program.display())
+                    }
+                    Ok(_) => "An X server is running already.".to_string(),
+                    Err(e) => format!("Cannot start the X server: {e:#}"),
+                };
+                self.dialog = Some(Dialog::Message(message));
+            }
+            Action::XServer(false) => crate::xserver::stop(),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
@@ -1857,6 +1892,20 @@ impl App {
                 let unlocked = self.keepass.is_some();
                 if crate::iconset::button(ui, "Lock KeePass", "Lock KeePass", unlocked).clicked() {
                     actions.push(Action::LockKeePass);
+                }
+                if cfg!(windows) {
+                    ui.separator();
+                    if crate::xserver::ours_running() {
+                        if crate::iconset::button(ui, "Stop X Server", "Stop X Server", true)
+                            .clicked()
+                        {
+                            actions.push(Action::XServer(false));
+                        }
+                    } else if crate::iconset::button(ui, "Start X Server", "Start X Server", true)
+                        .clicked()
+                    {
+                        actions.push(Action::XServer(true));
+                    }
                 }
                 ui.separator();
                 if crate::iconset::button(
@@ -3095,6 +3144,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::xserver::stop();
         crate::audit::log("exit", "");
     }
 

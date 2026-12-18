@@ -253,9 +253,25 @@ Options > Global > Snippets keeps commands you type often. The "Snippets" menu t
 ## X11 forwarding
 
 Tick "Forward X11" in the session settings to run graphical programs of the
-server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). Linux needs
-nothing more. On Windows start an X server first (VcXsrv or X410); tabterm uses
-`localhost:0.0` as the display when `DISPLAY` is not set. SFTP never forwards.
+server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). SFTP never
+forwards. Linux needs nothing more: the desktop's own X server is used.
+
+On Windows tabterm takes care of the X server. When a session that forwards
+X11 opens, it checks whether an X server listens on the display (TCP port
+6000 + display number). If one does (X410, Xming, a VcXsrv started by hand) it
+is used; otherwise tabterm starts VcXsrv, looking first in an `xserver` folder
+beside `tabterm.exe`, then in `Program Files\VcXsrv`. `DISPLAY` is set to
+`127.0.0.1:0.0` for `ssh` when it is not set already. Options > "Start X
+Server" / "Stop X Server" do the same by hand, and a server tabterm started is
+stopped when tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm
+uses trusted forwarding (`-Y`), as `-X` would not work.
+
+The server starts as `vcxsrv.exe :0 -multiwindow -clipboard -wgl`. The
+`x11` part of `settings.json` changes that: `autostart` (start with tabterm),
+`server_path`, `display`, `mode` (`multiwindow`, `windowed`, `fullscreen`,
+`rootless`), `clipboard`, `opengl`, `dpi` (0 = automatic), `remote_access`
+(`-ac`: anyone on the network may draw on the screen, off by default) and
+`extra_args`.
 
 ## Session logs
 
