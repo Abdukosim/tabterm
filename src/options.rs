@@ -36,11 +36,12 @@ pub enum Page {
     Command,
     Scrolling,
     Keys,
+    X11,
 }
 
 /// Tabs along the top, and the pages under each of them.
 type Group = (&'static str, &'static [(Page, &'static str)]);
-const TREE: [Group; 7] = [
+const TREE: [Group; 8] = [
     (
         "Session",
         &[
@@ -74,6 +75,7 @@ const TREE: [Group; 7] = [
             (Page::Proxies, "Proxies"),
         ],
     ),
+    ("X11", &[(Page::X11, "X11")]),
     ("Plugins", &[(Page::Plugins, "Plugins")]),
     ("About", &[(Page::About, "About")]),
 ];
@@ -587,6 +589,7 @@ impl App {
                             Page::Command => self.page_command(ui),
                             Page::Scrolling => self.page_scrolling(ui),
                             Page::Keys => page_keys(ui, &mut self.settings),
+                            Page::X11 => self.page_x11(ui),
                         }
                     });
             });
@@ -1422,8 +1425,8 @@ impl App {
 
         ui.label(crate::lang::tr(
             "A plugin adds a protocol, for example RDP, by starting a program of this \
-             computer in a tab. Switch on only plugins you trust: an enabled plugin \
-             starts the program written in its plugin.toml.",
+             computer in a tab, or the X server for X11. Switch on only plugins you trust: \
+             an enabled plugin starts the program written in its plugin.toml.",
         ));
         ui.add_space(4.0);
         let mut sources: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
@@ -2265,6 +2268,235 @@ impl App {
         });
         if let Some(note) = ui.data(|d| d.get_temp::<String>(note_id)) {
             ui.weak(note);
+        }
+    }
+
+    fn page_x11(&mut self, ui: &mut egui::Ui) {
+        use crate::xserver::{Mode, Running};
+        use egui::Color32;
+        page_title(ui, &crate::lang::tr("X11"));
+        if !cfg!(windows) {
+            ui.label(crate::lang::tr(
+                "On Linux the X server of the desktop is used; there is nothing to set here. \
+                 Tick \"Forward X11\" in a session to run its graphical programs on this screen.",
+            ));
+            return;
+        }
+        let Some(plugin) = self.x_plugin() else {
+            ui.label(crate::lang::tr(
+                "The X11 server plugin is off. Switch it on under Options > Plugins to get \
+                 the X server button and these settings.",
+            ));
+            return;
+        };
+        ui.weak(format!(
+            "{} {}",
+            crate::lang::tr("From the plugin:"),
+            plugin.manifest.name
+        ));
+        let mut changed = false;
+
+        // What runs now, with the button that starts or stops it.
+        let state = crate::xserver::state();
+        ui.horizontal(|ui| {
+            let (dot, text) = match state {
+                Running::Stopped => (Color32::GRAY, "The X server is stopped."),
+                Running::Ours => (
+                    Color32::from_rgb(0x3f, 0xb9, 0x50),
+                    "The X server is running (started by tabterm).",
+                ),
+                Running::Other => (
+                    Color32::from_rgb(0x3f, 0xb9, 0x50),
+                    "An X server started outside tabterm is running.",
+                ),
+            };
+            ui.colored_label(dot, "●");
+            ui.label(crate::lang::tr(text));
+            match state {
+                Running::Stopped => {
+                    if ui.button(crate::lang::tr("▶ Start")).clicked()
+                        && let Err(e) = crate::xserver::ensure(&self.settings.x11, &plugin)
+                    {
+                        self.dialog = Some(crate::dialogs::Dialog::Message(format!(
+                            "Cannot start the X server: {e:#}"
+                        )));
+                    }
+                }
+                Running::Ours => {
+                    if ui.button(crate::lang::tr("⏹ Stop")).clicked() {
+                        crate::xserver::stop();
+                    }
+                }
+                Running::Other => {}
+            }
+        });
+        ui.add_space(8.0);
+
+        let x = &mut self.settings.x11;
+        ui.strong(crate::lang::tr("Server settings"));
+        changed |= ui
+            .checkbox(
+                &mut x.autostart,
+                crate::lang::tr("Start the X server when tabterm starts"),
+            )
+            .changed();
+        changed |= ui
+            .checkbox(
+                &mut x.start_with_session,
+                crate::lang::tr("Start it when a session that forwards X11 opens"),
+            )
+            .changed();
+        ui.weak(crate::lang::tr(
+            "Both off (the default): it starts only with the X server button at the top right.",
+        ));
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("X server program"));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut x.server_path)
+                        .hint_text(crate::lang::tr("empty: find VcXsrv"))
+                        .desired_width(360.0),
+                )
+                .changed();
+            if ui.button(crate::lang::tr("Browse…")).clicked()
+                && let Some(file) = rfd::FileDialog::new()
+                    .set_title("Choose the X server")
+                    .add_filter("Program", &["exe"])
+                    .pick_file()
+            {
+                x.server_path = file.display().to_string();
+                changed = true;
+            }
+        });
+        match crate::xserver::find(x, &plugin) {
+            Some(found) => ui.weak(format!("{} {}", crate::lang::tr("Uses"), found.display())),
+            None => ui.colored_label(
+                Color32::from_rgb(0xe5, 0xa5, 0x0a),
+                crate::lang::tr(
+                    "No X server found. Install VcXsrv, or put it in the xserver folder beside tabterm.exe.",
+                ),
+            ),
+        };
+        ui.add_space(10.0);
+
+        ui.strong(crate::lang::tr("X11 settings"));
+        egui::Grid::new("x11 grid")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(crate::lang::tr("Display mode"));
+                egui::ComboBox::from_id_salt("x11 mode")
+                    .width(360.0)
+                    .selected_text(crate::lang::tr(x.mode.label()))
+                    .show_ui(ui, |ui| {
+                        for mode in Mode::ALL {
+                            changed |= ui
+                                .selectable_value(&mut x.mode, mode, crate::lang::tr(mode.label()))
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label(crate::lang::tr("Clipboard"));
+                changed |= ui
+                    .checkbox(&mut x.clipboard, crate::lang::tr("shared with Windows"))
+                    .changed();
+                ui.end_row();
+
+                ui.label(crate::lang::tr("OpenGL acceleration"));
+                egui::ComboBox::from_id_salt("x11 gl")
+                    .selected_text(crate::lang::tr(if x.opengl {
+                        "Hardware"
+                    } else {
+                        "Software"
+                    }))
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(&mut x.opengl, true, crate::lang::tr("Hardware"))
+                            .changed();
+                        changed |= ui
+                            .selectable_value(&mut x.opengl, false, crate::lang::tr("Software"))
+                            .changed();
+                    });
+                ui.end_row();
+
+                ui.label(crate::lang::tr("DPI"));
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut x.dpi).range(0..=480))
+                        .changed();
+                    ui.weak(crate::lang::tr("(0 = automatic)"));
+                });
+                ui.end_row();
+
+                ui.label(crate::lang::tr("Display number"));
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::DragValue::new(&mut x.display).range(0..=63))
+                        .changed()
+                    {
+                        crate::xserver::set_watched(x.display);
+                        changed = true;
+                    }
+                    ui.weak(format!("DISPLAY=127.0.0.1:{}.0", x.display));
+                });
+                ui.end_row();
+
+                ui.label(crate::lang::tr("X11 remote access"));
+                egui::ComboBox::from_id_salt("x11 access")
+                    .width(360.0)
+                    .selected_text(crate::lang::tr(if x.remote_access {
+                        "Full: any computer may connect (-ac)"
+                    } else {
+                        "Only this computer (tabterm sessions)"
+                    }))
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(
+                                &mut x.remote_access,
+                                false,
+                                crate::lang::tr("Only this computer (tabterm sessions)"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .selectable_value(
+                                &mut x.remote_access,
+                                true,
+                                crate::lang::tr("Full: any computer may connect (-ac)"),
+                            )
+                            .changed();
+                    });
+                ui.end_row();
+
+                ui.label(crate::lang::tr("Extra arguments"));
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut x.extra_args).desired_width(360.0))
+                    .changed();
+                ui.end_row();
+            });
+        if x.remote_access {
+            ui.colored_label(
+                Color32::from_rgb(0xe5, 0xa5, 0x0a),
+                crate::lang::tr(
+                    "Anyone on the network can then show windows on this screen and read the keyboard. \
+                     Use it only on a network you trust.",
+                ),
+            );
+        }
+        ui.add_space(6.0);
+        let program = crate::xserver::find(x, &plugin)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "vcxsrv.exe".into());
+        ui.weak(format!(
+            "{} {program} {}",
+            crate::lang::tr("Command line:"),
+            crate::xserver::args(x, &plugin).join(" ")
+        ));
+        ui.weak(crate::lang::tr(
+            "Changes apply the next time the X server starts. A server started outside tabterm keeps its own settings.",
+        ));
+        if changed {
+            self.save_settings();
         }
     }
 

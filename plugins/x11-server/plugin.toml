@@ -1,0 +1,27 @@
+# The X server for sessions that forward X11 (Windows). Shipped with tabterm
+# and switched on at the first start; switch it off under Options > Plugins to
+# hide the X server button and the X11 page. The server never starts by itself
+# unless Options > X11 says so.
+name = "X11 server (VcXsrv)"
+description = "Shows remote graphical programs on this screen. Adds the X server button at the top right and the X11 page of Options."
+version = "1.0"
+author = "tabterm"
+protocol = "x11-server"
+label = "X11 server"
+kind = "x-server"
+
+[windows]
+# The first program that exists is used. {app}: the folder of tabterm.exe
+# (its `xserver` folder holds the VcXsrv that comes with tabterm),
+# {dir}: this plugin's folder, {programfiles}: C:\Program Files.
+program = "{app}/xserver/vcxsrv.exe"
+alternatives = [
+    "{dir}/vcxsrv.exe",
+    "{programfiles}/VcXsrv/vcxsrv.exe",
+    "{programfiles86}/VcXsrv/vcxsrv.exe",
+    "{localappdata}/Programs/VcXsrv/vcxsrv.exe",
+    "{programfiles86}/Xming/Xming.exe",
+]
+# {display}: the display number; {options}: the choices of Options > X11
+# (mode, clipboard, OpenGL, DPI, remote access, extra arguments).
+args = [":{display}", "{options}"]

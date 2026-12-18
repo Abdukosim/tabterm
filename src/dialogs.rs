@@ -449,7 +449,7 @@ let (ssh, serial, local) =
                                 )
                                 .on_hover_text(
                                     crate::lang::tr("Needs an X server on this computer: Linux has one; on Windows \
-                                     install VcXsrv or X410 and start it first."),
+                                     tabterm starts VcXsrv by itself (or uses X410 or Xming if one is running)."),
                                 );
                                 ui.add_enabled(
                                     draft.x11,

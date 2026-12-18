@@ -61,6 +61,22 @@ fn supported(kind: &str, wanted: &str) -> String {
         .join(",")
 }
 
+/// Whether the `xauth` program is on the PATH.
+fn has_xauth() -> bool {
+    use std::sync::OnceLock;
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let names: &[&str] = if cfg!(windows) {
+            &["xauth.exe"]
+        } else {
+            &["xauth"]
+        };
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
+        })
+    })
+}
+
 /// Options that could run a program or read another file, which a pasted
 /// session could abuse. Everything else is the user's own choice.
 const FORBIDDEN: [&str; 12] = [
@@ -173,7 +189,10 @@ pub fn args(session: &Session) -> Result<Vec<String>> {
         ]);
     }
     if session.x11 {
-        args.push(if session.x11_trusted { "-Y" } else { "-X" }.into());
+        // Untrusted forwarding needs `xauth` to make a key, which Windows lacks;
+        // without it `ssh -X` gives up on X11, so trusted is used there.
+        let trusted = session.x11_trusted || (cfg!(windows) && !has_xauth());
+        args.push(if trusted { "-Y" } else { "-X" }.into());
     }
     for option in extra_options(&session.ssh_options)? {
         args.extend(["-o".into(), option]);
@@ -406,7 +425,13 @@ mod tests {
     fn x11_flags_only_for_the_shell() {
         let mut s = parse_target("admin@sw1").unwrap();
         s.x11 = true;
-        assert!(args(&s).unwrap().contains(&"-X".to_string()));
+        // Windows without `xauth` uses trusted forwarding, as -X would fail.
+        let untrusted = if cfg!(windows) && !has_xauth() {
+            "-Y"
+        } else {
+            "-X"
+        };
+        assert!(args(&s).unwrap().contains(&untrusted.to_string()));
         s.x11_trusted = true;
         let shell = args(&s).unwrap();
         assert!(shell.contains(&"-Y".to_string()) && !shell.contains(&"-X".to_string()));

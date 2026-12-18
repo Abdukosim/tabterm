@@ -253,9 +253,32 @@ Options > Global > Snippets keeps commands you type often. The "Snippets" menu t
 ## X11 forwarding
 
 Tick "Forward X11" in the session settings to run graphical programs of the
-server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). Linux needs
-nothing more. On Windows start an X server first (VcXsrv or X410); tabterm uses
-`localhost:0.0` as the display when `DISPLAY` is not set. SFTP never forwards.
+server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). SFTP never
+forwards. Linux needs nothing more: the desktop's own X server is used.
+
+On Windows the X server comes as a plugin, "X11 server (VcXsrv)", which is
+switched on at the first start (Options > Plugins turns it off; see
+[docs/PLUGINS.md](docs/PLUGINS.md)). With it, the X server button at the top
+right of the toolbar shows and controls the X server: ▶ starts it, ■ stops it, and the dot is green while
+one runs on the display (it is checked every two seconds). The status bar of
+a tab that forwards X11 says whether the server runs. tabterm never starts it
+by itself unless asked to under Options > X11 ("Start the X server when
+tabterm starts", "Start it when a session that forwards X11 opens"; both off
+by default). An X server started by someone else (X410, Xming, VcXsrv by
+hand) is used as it is.
+
+tabterm starts VcXsrv from an `xserver` folder beside `tabterm.exe` (the
+Windows zip and installer bring one), or from `Program Files\VcXsrv`, or the
+program chosen in Options > X11. `DISPLAY` is set to `127.0.0.1:0.0` for `ssh`
+when it is not set already, and a server tabterm started is stopped when
+tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm uses trusted
+forwarding (`-Y`), as `-X` would not work.
+
+Options > X11, like the X11 tab of MobaXterm, sets the display mode
+(multiwindow, windowed, fullscreen, rootless), clipboard, OpenGL (hardware or
+software), DPI, display number, remote access (`-ac`, off by default: anyone
+on the network could then draw on the screen) and extra arguments, and shows
+the command line. The default is `vcxsrv.exe :0 -multiwindow -clipboard -wgl`.
 
 ## Session logs
 
