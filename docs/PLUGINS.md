@@ -240,37 +240,3 @@ It stops after 5 tries in a row. Switch it off with *Options > Connection > SSH
 ## When a login script does not work
 
 *View > Connection Log* (or right click a tab) shows what the server printed while connecting and which steps were found. Passwords are never written there. Reconnect, new tabs of the same session and split panes run the script too.
-
-
-## X server
-
-A plugin with `kind = "x-server"` does not add a protocol either. It tells
-tabterm which X server to start for sessions that forward X11 (Windows), and
-with which arguments. While it is on, the toolbar has the X server button at
-the top right (▶ start, ■ stop, a green dot while a server runs) and Options
-has the X11 page. Off, both are gone; `ssh -X` still works with an X server
-started by hand.
-
-tabterm comes with one, **X11 server (VcXsrv)** (`plugins/x11-server`). It is
-put in the `plugins` folder and switched on at the first start; after that
-switching it off or removing it is kept. It never starts the server by itself:
-that is chosen on the X11 page. When none of its programs exists, the X
-server button offers to download VcXsrv from its release page and install it.
-
-```toml
-name = "X11 server (VcXsrv)"
-protocol = "x11-server"
-kind = "x-server"
-
-[windows]
-program = "{programfiles}/VcXsrv/vcxsrv.exe"   # the first that exists is used
-alternatives = ["{app}/xserver/vcxsrv.exe", "{dir}/vcxsrv.exe"]
-args = [":{display}", "{options}"]
-```
-
-In `program` and `alternatives`: `{app}` (folder of tabterm.exe), `{dir}` (the
-plugin's folder), `{programfiles}`, `{programfiles86}`, `{localappdata}`. In
-`args`: `{display}` is the display number, and an argument that is just
-`{options}` becomes the choices of the X11 page (mode, clipboard, OpenGL, DPI,
-remote access, extra arguments). A program chosen on the X11 page wins over
-the plugin's.

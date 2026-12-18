@@ -253,34 +253,11 @@ Options > Global > Snippets keeps commands you type often. The "Snippets" menu t
 ## X11 forwarding
 
 Tick "Forward X11" in the session settings to run graphical programs of the
-server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). SFTP never
-forwards. Linux needs nothing more: the desktop's own X server is used.
-
-On Windows the X server comes as a plugin, "X11 server (VcXsrv)", which is
-switched on at the first start (Options > Plugins turns it off; see
-[docs/PLUGINS.md](docs/PLUGINS.md)). With it, the X server button at the top
-right of the toolbar shows and controls the X server: ▶ starts it, ■ stops it, and the dot is green while
-one runs on the display (it is checked every two seconds). The status bar of
-a tab that forwards X11 says whether the server runs. tabterm never starts it
-by itself unless asked to under Options > X11 ("Start the X server when
-tabterm starts", "Start it when a session that forwards X11 opens"; both off
-by default). An X server started by someone else (X410, Xming, VcXsrv by
-hand) is used as it is.
-
-tabterm starts VcXsrv from `Program Files\VcXsrv` (or an `xserver` folder
-beside `tabterm.exe`, or the program chosen in Options > X11). It is not in
-the tabterm packages, to keep them small: when it is not installed yet, ▶
-offers to download the latest VcXsrv from its release page and install it
-(about 40 MB; Windows asks for permission once). `DISPLAY` is set to `127.0.0.1:0.0` for `ssh`
-when it is not set already, and a server tabterm started is stopped when
-tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm uses trusted
-forwarding (`-Y`), as `-X` would not work.
-
-Options > X11 sets the display mode
-(multiwindow, windowed, fullscreen, rootless), clipboard, OpenGL (hardware or
-software), DPI, display number, remote access (`-ac`, off by default: anyone
-on the network could then draw on the screen) and extra arguments, and shows
-the command line. The default is `vcxsrv.exe :0 -multiwindow -clipboard -wgl`.
+server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). Linux needs
+nothing more. On Windows start an X server first; tabterm uses `localhost:0.0`
+as the display when `DISPLAY` is not set, and uses trusted forwarding (`-Y`)
+because Windows OpenSSH has no `xauth`. SFTP never forwards. tabterm does not
+start or install an X server.
 
 ## Session logs
 
@@ -411,15 +388,8 @@ a newer version.
 
 ### 0.6.31 notes
 
-- X11 (Windows): the **X11 server (VcXsrv)** plugin comes with tabterm and is on by default (Options > Plugins turns it off). It adds the X server button at the top right of the toolbar (▶ start, ■ stop, a green dot while a server runs) and the Options > X11 page (display mode, clipboard, OpenGL, DPI, display number, remote access, extra arguments). The X server never starts by itself unless that page says so. The Windows zip and installer bring VcXsrv in the `xserver` folder. `DISPLAY` is set for `ssh`, and `-Y` is used on Windows (no `xauth` there).
 - Reconnecting a tab keeps what the terminal showed before.
 
-### 0.6.32 notes
+### Unreleased
 
-- X11: when the X server that tabterm started ends by itself, a window says so, with its exit code and the last lines of its log (`VCXSrv.N.log` in the temporary folder). A failed start at launch or with a session is shown too, not only written to the audit log.
-- A session that forwards X11 while no X server runs offers to start it (it still never starts by itself unless Options > X11 says so).
-- Options > X11 explains that the display number is this computer's (normally 0), not the `localhost:12.0` the server shows, and has "Back to 0". If nothing runs on the chosen display but an X server listens on another one, that one is used.
-
-### 0.6.33 notes
-
-- The Windows zip and installer no longer contain VcXsrv, so they are small again. The first time the X server is started (▶ at the top right, the start question of an X11 session, or Options > X11) and none is installed, tabterm offers to download the latest VcXsrv from its release page and install it, with a progress bar. A program chosen in Options > X11 still works as before.
+- The X server feature of 0.6.31 to 0.6.33 (the X11 server plugin, the toolbar button, Options > X11, downloading and installing an X server) is removed again. "Forward X11" in a session stays: it is plain `ssh -X` / `ssh -Y`, and works with any X server you run yourself. The leftover plugin folder of those versions is deleted at the next start.

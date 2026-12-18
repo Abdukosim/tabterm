@@ -22,9 +22,6 @@ const MAX_BYTES: u64 = 5 * 1024 * 1024;
 pub struct Command {
     pub program: String,
     pub args: Vec<String>,
-    /// `x-server`: other places of the program, tried in order when
-    /// `program` does not exist.
-    pub alternatives: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -60,8 +57,6 @@ pub struct Manifest {
 
 pub const LOGIN_SCRIPT: &str = "login-script";
 pub const GATEWAY: &str = "gateway";
-/// The X server for sessions that forward X11; see `src/xserver.rs`.
-pub const X_SERVER: &str = "x-server";
 
 /// A value asked for when a session with a login script connects.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -159,7 +154,7 @@ impl Plugin {
         }
     }
 
-    pub fn command(&self) -> &Command {
+    fn command(&self) -> &Command {
         let own = if cfg!(windows) {
             &self.manifest.windows
         } else if cfg!(target_os = "macos") {
@@ -189,14 +184,9 @@ impl Plugin {
         self.manifest.kind == GATEWAY
     }
 
-    /// The X server for X11 forwarding (button, Options > X11).
-    pub fn is_x_server(&self) -> bool {
-        self.manifest.kind == X_SERVER
-    }
-
     /// Whether it adds an entry to the protocol list of the session window.
     pub fn adds_protocol(&self) -> bool {
-        !self.is_login_script() && !self.is_gateway() && !self.is_x_server() && self.supported()
+        !self.is_login_script() && !self.is_gateway() && self.supported()
     }
 }
 
@@ -251,12 +241,6 @@ fn check_script(m: &Manifest) -> Result<()> {
     if m.kind.is_empty() {
         if !m.fields.is_empty() || !m.steps.is_empty() {
             bail!("`fields` and `steps` belong to `kind = \"login-script\"` or `\"gateway\"`");
-        }
-        return Ok(());
-    }
-    if m.kind == X_SERVER {
-        if !m.fields.is_empty() || !m.steps.is_empty() {
-            bail!("an x-server plugin has no `fields` or `steps`");
         }
         return Ok(());
     }
@@ -466,8 +450,11 @@ pub fn check_value(what: &str, value: &str) -> Result<()> {
 
 /// The program and arguments for a session of this plugin.
 pub fn command_for(plugin: &Plugin, session: &Session) -> Result<(String, Vec<String>)> {
-    if plugin.is_login_script() || plugin.is_x_server() {
-        bail!("`{}` does not add a protocol", plugin.manifest.name);
+    if plugin.is_login_script() {
+        bail!(
+            "`{}` is a login script, not a protocol",
+            plugin.manifest.name
+        );
     }
     let command = plugin.command();
     if command.program.is_empty() {
@@ -549,28 +536,6 @@ pub fn remove(dir: &Path, protocol: &str) {
 
 /// Plugins shipped inside the program, offered as examples.
 pub const BUNDLED: &[(&str, &str)] = &[("telnet", include_str!("../plugins/telnet/plugin.toml"))];
-
-/// Plugins that come with tabterm and are put in place (and switched on)
-/// once, at the first start of a version that has them.
-pub const DEFAULTS: &[(&str, &str)] = &[(
-    "x11-server",
-    include_str!("../plugins/x11-server/plugin.toml"),
-)];
-
-/// Writes a default plugin unless its folder is there; true when it was written.
-pub fn install_default(dir: &Path, protocol: &str) -> Result<bool> {
-    let Some((_, text)) = DEFAULTS.iter().find(|(p, _)| *p == protocol) else {
-        bail!("no default plugin `{protocol}`");
-    };
-    let target = dir.join(protocol);
-    if target.join(MANIFEST).exists() {
-        return Ok(false);
-    }
-    parse(text)?;
-    std::fs::create_dir_all(&target)?;
-    std::fs::write(target.join(MANIFEST), text)?;
-    Ok(true)
-}
 
 pub fn install_bundled(dir: &Path) -> Result<usize> {
     let mut count = 0;
