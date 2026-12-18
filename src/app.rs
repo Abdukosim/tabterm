@@ -488,20 +488,9 @@ impl App {
         crate::xserver::watch(app.settings.x11.display, cc.egui_ctx.clone());
         if app.settings.x11.autostart
             && let Some(plugin) = app.x_plugin()
-            && (crate::xserver::find(&app.settings.x11, &plugin).is_some()
-                || !app.settings.x11.server_path.trim().is_empty()
-                || {
-                    app.dialog.get_or_insert(Dialog::XServerDownload);
-                    false
-                })
             && let Err(e) = crate::xserver::ensure(&app.settings.x11, &plugin)
         {
             crate::audit::log("x server not started", &format!("{e:#}"));
-            if app.dialog.is_none() {
-                app.dialog = Some(Dialog::Message(format!(
-                    "The X server did not start: {e:#}"
-                )));
-            }
         }
         if app.settings.check_updates {
             app.start_update_check(&cc.egui_ctx);
@@ -1101,29 +1090,6 @@ impl App {
         }
     }
 
-    /// Starts the X server, as the user asked: when there is none on this
-    /// computer yet, offers to download and install it.
-    pub fn start_x_server(&mut self) {
-        let Some(plugin) = self.x_plugin() else {
-            self.dialog = Some(Dialog::Message(
-                "Cannot start the X server: the X11 server plugin is off (Options > Plugins)"
-                    .into(),
-            ));
-            return;
-        };
-        let x = &self.settings.x11;
-        if !crate::xserver::listening(x.display)
-            && x.server_path.trim().is_empty()
-            && crate::xserver::find(x, &plugin).is_none()
-        {
-            self.dialog = Some(Dialog::XServerDownload);
-            return;
-        }
-        if let Err(e) = crate::xserver::ensure(x, &plugin) {
-            self.dialog = Some(Dialog::Message(format!("Cannot start the X server: {e:#}")));
-        }
-    }
-
     /// The X server plugin, when it is switched on and works on this system.
     pub fn x_plugin(&self) -> Option<crate::plugin::Plugin> {
         self.plugins
@@ -1213,59 +1179,32 @@ impl App {
         if session.x11 && cfg!(windows) {
             let x = &self.settings.x11;
             let plugin = self.x_plugin();
-            // Another X server on another display counts as running.
-            let elsewhere = {
-                let active = crate::xserver::active_display(x);
-                active != x.display && crate::xserver::listening(active)
-            };
-            x11_note = Some(if elsewhere {
-                "X11: an X server is running".to_string()
-            } else if let Some(plugin) = plugin.as_ref().filter(|p| {
-                x.start_with_session
-                    && (crate::xserver::find(x, p).is_some() || !x.server_path.trim().is_empty())
-            }) {
-                match crate::xserver::ensure(x, plugin) {
-                    Ok(crate::xserver::Status::Started(program)) => {
-                        format!("X11: started the X server {}", program.display())
-                    }
-                    Ok(_) => "X11: an X server is running".to_string(),
-                    Err(e) => {
-                        if self.dialog.is_none() {
-                            self.dialog = Some(Dialog::Message(format!(
-                                "The X server did not start: {e:#}"
-                            )));
+            x11_note = Some(
+                if let Some(plugin) = plugin.as_ref().filter(|_| x.start_with_session) {
+                    match crate::xserver::ensure(x, plugin) {
+                        Ok(crate::xserver::Status::Started(program)) => {
+                            format!("X11: started the X server {}", program.display())
                         }
-                        format!("X11: {e:#}")
+                        Ok(_) => "X11: an X server is running".to_string(),
+                        Err(e) => format!("X11: {e:#}"),
                     }
-                }
-            } else if crate::xserver::listening(x.display) {
-                "X11: an X server is running".to_string()
-            } else if plugin.is_some() {
-                if self.dialog.is_none() {
-                    self.dialog = Some(Dialog::XServerOff);
-                }
-                "X11: no X server is running; start it with the X server button \
+                } else if crate::xserver::listening(x.display) {
+                    "X11: an X server is running".to_string()
+                } else if plugin.is_some() {
+                    "X11: no X server is running; start it with the X server button \
                  at the top right, then open the program again"
-                    .to_string()
-            } else {
-                "X11: no X server is running (the X11 server plugin is off: \
+                        .to_string()
+                } else {
+                    "X11: no X server is running (the X11 server plugin is off: \
                  Options > Plugins); start one by hand"
-                    .to_string()
-            });
+                        .to_string()
+                },
+            );
             if std::env::var_os("DISPLAY").is_none() {
-                let chosen = self.settings.x11.display;
-                let display = crate::xserver::active_display(&self.settings.x11);
-                if display != chosen {
-                    x11_note = Some(format!(
-                        "X11: nothing runs on display :{chosen}, but an X server listens on \
-                         :{display}; that one is used"
-                    ));
-                }
-                let x = crate::xserver::XSettings {
-                    display,
-                    ..self.settings.x11.clone()
-                };
-                envs.push(("DISPLAY".into(), crate::xserver::display_var(&x)));
+                envs.push((
+                    "DISPLAY".into(),
+                    crate::xserver::display_var(&self.settings.x11),
+                ));
             }
         }
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
@@ -1874,7 +1813,18 @@ impl App {
                 self.dialog = Some(Dialog::Options(Box::new(state)));
             }
             Action::LockKeePass => self.lock_keepass(),
-            Action::XServer(true) => self.start_x_server(),
+            Action::XServer(true) => {
+                let started = match self.x_plugin() {
+                    Some(plugin) => crate::xserver::ensure(&self.settings.x11, &plugin).map(|_| ()),
+                    None => Err(anyhow::anyhow!(
+                        "the X11 server plugin is off (Options > Plugins)"
+                    )),
+                };
+                if let Err(e) = started {
+                    self.dialog =
+                        Some(Dialog::Message(format!("Cannot start the X server: {e:#}")));
+                }
+            }
             Action::XServer(false) => crate::xserver::stop(),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -3358,11 +3308,6 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.dialog.is_none()
-            && let Some(failure) = crate::xserver::take_failure()
-        {
-            self.dialog = Some(Dialog::Message(failure));
-        }
         if self.locked.is_some() {
             self.unlock_screen(ui);
             return;

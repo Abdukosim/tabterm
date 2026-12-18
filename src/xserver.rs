@@ -138,18 +138,6 @@ pub fn options(settings: &XSettings) -> Vec<String> {
     args
 }
 
-/// The display that `ssh` should use: the chosen one, unless nothing runs
-/// there and another X server listens on a low display number.
-pub fn active_display(settings: &XSettings) -> u8 {
-    if listening(settings.display) || ours_running() {
-        return settings.display;
-    }
-    (0..16)
-        .filter(|&d| d != settings.display)
-        .find(|&d| listening(d))
-        .unwrap_or(settings.display)
-}
-
 /// Whether an X server listens on the display already.
 pub fn listening(display: u8) -> bool {
     let address = SocketAddr::from(([127, 0, 0, 1], 6000 + u16::from(display)));
@@ -268,45 +256,6 @@ pub fn args(settings: &XSettings, plugin: &Plugin) -> Vec<String> {
 struct Started {
     child: Child,
     display: u8,
-    program: PathBuf,
-}
-
-/// Why tabterm's own server ended by itself, once; the window shows it.
-static FAILURE: Mutex<Option<String>> = Mutex::new(None);
-
-/// Takes the message about a server that ended by itself, if there is one.
-pub fn take_failure() -> Option<String> {
-    FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take()
-}
-
-/// The last lines of the log that VcXsrv writes to the temporary folder.
-fn log_tail(display: u8) -> Option<(PathBuf, String)> {
-    let path = std::env::temp_dir().join(format!("VCXSrv.{display}.log"));
-    let text = std::fs::read_to_string(&path).ok()?;
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-    Some((path, tail))
-}
-
-fn describe_exit(s: &Started, code: Option<i32>) -> String {
-    let mut text = format!(
-        "The X server {} ended by itself (exit code {}), so X11 programs cannot open \
-         their windows.",
-        s.program.display(),
-        code.map_or("unknown".to_string(), |c| c.to_string())
-    );
-    if listening(s.display) {
-        text.push_str(&format!(
-            "\n\nAnother X server already uses display :{0} (port {1}); \
-             tabterm uses that one.",
-            s.display,
-            6000 + u16::from(s.display)
-        ));
-    }
-    if let Some((path, tail)) = log_tail(s.display) {
-        text.push_str(&format!("\n\nLast lines of {}:\n{tail}", path.display()));
-    }
-    text
 }
 
 static STARTED: Mutex<Option<Started>> = Mutex::new(None);
@@ -332,11 +281,7 @@ pub fn ours_running() -> bool {
     match guard.as_mut() {
         Some(s) => match s.child.try_wait() {
             Ok(None) => true,
-            other => {
-                let code = other.ok().flatten().and_then(|status| status.code());
-                let message = describe_exit(s, code);
-                crate::audit::log("x server ended", &message);
-                *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+            _ => {
                 *guard = None;
                 false
             }
@@ -389,7 +334,6 @@ pub fn ensure(settings: &XSettings, plugin: &Plugin) -> Result<Status> {
     *started() = Some(Started {
         child,
         display: settings.display,
-        program: program.clone(),
     });
     set_state(Running::Ours);
     crate::audit::log("x server started", &program.display().to_string());
@@ -428,7 +372,6 @@ mod tests {
         assert!(p.is_x_server() && !p.adds_protocol());
         assert_eq!(p.manifest.protocol, "x11-server");
         assert_eq!(p.manifest.windows.alternatives.len(), 5);
-        assert!(p.manifest.windows.program.starts_with("{programfiles}"));
     }
 
     #[test]

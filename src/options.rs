@@ -2314,8 +2314,12 @@ impl App {
             ui.label(crate::lang::tr(text));
             match state {
                 Running::Stopped => {
-                    if ui.button(crate::lang::tr("▶ Start")).clicked() {
-                        self.start_x_server();
+                    if ui.button(crate::lang::tr("▶ Start")).clicked()
+                        && let Err(e) = crate::xserver::ensure(&self.settings.x11, &plugin)
+                    {
+                        self.dialog = Some(crate::dialogs::Dialog::Message(format!(
+                            "Cannot start the X server: {e:#}"
+                        )));
                     }
                 }
                 Running::Ours => {
@@ -2366,21 +2370,12 @@ impl App {
         });
         match crate::xserver::find(x, &plugin) {
             Some(found) => ui.weak(format!("{} {}", crate::lang::tr("Uses"), found.display())),
-            None => {
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        Color32::from_rgb(0xe5, 0xa5, 0x0a),
-                        crate::lang::tr("No X server is installed yet."),
-                    );
-                    if ui
-                        .button(crate::lang::tr("Download and install…"))
-                        .clicked()
-                    {
-                        self.dialog = Some(crate::dialogs::Dialog::XServerDownload);
-                    }
-                })
-                .response
-            }
+            None => ui.colored_label(
+                Color32::from_rgb(0xe5, 0xa5, 0x0a),
+                crate::lang::tr(
+                    "No X server found. Install VcXsrv, or put it in the xserver folder beside tabterm.exe.",
+                ),
+            ),
         };
         ui.add_space(10.0);
 
@@ -2444,19 +2439,7 @@ impl App {
                         changed = true;
                     }
                     ui.weak(format!("DISPLAY=127.0.0.1:{}.0", x.display));
-                    if x.display != 0 && ui.small_button(crate::lang::tr("Back to 0")).clicked() {
-                        x.display = 0;
-                        crate::xserver::set_watched(0);
-                        changed = true;
-                    }
                 });
-                ui.end_row();
-                ui.label("");
-                ui.weak(crate::lang::tr(
-                    "The display of this computer; leave it at 0. The server shows its own \
-                     number (for example DISPLAY=localhost:12.0): that one is chosen by the \
-                     server and does not go here.",
-                ));
                 ui.end_row();
 
                 ui.label(crate::lang::tr("X11 remote access"));

@@ -37,7 +37,6 @@ mod tray;
 mod update;
 mod vault;
 mod view;
-mod xinstall;
 mod xserver;
 
 fn main() -> eframe::Result {
