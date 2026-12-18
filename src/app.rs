@@ -358,7 +358,8 @@ pub enum Action {
 /// What is carried while a tab is dragged: its id.
 struct DraggedTab(u64);
 
-/// The ready colours as a row of dots; gives the one clicked.
+/// The ready colours as a row of dots, then a picker and a `#rrggbb` field
+/// for any other colour; gives the colour that was chosen.
 pub fn color_dots(ui: &mut egui::Ui, current: Color32) -> Option<Color32> {
     let mut chosen = None;
     ui.horizontal(|ui| {
@@ -377,6 +378,43 @@ pub fn color_dots(ui: &mut egui::Ui, current: Color32) -> Option<Color32> {
                 chosen = Some(*color);
             }
         }
+    });
+    ui.horizontal(|ui| {
+        ui.label(crate::lang::tr("Custom"));
+        let mut picked = current;
+        if egui::color_picker::color_edit_button_srgba(
+            ui,
+            &mut picked,
+            egui::color_picker::Alpha::Opaque,
+        )
+        .changed()
+        {
+            chosen = Some(picked);
+        }
+        // The text being typed is kept until it reads as a colour.
+        let id = ui.make_persistent_id("custom hex");
+        let shown = crate::tabcolor::hex(current);
+        let mut text = ui
+            .data(|d| d.get_temp::<(String, String)>(id))
+            .filter(|(from, _)| *from == shown)
+            .map_or_else(|| shown.clone(), |(_, text)| text);
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(70.0)
+                .char_limit(7)
+                .hint_text("#rrggbb"),
+        );
+        if edit.changed() {
+            let typed = if text.starts_with('#') {
+                text.clone()
+            } else {
+                format!("#{text}")
+            };
+            if let Some(color) = crate::tabcolor::parse(&typed) {
+                chosen = Some(color);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(id, (shown, text)));
     });
     chosen
 }
@@ -2816,14 +2854,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if crate::iconset::button(ui, "Add Tab to New Group", "New Tab Group", true)
-                    .on_hover_text(crate::lang::tr("Then click the tabs that belong in it"))
-                    .clicked()
-                {
-                    actions.push(Action::TabGroup(GroupCmd::New(Vec::new())));
-                    ui.close();
-                }
-                this.tab_bar_menu(ui, actions);
+                this.manager_side_menu(ui, actions);
             });
         };
         if vertical {
@@ -2853,6 +2884,11 @@ impl App {
                 }
             }
         });
+        self.manager_side_menu(ui, actions);
+    }
+
+    /// Which side of the window the Session Manager is on.
+    fn manager_side_menu(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         crate::iconset::submenu(ui, "Session Manager Side", "Session Manager Side", |ui| {
             for (right, name) in [(false, "Left"), (true, "Right")] {
                 let mut on = self.settings.manager_right == right;
@@ -2918,8 +2954,11 @@ impl App {
             .tabs
             .iter()
             .map(|t| {
-                crate::tabcolor::tab_color(&self.store.style_of(&t.session))
-                    .or_else(|| group_of(t.group).map(|g| g.color))
+                // A tab in a tab group shows the group's colour; the saved
+                // colour of its session stays as it is.
+                group_of(t.group)
+                    .map(|g| g.color)
+                    .or_else(|| crate::tabcolor::tab_color(&self.store.style_of(&t.session)))
             })
             .collect();
         let items = self.tab_items();
@@ -2968,9 +3007,8 @@ impl App {
                     Side::Left | Side::Right => egui::CornerRadius::same(4),
                 };
                 let full = ui.available_width();
-                // Each open group sits in one frame of its colour, with its
-                // label: drawn under them once their places are known.
-                let mut frames: Vec<(u64, egui::layers::ShapeIdx, egui::Rect)> = Vec::new();
+                // Where each open group stands, for the line under it.
+                let mut spans: Vec<(u64, egui::Rect)> = Vec::new();
                 if let Some(g) = picking.and_then(|p| groups.iter().find(|g| g.id == p)) {
                     let note = ui
                         .add(
@@ -3016,45 +3054,56 @@ impl App {
                                 .tabs
                                 .get(self.active)
                                 .is_some_and(|t| t.group == Some(g.id));
-                            let back = (!g.collapsed && *count > 0)
-                                .then(|| ui.painter().add(egui::Shape::Noop));
-                            let mut button = egui::Button::new(
-                                egui::RichText::new(shorten(&text, 30))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(fg),
-                            )
-                            .fill(g.color)
-                            .corner_radius(8);
-                            if g.collapsed && holds_active {
-                                button = button
-                                    .stroke(egui::Stroke::new(2.0, visuals.strong_text_color()));
-                            }
-                            if vertical {
-                                button = button.min_size(egui::vec2(full, 0.0));
-                            }
-                            // In a row it stands level with the middle of the tabs.
-                            let label = if vertical {
-                                ui.add(button)
+                            // The label is a block like a tab: same height and
+                            // shape, in the colour of the group, standing right
+                            // before the tabs of the group.
+                            let back = ui.painter().add(egui::Shape::Noop);
+                            let block = egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(9, 4))
+                                .show(ui, |ui| {
+                                    // As tall as the tabs, which hold a dot and a close button.
+                                    ui.set_min_height(22.0);
+                                    if vertical {
+                                        ui.set_width(ui.available_width());
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(shorten(&text, 30))
+                                                .strong()
+                                                .color(fg),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                            let rect = block.response.rect;
+                            let label = ui.interact(
+                                rect,
+                                ui.make_persistent_id(("group label", g.id)),
+                                Sense::click(),
+                            );
+                            let fill = if label.hovered() {
+                                g.color.lerp_to_gamma(Color32::WHITE, 0.18)
                             } else {
-                                egui::Frame::new()
-                                    .inner_margin(egui::Margin {
-                                        left: 2,
-                                        right: 0,
-                                        top: 3,
-                                        bottom: 0,
-                                    })
-                                    .show(ui, |ui| ui.add(button))
-                                    .inner
+                                g.color
                             };
+                            ui.painter()
+                                .set(back, egui::Shape::rect_filled(rect, radius, fill));
+                            if g.collapsed && holds_active {
+                                ui.painter().rect_stroke(
+                                    rect.shrink(1.0),
+                                    radius,
+                                    egui::Stroke::new(2.0, visuals.strong_text_color()),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                             let label = label.on_hover_text(format!(
                                 "{} ({count})\n{}",
                                 g.name,
                                 crate::lang::tr("Click to fold or unfold the group")
                             ));
                             slots.push((Slot::Label(g.id), label.rect));
-                            if let Some(back) = back {
-                                frames.push((g.id, back, label.rect));
+                            if !g.collapsed {
+                                spans.push((g.id, rect));
                             }
                             if label.clicked() {
                                 actions.push(Action::TabGroup(if picked {
@@ -3259,8 +3308,8 @@ impl App {
                         ui.painter()
                             .rect_filled(edge(2.0), radius, visuals.selection.bg_fill);
                     }
-                    if let Some(frame) = frames.iter_mut().find(|f| Some(f.0) == tab.group) {
-                        frame.2 = frame.2.union(rect);
+                    if let Some(span) = spans.iter_mut().find(|x| Some(x.0) == tab.group) {
+                        span.1 = span.1.union(rect);
                     }
                     slots.push((Slot::Tab(tab.id, tab.group), rect));
                     if current && changed {
@@ -3428,23 +3477,26 @@ impl App {
                         self.tab_bar_menu(ui, actions);
                     });
                 }
-                for (group, back, rect) in frames {
-                    if let Some(g) = groups.iter().find(|g| g.id == group) {
-                        ui.painter().set(
-                            back,
-                            egui::Shape::rect_filled(
-                                rect.expand(2.0),
-                                8.0,
-                                g.color.gamma_multiply(0.22),
-                            ),
-                        );
-                        ui.painter().rect_stroke(
-                            rect.expand(2.0),
-                            8.0,
-                            egui::Stroke::new(1.0, g.color),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
+                // A thin line in the group's colour joins the label and its tabs.
+                for (group, span) in &spans {
+                    let Some(g) = groups.iter().find(|g| g.id == *group) else {
+                        continue;
+                    };
+                    let line = match side {
+                        Side::Top => egui::Rect::from_min_max(
+                            egui::pos2(span.left(), span.bottom() - 2.0),
+                            egui::pos2(span.right(), span.bottom()),
+                        ),
+                        Side::Bottom => egui::Rect::from_min_max(
+                            egui::pos2(span.left(), span.top()),
+                            egui::pos2(span.right(), span.top() + 2.0),
+                        ),
+                        Side::Left | Side::Right => egui::Rect::from_min_max(
+                            egui::pos2(span.left() - 4.0, span.top()),
+                            egui::pos2(span.left() - 2.0, span.bottom()),
+                        ),
+                    };
+                    ui.painter().rect_filled(line, 1.0, g.color);
                 }
                 let plus = egui::Button::new("+").frame(false);
                 let plus = if vertical {

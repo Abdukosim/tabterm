@@ -402,6 +402,13 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.35 notes
+
+- Tab groups look like tabs: the label of a group is a block as tall as a tab, in the group's color, right before the group's tabs; the tabs of an open group take the group's color and a thin line in that color runs under them. A folded group is just the block, e.g. "▶ Test (3)". Click the block to fold or unfold.
+- Group color: besides the ready colors there is **Custom** (a color picker and a `#rrggbb` field), in the group's dialog and in the right-click menu of its label.
+- The ▼ list of tabs only has Close All Tabs and Session Manager Side; Tab Bar Position and New Tab Group stay in the tab menu (and View).
+- In the Session Manager a session whose tab is in a tab group shows the group's color as a thin bar beside its row (display only: the session's own saved color is not changed).
+
 ### 0.6.34 notes
 
 - New tab group: tab menu > Add Tab to New Group (or ▼ list > New Tab Group) creates "Group 1" at once; then click the tabs that belong in it (a tick marks them, click again to take one out). **Done** or Enter folds the group into its label, e.g. "Group 1 (3)". Click the label to open it again.
