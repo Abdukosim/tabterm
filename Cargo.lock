@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "tabterm"
-version = "0.6.31"
+version = "0.6.32"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

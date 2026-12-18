@@ -391,6 +391,13 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.32 notes
+
+- Glossy icons are complete: every entry of the top menus, the toolbar, the tab menu, the terminal menu, the Session Manager menus (session and group) and the file window menus has its own glossy picture, also the toolbar lock button.
+- The session menu (Connect, Open SFTP, Properties, Duplicate, Group Selected, Move to, Delete), the group menu and the tab menu now have icons in every style.
+- Icons are larger. Options > Window > Icons > "Icon size": Small, **Medium** (the default: 18 in menus, 24 in the toolbar) or Large.
+- View > Session Manager, Pin Session Manager, Group Tabs and Show Hidden Files are menu entries with an icon and a tick when on.
+
 ### 0.6.31 notes
 
 - Tab colors: Set Color… in the tab menu, the terminal menu and the Session Manager gives a session (or a whole group) its own theme, background and tab color. Session Properties has a new Colors page. Colors are saved and come back each time the session opens.

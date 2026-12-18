@@ -480,8 +480,14 @@ fn home() -> PathBuf {
 }
 
 fn item(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
-    let button = egui::Button::new(text).shortcut_text(shortcut);
-    ui.add_enabled(enabled, button).clicked()
+    // The icon of the entry has the name of the entry, but for these.
+    let key = match text {
+        "Use sudo…" | "Stop using sudo" => "Use sudo",
+        "Open with…" => "Open with",
+        "Sort by Name" | "Sort by Size" | "Sort by Date" => "Sort",
+        other => other,
+    };
+    crate::iconset::button_keys(ui, key, text, shortcut, enabled).clicked()
 }
 
 impl Drop for SftpView {
@@ -1420,7 +1426,7 @@ impl SftpView {
                 ("Sort by Size", SortBy::Size),
                 ("Sort by Date", SortBy::Changed),
             ] {
-                if ui.button(text).clicked() {
+                if item(ui, text, "", true) {
                     out.push((side, Command::Sort(by)));
                 }
             }
@@ -1492,7 +1498,12 @@ impl SftpView {
                 if item(ui, "Open Terminal", "Ctrl+T", true) {
                     event = Some(ViewEvent::Terminal);
                 }
-                ui.checkbox(&mut self.hidden, crate::lang::tr("Show Hidden Files"));
+                crate::iconset::toggle(
+                    ui,
+                    "Show Hidden Files",
+                    "Show Hidden Files",
+                    &mut self.hidden,
+                );
                 if item(ui, "Disconnect", "", self.connection.is_some()) {
                     self.disconnect();
                 }
