@@ -24,6 +24,8 @@ pub enum Page {
     Icons,
     Snippets,
     Appearance,
+    /// Where the tab bar and the Session Manager are.
+    Layout,
     Logging,
     SshOptions,
     Files,
@@ -64,7 +66,11 @@ const TREE: [Group; 7] = [
     ),
     (
         "Window",
-        &[(Page::Appearance, "Appearance"), (Page::Icons, "Icons")],
+        &[
+            (Page::Appearance, "Appearance"),
+            (Page::Layout, "Tabs and panels"),
+            (Page::Icons, "Icons"),
+        ],
     ),
     (
         "Connection",
@@ -570,6 +576,7 @@ impl App {
                             Page::Icons => self.page_icons(ui),
                             Page::Snippets => self.page_snippets(ui),
                             Page::Appearance => self.page_appearance(ui),
+                            Page::Layout => self.page_layout(ui),
                             Page::Logging => self.page_logging(ui),
                             Page::SshOptions => self.page_ssh(ui),
                             Page::Files => self.page_files(ui),
@@ -2141,6 +2148,67 @@ impl App {
         {
             self.apply_theme(ui.ctx());
         }
+    }
+
+    fn page_layout(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::Side;
+        page_title(ui, &crate::lang::tr("Tabs and panels"));
+        egui::Grid::new("layout")
+            .num_columns(2)
+            .spacing([12.0, 10.0])
+            .show(ui, |ui| {
+                ui.label(crate::lang::tr("Tab bar"));
+                ui.horizontal(|ui| {
+                    for side in Side::ALL {
+                        ui.radio_value(
+                            &mut self.settings.tab_bar,
+                            side,
+                            crate::lang::tr(side.name()),
+                        );
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                ui.weak(crate::lang::tr(
+                    "Left and right show the tabs as a list; drag its edge to make it wider.",
+                ));
+                ui.end_row();
+                ui.label(crate::lang::tr("Session Manager"));
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut self.settings.manager_right,
+                        false,
+                        crate::lang::tr("Left"),
+                    );
+                    ui.radio_value(
+                        &mut self.settings.manager_right,
+                        true,
+                        crate::lang::tr("Right"),
+                    );
+                });
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(
+                    &mut self.settings.sidebar_pinned,
+                    crate::lang::tr("Pin Session Manager"),
+                );
+                ui.end_row();
+            });
+        ui.add_space(10.0);
+        ui.strong(crate::lang::tr("Tab groups"));
+        let mut grouped = self.settings.group_tabs;
+        if ui
+            .checkbox(
+                &mut grouped,
+                crate::lang::tr("Put the tabs of each Session Manager group into a tab group"),
+            )
+            .changed()
+        {
+            self.set_group_tabs(grouped);
+        }
+        ui.weak(crate::lang::tr(
+            "Right-click a tab to add it to a group. Click the label of a group to fold it; drag tabs into a group or out of it.",
+        ));
     }
 
     /// The icon in the Windows tray (the choices only matter there).

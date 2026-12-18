@@ -86,6 +86,12 @@ pub enum Dialog {
         /// What the groups give when a field is empty.
         inherited: crate::config::TabStyle,
     },
+    /// The name and colour of a tab group.
+    TabGroup {
+        group: u64,
+        name: String,
+        color: egui::Color32,
+    },
     /// A new name for a tab.
     Rename {
         tab: u64,
@@ -1185,6 +1191,41 @@ let (ssh, serial, local) =
                                 let name = text.trim().to_string();
                                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == *tab) {
                                     t.custom = (!name.is_empty()).then_some(name);
+                                }
+                                keep = false;
+                            }
+                            if ui.button(crate::lang::tr("Cancel")).clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::TabGroup { group, name, color } => {
+                        ui.heading(crate::lang::tr("Tab Group"));
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(name)
+                                .hint_text(crate::lang::tr("Name of the group"))
+                                .desired_width(260.0),
+                        );
+                        if !edit.has_focus() && !edit.lost_focus() {
+                            edit.request_focus();
+                        }
+                        let enter =
+                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.add_space(4.0);
+                        if let Some(chosen) = crate::app::color_dots(ui, *color) {
+                            *color = chosen;
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(crate::lang::tr("OK")).clicked() || enter {
+                                if let Some(g) =
+                                    self.tab_groups.iter_mut().find(|g| g.id == *group)
+                                {
+                                    let text = name.trim();
+                                    if !text.is_empty() {
+                                        g.name = text.to_string();
+                                    }
+                                    g.color = *color;
                                 }
                                 keep = false;
                             }

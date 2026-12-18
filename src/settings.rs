@@ -180,6 +180,35 @@ impl Default for Proxy {
     }
 }
 
+/// A side of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Side {
+    pub const ALL: [Side; 4] = [Side::Top, Side::Bottom, Side::Left, Side::Right];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Top => "Top",
+            Side::Bottom => "Bottom",
+            Side::Left => "Left",
+            Side::Right => "Right",
+        }
+    }
+
+    /// Left and right hold a list from top to bottom.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Side::Left | Side::Right)
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -199,8 +228,12 @@ pub struct Settings {
     /// Path of the KeePass database with the passwords, empty for none.
     pub keepass_database: String,
     pub keepass_key_file: String,
-    /// Session Manager stays open (pinned) or slides in from the left edge.
+    /// Session Manager stays open (pinned) or slides in from the edge.
     pub sidebar_pinned: bool,
+    /// Where the tabs are: along the top or bottom, or in a list at a side.
+    pub tab_bar: Side,
+    /// The Session Manager is at the right side of the window.
+    pub manager_right: bool,
     /// Old key exchange, ciphers and host keys for every session.
     pub legacy_ssh: bool,
     /// Seconds between keep-alive probes of SSH sessions (0 = off).
@@ -294,6 +327,8 @@ impl Default for Settings {
             keepass_database: String::new(),
             keepass_key_file: String::new(),
             sidebar_pinned: true,
+            tab_bar: Side::Top,
+            manager_right: false,
             legacy_ssh: false,
             keepalive: 30,
             default_user: String::new(),
