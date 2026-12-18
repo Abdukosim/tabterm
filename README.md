@@ -235,7 +235,18 @@ So that two servers are never mistaken for each other, each session can have its
 
 Colors are saved with the session, so its tabs open in them every time. They can also be set in Session Properties > Colors. A group (Session Manager) can have colors too: its sessions take them unless they have their own, and subgroups take them from their parent.
 
-Right-click a tab and tick **Group Tabs** to show tabs together under the group of their session. Click a group's heading to fold or unfold its tabs; its right-click menu sets the group's color or closes its tabs.
+### Tab groups
+
+Right-click a tab and choose **Add Tab to New Group** (or **Add Tab to Group** for one that exists). A group has a name and a color, shown as a colored label before its tabs; its tabs take the group's color unless they have one of their own, and a line in that color ties them to the label.
+
+- Click the label to fold the group (only its label stays, with the number of tabs) and again to unfold it.
+- Drag a tab to move it: between two tabs of a group, or right after its label, it joins the group; dropped onto a label it goes to the end of that group; outside any group it leaves. **Remove from Group** in the tab menu does the same.
+- Right-click the label to rename the group, pick another color, **Ungroup** (the tabs stay open) or **Close Group**.
+- **Group Tabs** (tab menu, or Options > Window > Tabs and panels) puts the tabs of each Session Manager group into a tab group of their own, named and colored like that group.
+
+### Where the tabs and the Session Manager are
+
+The tab bar can be at the **top** (the default), the **bottom**, or at the **left** or **right** side, where the tabs are shown as a list (drag its edge to make it wider). The Session Manager can be on the left or the right side. Choose them in View > Tab Bar Position and View > Session Manager Side, in the tab menu, or in Options > Window > Tabs and panels. The choice is saved.
 
 ## Lock
 
@@ -390,6 +401,12 @@ a newer version.
 ### 0.6.29 notes
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
+
+### 0.6.33 notes
+
+- Tab groups: right-click a tab > Add Tab to New Group. Each group has a name and a color, shown as a label in the tab bar; click the label to fold or unfold it, right-click it to rename, recolor, ungroup or close the group. Tabs are dragged into a group, out of it, and to any place in the tab bar.
+- Group Tabs now makes such tab groups from the Session Manager groups.
+- The tab bar can be at the top, bottom, left or right (a list of tabs at the sides), and the Session Manager on the left or right side: View menu, tab menu, or Options > Window > Tabs and panels.
 
 ### 0.6.32 notes
 

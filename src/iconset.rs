@@ -614,6 +614,49 @@ const ENTRIES: &[Entry] = &[
         tango: tango!("process-stop"),
         glossy: concat!(g_folder!(), g_cross!()),
     },
+    // Tab groups and the places of the tab bar and the Session Manager.
+    Entry {
+        key: "Add Tab to New Group",
+        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M8 7v4M6 9h4"/>"##,
+        tango: tango!("folder-new"),
+        glossy: concat!(g_folder!(), g_plus!()),
+    },
+    Entry {
+        key: "Add Tab to Group",
+        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M5.5 9h5M8.5 7l2 2-2 2"/>"##,
+        tango: tango!("go-next"),
+        glossy: concat!(g_folder!(), g_right!()),
+    },
+    Entry {
+        key: "Remove from Group",
+        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M6 9h4"/>"##,
+        tango: tango!("process-stop"),
+        glossy: concat!(g_folder!(), g_minus!()),
+    },
+    Entry {
+        key: "Ungroup",
+        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V7H4.5L3 13a1 1 0 0 1-1-1z"/><path d="M3 13l1.5-6H15l-1.5 6z"/>"##,
+        tango: tango!("document-open"),
+        glossy: g_folder_open!(),
+    },
+    Entry {
+        key: "Tab Bar Position",
+        line: r##"<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 6h13M4 2.5V6M8 2.5V6"/>"##,
+        tango: tango!("gnome-window-manager"),
+        glossy: concat!(
+            g_window!(),
+            r##"<rect x="2.5" y="3" width="4" height="2.6" rx=".5" fill="url(#blue)"/><rect x="7" y="3" width="4" height="2.6" rx=".5" fill="#c9d6e4"/><rect x="2.5" y="6" width="11" height="7" rx=".6" fill="#1d2733"/>"##
+        ),
+    },
+    Entry {
+        key: "Session Manager Side",
+        line: r##"<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11M3 5.5h1.5M3 8h1.5M3 10.5h1.5"/>"##,
+        tango: tango!("view-fullscreen"),
+        glossy: concat!(
+            g_window!(),
+            r##"<rect x="2.5" y="3" width="4" height="10" rx=".6" fill="#fff"/><path d="M3.4 5h2.2M3.4 7.2h2.2M3.4 9.4h2.2" stroke="#2f78cf" stroke-width="1.1" stroke-linecap="round"/><rect x="7.3" y="3" width="6.2" height="10" rx=".6" fill="#1d2733"/>"##
+        ),
+    },
     Entry {
         key: "Do Not Group Tabs",
         line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M6 9h4"/>"##,
@@ -904,6 +947,7 @@ pub fn submenu<R>(
     label: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    let label = crate::lang::tr(label);
     match menu_icon(ui, key, true) {
         Some(image) => ui.menu_image_text_button(image, label, add_contents),
         None => ui.menu_button(label, add_contents),
