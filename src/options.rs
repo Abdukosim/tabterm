@@ -1425,8 +1425,8 @@ impl App {
 
         ui.label(crate::lang::tr(
             "A plugin adds a protocol, for example RDP, by starting a program of this \
-             computer in a tab. Switch on only plugins you trust: an enabled plugin \
-             starts the program written in its plugin.toml.",
+             computer in a tab, or the X server for X11. Switch on only plugins you trust: \
+             an enabled plugin starts the program written in its plugin.toml.",
         ));
         ui.add_space(4.0);
         let mut sources: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
@@ -2282,6 +2282,18 @@ impl App {
             ));
             return;
         }
+        let Some(plugin) = self.x_plugin() else {
+            ui.label(crate::lang::tr(
+                "The X11 server plugin is off. Switch it on under Options > Plugins to get \
+                 the X server button and these settings.",
+            ));
+            return;
+        };
+        ui.weak(format!(
+            "{} {}",
+            crate::lang::tr("From the plugin:"),
+            plugin.manifest.name
+        ));
         let mut changed = false;
 
         // What runs now, with the button that starts or stops it.
@@ -2303,7 +2315,7 @@ impl App {
             match state {
                 Running::Stopped => {
                     if ui.button(crate::lang::tr("▶ Start")).clicked()
-                        && let Err(e) = crate::xserver::ensure(&self.settings.x11)
+                        && let Err(e) = crate::xserver::ensure(&self.settings.x11, &plugin)
                     {
                         self.dialog = Some(crate::dialogs::Dialog::Message(format!(
                             "Cannot start the X server: {e:#}"
@@ -2356,7 +2368,7 @@ impl App {
                 changed = true;
             }
         });
-        match crate::xserver::find(x) {
+        match crate::xserver::find(x, &plugin) {
             Some(found) => ui.weak(format!("{} {}", crate::lang::tr("Uses"), found.display())),
             None => ui.colored_label(
                 Color32::from_rgb(0xe5, 0xa5, 0x0a),
@@ -2472,10 +2484,13 @@ impl App {
             );
         }
         ui.add_space(6.0);
+        let program = crate::xserver::find(x, &plugin)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "vcxsrv.exe".into());
         ui.weak(format!(
-            "{} vcxsrv.exe {}",
+            "{} {program} {}",
             crate::lang::tr("Command line:"),
-            crate::xserver::args(x).join(" ")
+            crate::xserver::args(x, &plugin).join(" ")
         ));
         ui.weak(crate::lang::tr(
             "Changes apply the next time the X server starts. A server started outside tabterm keeps its own settings.",

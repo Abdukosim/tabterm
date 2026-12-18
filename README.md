@@ -256,8 +256,10 @@ Tick "Forward X11" in the session settings to run graphical programs of the
 server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). SFTP never
 forwards. Linux needs nothing more: the desktop's own X server is used.
 
-On Windows the X server button at the top right of the toolbar shows and
-controls the X server: ▶ starts it, ■ stops it, and the dot is green while
+On Windows the X server comes as a plugin, "X11 server (VcXsrv)", which is
+switched on at the first start (Options > Plugins turns it off; see
+[docs/PLUGINS.md](docs/PLUGINS.md)). With it, the X server button at the top
+right of the toolbar shows and controls the X server: ▶ starts it, ■ stops it, and the dot is green while
 one runs on the display (it is checked every two seconds). The status bar of
 a tab that forwards X11 says whether the server runs. tabterm never starts it
 by itself unless asked to under Options > X11 ("Start the X server when

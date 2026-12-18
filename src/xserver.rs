@@ -1,14 +1,18 @@
 //! The X server on this computer, for sessions that forward X11.
 //!
-//! Linux has one already (the desktop's, or Xwayland), so nothing is started
-//! there. On Windows tabterm looks for VcXsrv: first one shipped beside
-//! `tabterm.exe` in the `xserver` folder, then an installed one. It is started
-//! only when asked: the X server button at the top right, Options > X11 (at
-//! start, or with an X11 session). A server that already listens on the
-//! display, whoever started it (X410, Xming, an earlier VcXsrv), is used as it is.
+//! Which program that is, and how it is called, comes from the X server
+//! plugin (`kind = "x-server"`, `plugins/x11-server/plugin.toml`), which is
+//! shipped with tabterm and switched on by default. With the plugin off there
+//! is no X server button and no X11 page; `ssh -X` still works with a server
+//! started by hand. Linux has its own X server, so nothing is started there.
+//!
+//! The server is started only when asked: the X server button at the top
+//! right, or Options > X11 (at start, or with an X11 session). A server that
+//! already listens on the display, whoever started it (X410, Xming, an earlier
+//! VcXsrv), is used as it is.
 
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -16,6 +20,8 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::plugin::Plugin;
 
 /// How the windows of remote programs are shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -109,9 +115,9 @@ pub fn display_var(settings: &XSettings) -> String {
     format!("127.0.0.1:{}.0", settings.display)
 }
 
-/// The command line of the server, without the program.
-pub fn args(settings: &XSettings) -> Vec<String> {
-    let mut args = vec![format!(":{}", settings.display)];
+/// The choices of Options > X11 as arguments (the `{options}` of the plugin).
+pub fn options(settings: &XSettings) -> Vec<String> {
+    let mut args = Vec::new();
     args.extend(settings.mode.flag().map(str::to_string));
     args.push(
         if settings.clipboard {
@@ -198,40 +204,52 @@ pub fn set_watched(display: u8) {
     WATCHED.store(display, Ordering::Relaxed);
 }
 
-/// Places where VcXsrv (or Xming, which takes the same arguments) is found.
-fn candidates() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(dir) = std::env::current_exe()
+/// `{app}`, `{dir}` and the Windows folders in a path of the plugin.
+fn fill_path(text: &str, plugin: &Plugin) -> String {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let app = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        out.push(dir.join("xserver").join("vcxsrv.exe"));
-    }
-    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-        if let Some(dir) = std::env::var_os(var) {
-            let dir = PathBuf::from(dir);
-            out.push(dir.join("VcXsrv").join("vcxsrv.exe"));
-            out.push(dir.join("Xming").join("Xming.exe"));
-        }
-    }
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        out.push(
-            PathBuf::from(dir)
-                .join("Programs")
-                .join("VcXsrv")
-                .join("vcxsrv.exe"),
-        );
-    }
-    out
+        .and_then(|exe| exe.parent().map(|d| d.display().to_string()))
+        .unwrap_or_default();
+    text.replace("{app}", &app)
+        .replace("{dir}", &plugin.dir.display().to_string())
+        .replace("{programfiles}", &var("ProgramFiles"))
+        .replace("{programfiles86}", &var("ProgramFiles(x86)"))
+        .replace("{localappdata}", &var("LOCALAPPDATA"))
 }
 
-/// The X server program to start, if there is one.
-pub fn find(settings: &XSettings) -> Option<PathBuf> {
+/// The places the plugin names for the program, in order.
+pub fn candidates(plugin: &Plugin) -> Vec<PathBuf> {
+    let command = plugin.command();
+    std::iter::once(&command.program)
+        .chain(&command.alternatives)
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| PathBuf::from(fill_path(p, plugin)))
+        .collect()
+}
+
+/// The X server program to start, if there is one: the one chosen in
+/// Options > X11, or the first of the plugin's that exists.
+pub fn find(settings: &XSettings, plugin: &Plugin) -> Option<PathBuf> {
     let chosen = settings.server_path.trim();
     if !chosen.is_empty() {
         return Some(PathBuf::from(chosen)).filter(|p| p.is_file());
     }
-    candidates().into_iter().find(|p| p.is_file())
+    candidates(plugin).into_iter().find(|p| p.is_file())
+}
+
+/// The arguments of the server: the plugin's, with `{display}` filled and
+/// `{options}` (alone in an argument) replaced by the choices of Options > X11.
+pub fn args(settings: &XSettings, plugin: &Plugin) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in &plugin.command().args {
+        if arg.trim() == "{options}" {
+            out.extend(options(settings));
+        } else {
+            out.push(arg.replace("{display}", &settings.display.to_string()));
+        }
+    }
+    out
 }
 
 /// The server tabterm started, so that it is stopped when tabterm ends.
@@ -273,7 +291,7 @@ pub fn ours_running() -> bool {
 }
 
 /// Starts the X server unless one is there already.
-pub fn ensure(settings: &XSettings) -> Result<Status> {
+pub fn ensure(settings: &XSettings, plugin: &Plugin) -> Result<Status> {
     if !cfg!(windows) {
         return Ok(Status::System);
     }
@@ -284,11 +302,13 @@ pub fn ensure(settings: &XSettings) -> Result<Status> {
         // Started a moment ago and not listening yet.
         return Ok(Status::Running);
     }
-    let Some(program) = find(settings) else {
+    let Some(program) = find(settings, plugin) else {
         if settings.server_path.trim().is_empty() {
             bail!(
-                "no X server was found. Install VcXsrv (https://github.com/marchaesen/vcxsrv) \
-                 or set its path under Options > X11"
+                "no X server was found (the {} plugin looks in the xserver folder beside \
+                 tabterm.exe and in Program Files). Install VcXsrv \
+                 (https://github.com/marchaesen/vcxsrv) or set its path under Options > X11",
+                plugin.manifest.name
             );
         }
         bail!(
@@ -297,7 +317,7 @@ pub fn ensure(settings: &XSettings) -> Result<Status> {
         );
     };
     let mut command = std::process::Command::new(&program);
-    command.args(args(settings));
+    command.args(args(settings, plugin));
     if let Some(dir) = program.parent() {
         // VcXsrv finds its fonts and keyboard files beside itself.
         command.current_dir(dir);
@@ -338,11 +358,37 @@ pub fn stop() {
 mod tests {
     use super::*;
 
+    fn plugin() -> Plugin {
+        let (_, text) = crate::plugin::DEFAULTS[0];
+        Plugin {
+            manifest: crate::plugin::parse(text).unwrap(),
+            dir: PathBuf::from("/plugins/x11-server"),
+        }
+    }
+
+    #[test]
+    fn the_default_plugin_is_an_x_server() {
+        let p = plugin();
+        assert!(p.is_x_server() && !p.adds_protocol());
+        assert_eq!(p.manifest.protocol, "x11-server");
+        assert_eq!(p.manifest.windows.alternatives.len(), 5);
+    }
+
     #[test]
     fn default_arguments() {
         let s = XSettings::default();
-        assert_eq!(args(&s), [":0", "-multiwindow", "-clipboard", "-wgl"]);
+        assert_eq!(options(&s), ["-multiwindow", "-clipboard", "-wgl"]);
         assert_eq!(display_var(&s), "127.0.0.1:0.0");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plugin_arguments() {
+        let s = XSettings::default();
+        assert_eq!(
+            args(&s, &plugin()),
+            [":0", "-multiwindow", "-clipboard", "-wgl"]
+        );
     }
 
     #[test]
@@ -358,9 +404,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            args(&s),
+            options(&s),
             [
-                ":2",
                 "-noclipboard",
                 "-nowgl",
                 "-dpi",
@@ -375,16 +420,40 @@ mod tests {
     }
 
     #[test]
+    fn paths_of_the_plugin_are_filled() {
+        let p = plugin();
+        let mut command = crate::plugin::Command {
+            program: "{dir}/vcxsrv.exe".into(),
+            ..Default::default()
+        };
+        command.alternatives.push("{app}/xserver/vcxsrv.exe".into());
+        let p = Plugin {
+            manifest: crate::plugin::Manifest {
+                linux: command.clone(),
+                windows: command,
+                ..p.manifest
+            },
+            ..p
+        };
+        let found = candidates(&p);
+        assert_eq!(found[0], PathBuf::from("/plugins/x11-server/vcxsrv.exe"));
+        assert!(!found[1].to_string_lossy().contains('{'));
+    }
+
+    #[test]
     fn old_settings_files_load() {
         let s: XSettings = serde_json::from_str(r#"{"mode":"fullscreen"}"#).unwrap();
         assert_eq!(s.mode, Mode::Fullscreen);
-        assert!(s.clipboard && !s.remote_access);
+        assert!(s.clipboard && !s.remote_access && !s.start_with_session);
     }
 
     #[cfg(not(windows))]
     #[test]
     fn nothing_is_started_outside_windows() {
-        assert_eq!(ensure(&XSettings::default()).unwrap(), Status::System);
+        assert_eq!(
+            ensure(&XSettings::default(), &plugin()).unwrap(),
+            Status::System
+        );
     }
 
     #[test]
@@ -393,6 +462,6 @@ mod tests {
             server_path: "/no/such/vcxsrv.exe".into(),
             ..Default::default()
         };
-        assert!(find(&s).is_none());
+        assert!(find(&s, &plugin()).is_none());
     }
 }
