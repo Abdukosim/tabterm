@@ -2,14 +2,15 @@
 //!
 //! Linux has one already (the desktop's, or Xwayland), so nothing is started
 //! there. On Windows tabterm looks for VcXsrv: first one shipped beside
-//! `tabterm.exe` in the `xserver` folder, then an installed one, and starts it
-//! when a session that forwards X11 opens (or at start, if so set). A server
-//! that already listens on the display, whoever started it (X410, Xming, an
-//! earlier VcXsrv), is used as it is.
+//! `tabterm.exe` in the `xserver` folder, then an installed one. It is started
+//! only when asked: the X server button at the top right, Options > X11 (at
+//! start, or with an X11 session). A server that already listens on the
+//! display, whoever started it (X410, Xming, an earlier VcXsrv), is used as it is.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -31,8 +32,6 @@ pub enum Mode {
     Rootless,
 }
 
-// The list and names are for the X11 page of Options, which comes next.
-#[allow(dead_code)]
 impl Mode {
     pub const ALL: [Self; 4] = [
         Self::Multiwindow,
@@ -64,8 +63,10 @@ impl Mode {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct XSettings {
-    /// Start the X server when tabterm starts, not only with the first X11 session.
+    /// Start the X server when tabterm starts.
     pub autostart: bool,
+    /// Start it when a session that forwards X11 opens and none is running.
+    pub start_with_session: bool,
     /// Path of `vcxsrv.exe` (or another X server); empty: look for one.
     pub server_path: String,
     /// The display number: the server listens on TCP port 6000 + this.
@@ -88,6 +89,7 @@ impl Default for XSettings {
     fn default() -> Self {
         Self {
             autostart: false,
+            start_with_session: false,
             server_path: String::new(),
             display: 0,
             mode: Mode::Multiwindow,
@@ -134,6 +136,66 @@ pub fn args(settings: &XSettings) -> Vec<String> {
 pub fn listening(display: u8) -> bool {
     let address = SocketAddr::from(([127, 0, 0, 1], 6000 + u16::from(display)));
     TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok()
+}
+
+/// Whether an X server is there, as the watcher last saw it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Running {
+    Stopped,
+    /// The one tabterm started.
+    Ours,
+    /// One started by someone else (X410, Xming, VcXsrv by hand).
+    Other,
+}
+
+static STATE: AtomicU8 = AtomicU8::new(0);
+static WATCHED: AtomicU8 = AtomicU8::new(0);
+
+fn set_state(state: Running) {
+    STATE.store(state as u8, Ordering::Relaxed);
+}
+
+/// What the watcher saw last (Windows only; elsewhere always `Stopped`).
+pub fn state() -> Running {
+    match STATE.load(Ordering::Relaxed) {
+        1 => Running::Ours,
+        2 => Running::Other,
+        _ => Running::Stopped,
+    }
+}
+
+fn look() -> Running {
+    if ours_running() {
+        Running::Ours
+    } else if listening(WATCHED.load(Ordering::Relaxed)) {
+        Running::Other
+    } else {
+        Running::Stopped
+    }
+}
+
+/// Looks every two seconds whether an X server runs, in the background, so
+/// that the window never waits for it, and repaints when that changes.
+pub fn watch(display: u8, ctx: egui::Context) {
+    WATCHED.store(display, Ordering::Relaxed);
+    if !cfg!(windows) {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            let now = look();
+            if now != state() {
+                set_state(now);
+                ctx.request_repaint();
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+/// The display the watcher looks at, when the settings change.
+pub fn set_watched(display: u8) {
+    WATCHED.store(display, Ordering::Relaxed);
 }
 
 /// Places where VcXsrv (or Xming, which takes the same arguments) is found.
@@ -253,6 +315,7 @@ pub fn ensure(settings: &XSettings) -> Result<Status> {
         child,
         display: settings.display,
     });
+    set_state(Running::Ours);
     crate::audit::log("x server started", &program.display().to_string());
     Ok(Status::Started(program))
 }
@@ -262,6 +325,11 @@ pub fn stop() {
     if let Some(mut s) = started().take() {
         let _ = s.child.kill();
         let _ = s.child.wait();
+        set_state(if listening(s.display) {
+            Running::Other
+        } else {
+            Running::Stopped
+        });
         crate::audit::log("x server stopped", &format!(":{}", s.display));
     }
 }

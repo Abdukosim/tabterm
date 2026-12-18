@@ -481,6 +481,7 @@ impl App {
                 )));
             }
         }
+        crate::xserver::watch(app.settings.x11.display, cc.egui_ctx.clone());
         if app.settings.x11.autostart
             && cfg!(windows)
             && let Err(e) = crate::xserver::ensure(&app.settings.x11)
@@ -1130,12 +1131,21 @@ impl App {
         // What the X server check found, for the connection log.
         let mut x11_note = None;
         if session.x11 && cfg!(windows) {
-            x11_note = Some(match crate::xserver::ensure(&self.settings.x11) {
-                Ok(crate::xserver::Status::Started(program)) => {
-                    format!("X11: started the X server {}", program.display())
+            let x = &self.settings.x11;
+            x11_note = Some(if x.start_with_session {
+                match crate::xserver::ensure(x) {
+                    Ok(crate::xserver::Status::Started(program)) => {
+                        format!("X11: started the X server {}", program.display())
+                    }
+                    Ok(_) => "X11: an X server is running".to_string(),
+                    Err(e) => format!("X11: {e:#}"),
                 }
-                Ok(_) => "X11: an X server is running".to_string(),
-                Err(e) => format!("X11: {e:#}"),
+            } else if crate::xserver::listening(x.display) {
+                "X11: an X server is running".to_string()
+            } else {
+                "X11: no X server is running; start it with the X server button \
+                 at the top right, then open the program again"
+                    .to_string()
             });
             if std::env::var_os("DISPLAY").is_none() {
                 envs.push((
@@ -1746,14 +1756,10 @@ impl App {
             }
             Action::LockKeePass => self.lock_keepass(),
             Action::XServer(true) => {
-                let message = match crate::xserver::ensure(&self.settings.x11) {
-                    Ok(crate::xserver::Status::Started(program)) => {
-                        format!("Started the X server {}.", program.display())
-                    }
-                    Ok(_) => "An X server is running already.".to_string(),
-                    Err(e) => format!("Cannot start the X server: {e:#}"),
-                };
-                self.dialog = Some(Dialog::Message(message));
+                if let Err(e) = crate::xserver::ensure(&self.settings.x11) {
+                    self.dialog =
+                        Some(Dialog::Message(format!("Cannot start the X server: {e:#}")));
+                }
             }
             Action::XServer(false) => crate::xserver::stop(),
             Action::About => self.dialog = Some(Dialog::About),
@@ -1895,7 +1901,7 @@ impl App {
                 }
                 if cfg!(windows) {
                     ui.separator();
-                    if crate::xserver::ours_running() {
+                    if crate::xserver::state() == crate::xserver::Running::Ours {
                         if crate::iconset::button(ui, "Stop X Server", "Stop X Server", true)
                             .clicked()
                         {
@@ -2174,7 +2180,72 @@ impl App {
             }
             ui.add_space(8.0);
             self.host_box(ui, actions);
+            if cfg!(windows) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    self.x_server_button(ui, size, actions);
+                });
+            }
         });
+    }
+
+    /// The X server button at the top right: ▶ starts it, ■ stops it, and
+    /// the dot says whether one is running.
+    fn x_server_button(&self, ui: &mut egui::Ui, size: f32, actions: &mut Vec<Action>) {
+        use crate::xserver::Running;
+        let state = crate::xserver::state();
+        let display = self.settings.x11.display;
+        let green = Color32::from_rgb(0x3f, 0xb9, 0x50);
+        let gray = Color32::from_rgb(0x8b, 0x94, 0x9e);
+        let text_color = ui.visuals().text_color();
+        let font = egui::FontId::proportional(self.settings.ui_font_size);
+        let mut job = egui::text::LayoutJob::default();
+        let (icon, icon_color, dot) = match state {
+            Running::Stopped => ("▶", green, gray),
+            Running::Ours => ("⏹", RED, green),
+            Running::Other => ("●", green, green),
+        };
+        let icon_font = egui::FontId::proportional(size - 2.0);
+        job.append(icon, 0.0, egui::TextFormat::simple(icon_font, icon_color));
+        job.append(
+            &format!("X server :{display}"),
+            6.0,
+            egui::TextFormat::simple(font.clone(), text_color),
+        );
+        job.append("●", 6.0, egui::TextFormat::simple(font, dot));
+        let tip = match state {
+            Running::Stopped => format!(
+                "X server is stopped. Click to start it on display :{display} \
+                 (Options > X11 sets how)."
+            ),
+            Running::Ours => format!(
+                "X server is running on 127.0.0.1:{display} (started by tabterm). \
+                 Programs from sessions with \"Forward X11\" open on this screen. \
+                 Click to stop it."
+            ),
+            Running::Other => format!(
+                "An X server started outside tabterm is running on 127.0.0.1:{display}; \
+                 tabterm uses it."
+            ),
+        };
+        let fill = match state {
+            Running::Stopped => Color32::TRANSPARENT,
+            _ => Color32::from_rgba_unmultiplied(0x3f, 0xb9, 0x50, 40),
+        };
+        let response = ui
+            .add(
+                egui::Button::new(job)
+                    .fill(fill)
+                    .min_size(egui::vec2(0.0, size + 8.0)),
+            )
+            .on_hover_text(tip);
+        if response.clicked() {
+            match state {
+                Running::Stopped => actions.push(Action::XServer(true)),
+                Running::Ours => actions.push(Action::XServer(false)),
+                Running::Other => {}
+            }
+        }
     }
 
     /// Tagged KeePass entries that fit what was typed in "Enter host".
@@ -2670,7 +2741,20 @@ impl App {
             }
             if s.x11 {
                 ui.separator();
-                ui.label("X11");
+                if !cfg!(windows) {
+                    ui.label("X11");
+                } else if crate::xserver::state() == crate::xserver::Running::Stopped {
+                    ui.colored_label(
+                        Color32::from_rgb(0xe5, 0xa5, 0x0a),
+                        crate::lang::tr("X11: X server is not running (▶ at the top right)"),
+                    );
+                } else {
+                    ui.label(format!(
+                        "X11: {} :{}",
+                        crate::lang::tr("X server running on"),
+                        self.settings.x11.display
+                    ));
+                }
             }
             if let Some(t) = tab.content.terminal() {
                 let size = t.size();

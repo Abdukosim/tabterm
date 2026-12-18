@@ -256,22 +256,27 @@ Tick "Forward X11" in the session settings to run graphical programs of the
 server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). SFTP never
 forwards. Linux needs nothing more: the desktop's own X server is used.
 
-On Windows tabterm takes care of the X server. When a session that forwards
-X11 opens, it checks whether an X server listens on the display (TCP port
-6000 + display number). If one does (X410, Xming, a VcXsrv started by hand) it
-is used; otherwise tabterm starts VcXsrv, looking first in an `xserver` folder
-beside `tabterm.exe`, then in `Program Files\VcXsrv`. `DISPLAY` is set to
-`127.0.0.1:0.0` for `ssh` when it is not set already. Options > "Start X
-Server" / "Stop X Server" do the same by hand, and a server tabterm started is
-stopped when tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm
-uses trusted forwarding (`-Y`), as `-X` would not work.
+On Windows the X server button at the top right of the toolbar shows and
+controls the X server: ▶ starts it, ■ stops it, and the dot is green while
+one runs on the display (it is checked every two seconds). The status bar of
+a tab that forwards X11 says whether the server runs. tabterm never starts it
+by itself unless asked to under Options > X11 ("Start the X server when
+tabterm starts", "Start it when a session that forwards X11 opens"; both off
+by default). An X server started by someone else (X410, Xming, VcXsrv by
+hand) is used as it is.
 
-The server starts as `vcxsrv.exe :0 -multiwindow -clipboard -wgl`. The
-`x11` part of `settings.json` changes that: `autostart` (start with tabterm),
-`server_path`, `display`, `mode` (`multiwindow`, `windowed`, `fullscreen`,
-`rootless`), `clipboard`, `opengl`, `dpi` (0 = automatic), `remote_access`
-(`-ac`: anyone on the network may draw on the screen, off by default) and
-`extra_args`.
+tabterm starts VcXsrv from an `xserver` folder beside `tabterm.exe` (the
+Windows zip and installer bring one), or from `Program Files\VcXsrv`, or the
+program chosen in Options > X11. `DISPLAY` is set to `127.0.0.1:0.0` for `ssh`
+when it is not set already, and a server tabterm started is stopped when
+tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm uses trusted
+forwarding (`-Y`), as `-X` would not work.
+
+Options > X11, like the X11 tab of MobaXterm, sets the display mode
+(multiwindow, windowed, fullscreen, rootless), clipboard, OpenGL (hardware or
+software), DPI, display number, remote access (`-ac`, off by default: anyone
+on the network could then draw on the screen) and extra arguments, and shows
+the command line. The default is `vcxsrv.exe :0 -multiwindow -clipboard -wgl`.
 
 ## Session logs
 
