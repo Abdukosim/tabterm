@@ -1732,6 +1732,19 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("Icon size"));
+            for (key, name) in crate::iconset::SIZES {
+                style_changed |= ui
+                    .radio_value(
+                        &mut self.settings.icon_size,
+                        (*key).to_string(),
+                        crate::lang::tr(name),
+                    )
+                    .changed();
+            }
+        });
+        let (_, preview) = crate::iconset::sizes(&self.settings.icon_size);
+        ui.horizontal(|ui| {
             for key in [
                 "New Local Terminal",
                 "Quick Connect…",
@@ -1740,16 +1753,20 @@ impl App {
                 "Copy",
                 "Paste",
                 "Reconnect",
+                "Open SFTP",
+                "Split Vertically",
+                "Delete",
                 "Lock tabterm",
+                "Global Options…",
             ] {
                 if let Some(img) = crate::iconset::picture(ui, &self.settings.icon_style, key, true)
                 {
-                    ui.add(img.fit_to_exact_size(egui::vec2(28.0, 28.0)));
+                    ui.add(img.fit_to_exact_size(egui::vec2(preview, preview)));
                 }
             }
         });
         ui.weak(crate::lang::tr(
-            "Tango icons are in the public domain. Glossy icons are drawn for tabterm; entries without one use the line icon.",
+            "Tango icons are in the public domain. Glossy icons are drawn for tabterm.",
         ));
         if style_changed {
             self.save_settings();

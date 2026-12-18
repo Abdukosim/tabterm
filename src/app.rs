@@ -1841,13 +1841,19 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                ui.checkbox(&mut self.show_manager, crate::lang::tr("Session Manager"));
-                if ui
-                    .checkbox(
-                        &mut self.settings.sidebar_pinned,
-                        crate::lang::tr("Pin Session Manager"),
-                    )
-                    .changed()
+                crate::iconset::toggle(
+                    ui,
+                    "Session Manager",
+                    "Session Manager",
+                    &mut self.show_manager,
+                );
+                if crate::iconset::toggle(
+                    ui,
+                    "Pin Session Manager",
+                    "Pin Session Manager",
+                    &mut self.settings.sidebar_pinned,
+                )
+                .changed()
                 {
                     self.sidebar_open = false;
                     self.save_settings();
@@ -1947,8 +1953,7 @@ impl App {
                     if tip.chars().count() > 300 {
                         tip = tip.chars().take(300).collect::<String>() + "…";
                     }
-                    if ui
-                        .add_enabled(can_send, egui::Button::new(label))
+                    if crate::iconset::button(ui, "Snippet", label, can_send)
                         .on_hover_text(tip)
                         .clicked()
                     {
@@ -1957,7 +1962,7 @@ impl App {
                     }
                 };
                 for group in groups {
-                    ui.menu_button(group, |ui| {
+                    crate::iconset::submenu(ui, "Snippet Group", group, |ui| {
                         for (i, snippet) in self.settings.snippets.iter().enumerate() {
                             if let Some((g, name)) = snippet.name.split_once('/')
                                 && g == group
@@ -2078,6 +2083,7 @@ impl App {
                 .unwrap_or_default();
             let key = match tip {
                 "Global Options" => "Global Options…",
+                "Lock (Ctrl+Shift+L)" => "Lock tabterm",
                 other => other,
             };
             let picture = (icons.style != "line" || icons.map.contains_key(key))
@@ -2088,12 +2094,13 @@ impl App {
                     egui::Button::image(image.fit_to_exact_size(egui::Vec2::splat(size)))
                 }
                 None => {
-                    let text = egui::RichText::new(icon).size(size).color(color);
+                    // A glyph looks bigger than a picture of the same size.
+                    let text = egui::RichText::new(icon).size(size * 0.8).color(color);
                     egui::Button::new(text)
                 }
             }
             .frame(false)
-            .min_size(egui::vec2(size + 10.0, size + 8.0));
+            .min_size(egui::vec2(size + 8.0, size + 6.0));
             let response = ui.add_enabled(enabled, button);
             if enabled && response.hovered() {
                 // Flat buttons have no frame; show a soft highlight on hover.
@@ -2128,7 +2135,8 @@ impl App {
                 .map(|t| t.session.clone())
                 .or_else(|| selected.first().cloned());
 
-            let size = self.settings.ui_font_size + 3.0;
+            let icons = crate::iconset::current(ui);
+            let size = icons.tool_size();
             let amber = Color32::from_rgb(0xe5, 0xa5, 0x0a);
             let green = Color32::from_rgb(0x3f, 0xb9, 0x50);
             let sky = Color32::from_rgb(0x3d, 0xae, 0xe9);
@@ -2167,13 +2175,14 @@ impl App {
             {
                 actions.push(Action::Files(session));
             }
-            if lock_button(
-                ui,
-                size + 4.0,
-                amber,
-                "Lock (Ctrl+Shift+L)",
-                self.vault.is_some(),
-            ) {
+            // The drawn padlock is the line icon; other styles have a picture.
+            let lock_tip = "Lock (Ctrl+Shift+L)";
+            let locked = if icons.style != "line" || icons.map.contains_key("Lock tabterm") {
+                tool(ui, "🔒", amber, size, lock_tip, self.vault.is_some())
+            } else {
+                lock_button(ui, size * 0.8 + 4.0, amber, lock_tip, self.vault.is_some())
+            };
+            if locked {
                 actions.push(Action::Lock);
             }
             if tool(ui, "⚙", gray, size, "Global Options", true) {
@@ -2522,7 +2531,9 @@ impl App {
                     ui.weak(crate::lang::tr("No tabs"));
                 } else {
                     ui.separator();
-                    if ui.button(crate::lang::tr("Close All Tabs")).clicked() {
+                    if crate::iconset::button(ui, "Close All Tabs", "Close All Tabs", true)
+                        .clicked()
+                    {
                         actions.push(Action::CloseTabs(self.tabs.iter().map(|t| t.id).collect()));
                         ui.close();
                     }
@@ -2642,15 +2653,26 @@ impl App {
                                         .push(Action::SetColor(ColorTarget::Group(folder.clone())));
                                     ui.close();
                                 }
-                                if ui
-                                    .button(crate::lang::tr("Close Tabs of the Group"))
-                                    .clicked()
+                                if crate::iconset::button(
+                                    ui,
+                                    "Close Tabs of the Group",
+                                    "Close Tabs of the Group",
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     actions.push(Action::CloseTabs(members.clone()));
                                     ui.close();
                                 }
                                 ui.separator();
-                                if ui.button(crate::lang::tr("Do Not Group Tabs")).clicked() {
+                                if crate::iconset::button(
+                                    ui,
+                                    "Do Not Group Tabs",
+                                    "Do Not Group Tabs",
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     actions.push(Action::GroupTabs(false));
                                     ui.close();
                                 }
@@ -2753,39 +2775,42 @@ impl App {
                         session_detail(&tab.session)
                     ));
                     title.context_menu(|ui| {
-                        if ui.button(crate::lang::tr("Close Tab")).clicked() {
+                        if crate::iconset::button(ui, "Close Tab", "Close Tab", true).clicked() {
                             actions.push(Action::CloseTab(tab.id));
                             ui.close();
                         }
-                        if ui
-                            .add_enabled(
-                                ids.len() > 1,
-                                egui::Button::new(crate::lang::tr("Close Other Tabs")),
-                            )
-                            .clicked()
+                        if crate::iconset::button(
+                            ui,
+                            "Close Other Tabs",
+                            "Close Other Tabs",
+                            ids.len() > 1,
+                        )
+                        .clicked()
                         {
                             actions.push(Action::CloseTabs(
                                 ids.iter().copied().filter(|id| *id != tab.id).collect(),
                             ));
                             ui.close();
                         }
-                        if ui
-                            .add_enabled(
-                                i + 1 < ids.len(),
-                                egui::Button::new(crate::lang::tr("Close Tabs to the Right")),
-                            )
-                            .clicked()
+                        if crate::iconset::button(
+                            ui,
+                            "Close Tabs to the Right",
+                            "Close Tabs to the Right",
+                            i + 1 < ids.len(),
+                        )
+                        .clicked()
                         {
                             actions.push(Action::CloseTabs(ids[i + 1..].to_vec()));
                             ui.close();
                         }
-                        if ui.button(crate::lang::tr("Close All Tabs")).clicked() {
+                        if crate::iconset::button(ui, "Close All Tabs", "Close All Tabs", true)
+                            .clicked()
+                        {
                             actions.push(Action::CloseTabs(ids.clone()));
                             ui.close();
                         }
                         ui.separator();
-                        if ui
-                            .button(crate::lang::tr("New Tab (same session)"))
+                        if crate::iconset::button(ui, "New Tab", "New Tab (same session)", true)
                             .clicked()
                         {
                             actions.push(match tab.content {
@@ -2794,11 +2819,13 @@ impl App {
                             });
                             ui.close();
                         }
-                        if ui.button(crate::lang::tr("Reconnect")).clicked() {
+                        if crate::iconset::button(ui, "Reconnect", "Reconnect", true).clicked() {
                             actions.push(Action::Reconnect);
                             ui.close();
                         }
-                        if ui.button(crate::lang::tr("Connection Log…")).clicked() {
+                        if crate::iconset::button(ui, "Connection Log", "Connection Log…", true)
+                            .clicked()
+                        {
                             actions.push(Action::ShowLog(tab.id));
                             ui.close();
                         }
@@ -2808,7 +2835,8 @@ impl App {
                             ui.close();
                         }
                         if !tab.session.folder.is_empty()
-                            && ui.button(crate::lang::tr("Set Group Color…")).clicked()
+                            && crate::iconset::button(ui, "Set Color", "Set Group Color…", true)
+                                .clicked()
                         {
                             actions.push(Action::SetColor(ColorTarget::Group(
                                 tab.session.folder.clone(),
@@ -2816,8 +2844,7 @@ impl App {
                             ui.close();
                         }
                         let mut grouped = group_tabs;
-                        if ui
-                            .checkbox(&mut grouped, crate::lang::tr("Group Tabs"))
+                        if crate::iconset::toggle(ui, "Group Tabs", "Group Tabs", &mut grouped)
                             .on_hover_text(crate::lang::tr(
                                 "Show tabs together under the group of their session",
                             ))
@@ -3394,6 +3421,7 @@ impl eframe::App for App {
             dir: crate::icons::dir_of(&self.path),
             style: self.settings.icon_style.clone(),
             map: self.settings.menu_icons.clone(),
+            size: self.settings.icon_size.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, menu_icons));
         self.watch_idle(&ctx);
