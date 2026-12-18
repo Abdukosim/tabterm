@@ -411,3 +411,9 @@ a newer version.
 
 - X11 (Windows): the **X11 server (VcXsrv)** plugin comes with tabterm and is on by default (Options > Plugins turns it off). It adds the X server button at the top right of the toolbar (▶ start, ■ stop, a green dot while a server runs) and the Options > X11 page (display mode, clipboard, OpenGL, DPI, display number, remote access, extra arguments). The X server never starts by itself unless that page says so. The Windows zip and installer bring VcXsrv in the `xserver` folder. `DISPLAY` is set for `ssh`, and `-Y` is used on Windows (no `xauth` there).
 - Reconnecting a tab keeps what the terminal showed before.
+
+### 0.6.32 notes
+
+- X11: when the X server that tabterm started ends by itself, a window says so, with its exit code and the last lines of its log (`VCXSrv.N.log` in the temporary folder). A failed start at launch or with a session is shown too, not only written to the audit log.
+- A session that forwards X11 while no X server runs offers to start it (it still never starts by itself unless Options > X11 says so).
+- Options > X11 explains that the display number is this computer's (normally 0), not the `localhost:12.0` the server shows, and has "Back to 0". If nothing runs on the chosen display but an X server listens on another one, that one is used.

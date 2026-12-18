@@ -87,6 +87,8 @@ pub enum Dialog {
     Options(Box<OptionsState>),
     Quit,
     Message(String),
+    /// A session forwards X11 but no X server runs: offer to start it.
+    XServerOff,
     /// What a connection printed while it was made.
     Log {
         title: String,
@@ -1145,6 +1147,40 @@ let (ssh, serial, local) =
                                 ui.ctx().copy_text(text.clone());
                             }
                             if ui.button(crate::lang::tr("Close")).clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::XServerOff => {
+                        let display = self.settings.x11.display;
+                        ui.label(format!(
+                            "{} :{display}",
+                            crate::lang::tr(
+                                "This session forwards X11, but no X server is running on display"
+                            )
+                        ));
+                        ui.weak(crate::lang::tr(
+                            "Graphical programs started there cannot open their windows until it runs.",
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui.button(crate::lang::tr("▶ Start X server")).clicked() {
+                                keep = false;
+                                let started = match self.x_plugin() {
+                                    Some(plugin) => {
+                                        crate::xserver::ensure(&self.settings.x11, &plugin)
+                                            .map(|_| ())
+                                    }
+                                    None => Err(anyhow::anyhow!(
+                                        "the X11 server plugin is off (Options > Plugins)"
+                                    )),
+                                };
+                                if let Err(e) = started {
+                                    self.dialog = Some(Dialog::Message(format!(
+                                        "Cannot start the X server: {e:#}"
+                                    )));
+                                }
+                            }
+                            if ui.button(crate::lang::tr("Not now")).clicked() {
                                 keep = false;
                             }
                         });

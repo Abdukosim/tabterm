@@ -2439,7 +2439,19 @@ impl App {
                         changed = true;
                     }
                     ui.weak(format!("DISPLAY=127.0.0.1:{}.0", x.display));
+                    if x.display != 0 && ui.small_button(crate::lang::tr("Back to 0")).clicked() {
+                        x.display = 0;
+                        crate::xserver::set_watched(0);
+                        changed = true;
+                    }
                 });
+                ui.end_row();
+                ui.label("");
+                ui.weak(crate::lang::tr(
+                    "The display of this computer; leave it at 0. The server shows its own \
+                     number (for example DISPLAY=localhost:12.0): that one is chosen by the \
+                     server and does not go here.",
+                ));
                 ui.end_row();
 
                 ui.label(crate::lang::tr("X11 remote access"));
