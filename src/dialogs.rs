@@ -1206,8 +1206,11 @@ let (ssh, serial, local) =
                                 .hint_text(crate::lang::tr("Name of the group"))
                                 .desired_width(260.0),
                         );
-                        if !edit.has_focus() && !edit.lost_focus() {
+                        // Only at first: later the colour fields take the focus.
+                        let first = ui.make_persistent_id("tab group name focus");
+                        if !ui.data(|d| d.get_temp::<bool>(first).unwrap_or(false)) {
                             edit.request_focus();
+                            ui.data_mut(|d| d.insert_temp(first, true));
                         }
                         let enter =
                             edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1228,9 +1231,11 @@ let (ssh, serial, local) =
                                     g.color = *color;
                                 }
                                 keep = false;
+                                ui.data_mut(|d| d.remove_temp::<bool>(first));
                             }
                             if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
+                                ui.data_mut(|d| d.remove_temp::<bool>(first));
                             }
                         });
                     }

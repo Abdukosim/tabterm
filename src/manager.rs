@@ -332,6 +332,22 @@ impl App {
                     );
                     painter.rect_filled(bar, 1.5, color);
                 }
+                // While a tab of the session is in a tab group: the group's
+                // colour, beside the session's own bar. Shown only.
+                let group_color = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.session.name == session.name && t.session.host == session.host)
+                    .find_map(|t| t.group)
+                    .and_then(|g| self.tab_groups.iter().find(|x| x.id == g))
+                    .map(|g| g.color);
+                if let Some(color) = group_color {
+                    let bar = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(4.0, 4.0),
+                        egui::vec2(3.0, rect.height() - 8.0),
+                    );
+                    painter.rect_filled(bar, 1.5, color);
+                }
                 let text = if selected {
                     visuals.selection.stroke.color
                 } else {
