@@ -371,6 +371,8 @@ pub struct App {
     pub plugin_problems: Vec<String>,
     /// The login script for the tab that is about to be opened.
     pub pending_script: Option<crate::script::LoginScript>,
+    /// The old lines of a tab being connected again, for its new terminal.
+    pending_history: Option<crate::terminal::History>,
     /// Values typed for login scripts earlier in this run (no secrets).
     pub script_last: std::collections::HashMap<String, String>,
     pub fonts: Option<SystemFonts>,
@@ -432,6 +434,7 @@ impl App {
             plugins: Vec::new(),
             plugin_problems: Vec::new(),
             pending_script: None,
+            pending_history: None,
             script_last: std::collections::HashMap::new(),
             fonts: None,
             tabs: Vec::new(),
@@ -1059,6 +1062,7 @@ impl App {
     fn other_shell(&mut self, session: &Session, ctx: &egui::Context) -> Content {
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
         let log = self.log_config(session);
+        let history = self.pending_history.take();
         let terminal = if session.is_local() {
             let line = if session.command.trim().is_empty() {
                 self.settings.local_shell.clone()
@@ -1068,10 +1072,11 @@ impl App {
             let mut words = line.split_whitespace().map(str::to_string);
             let program = words.next().unwrap_or_else(default_shell);
             let args: Vec<String> = words.collect();
-            Terminal::spawn(&program, &args, &[], scrollback, log, ctx.clone())
+            Terminal::spawn(&program, &args, &[], scrollback, log, history, ctx.clone())
         } else if session.is_serial() {
-            crate::serial::SerialLine::from_session(session)
-                .and_then(|line| Terminal::spawn_serial(&line, scrollback, log, ctx.clone()))
+            crate::serial::SerialLine::from_session(session).and_then(|line| {
+                Terminal::spawn_serial(&line, scrollback, log, history, ctx.clone())
+            })
         } else {
             let plugin = self
                 .plugins
@@ -1081,7 +1086,7 @@ impl App {
             match plugin {
                 Some(plugin) => {
                     crate::plugin::command_for(plugin, session).and_then(|(program, args)| {
-                        Terminal::spawn(&program, &args, &[], scrollback, log, ctx.clone())
+                        Terminal::spawn(&program, &args, &[], scrollback, log, history, ctx.clone())
                     })
                 }
                 None => Err(anyhow::anyhow!(
@@ -1125,6 +1130,7 @@ impl App {
         }
         let scrollback = self.settings.scrollback.clamp(100, 100_000) as usize;
         let log = self.log_config(session);
+        let history = self.pending_history.take();
         let terminal = self.effective(&routed).and_then(|session| {
             ssh::args(&session)
                 .and_then(|args| {
@@ -1135,6 +1141,7 @@ impl App {
                         scrollback,
                         log,
                         script,
+                        history,
                         ctx.clone(),
                     )
                 })
@@ -1673,10 +1680,13 @@ impl App {
                     return;
                 };
                 let (id, session) = (tab.id, tab.session.clone());
+                // Keep what the old connection showed above the new one.
+                self.pending_history = tab.content.terminal().map(Terminal::take_history);
                 let content = match tab.content {
                     Content::Shell { .. } | Content::Split(_) => Some(self.shell(&session, ctx)),
                     Content::Files(_) => self.files(&session, ctx),
                 };
+                self.pending_history = None;
                 if let Some(content) = content
                     && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
                 {
