@@ -425,7 +425,13 @@ mod tests {
     fn x11_flags_only_for_the_shell() {
         let mut s = parse_target("admin@sw1").unwrap();
         s.x11 = true;
-        assert!(args(&s).unwrap().contains(&"-X".to_string()));
+        // Windows without `xauth` uses trusted forwarding, as -X would fail.
+        let untrusted = if cfg!(windows) && !has_xauth() {
+            "-Y"
+        } else {
+            "-X"
+        };
+        assert!(args(&s).unwrap().contains(&untrusted.to_string()));
         s.x11_trusted = true;
         let shell = args(&s).unwrap();
         assert!(shell.contains(&"-Y".to_string()) && !shell.contains(&"-X".to_string()));
