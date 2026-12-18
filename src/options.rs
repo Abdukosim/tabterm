@@ -2196,7 +2196,7 @@ impl App {
             });
         ui.add_space(10.0);
         ui.strong(crate::lang::tr("Tab groups"));
-        let mut grouped = self.settings.group_tabs;
+        let mut grouped = self.settings.group_by_folder;
         if ui
             .checkbox(
                 &mut grouped,

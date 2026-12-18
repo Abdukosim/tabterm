@@ -402,6 +402,11 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.36 notes
+
+- Tab groups are made only when you make one (tab menu > Add Tab to New Group). Opening a tab no longer creates a group by itself.
+- "Group Tabs" (tab menu, Options > Window > Tabs and panels) is an explicit choice, off by default. Settings files from earlier versions that had it on are not read as on: turn it on again if you want tabs grouped by their Session Manager group.
+
 ### 0.6.35 notes
 
 - Tab groups look like tabs: the label of a group is a block as tall as a tab, in the group's color, right before the group's tabs; the tabs of an open group take the group's color and a thin line in that color runs under them. A folded group is just the block, e.g. "▶ Test (3)". Click the block to fold or unfold.

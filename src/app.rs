@@ -1317,7 +1317,7 @@ impl App {
         });
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
-        if self.settings.group_tabs {
+        if self.settings.group_by_folder {
             let id = self.next_id;
             self.group_by_folder(&[id]);
         }
@@ -1579,7 +1579,7 @@ impl App {
     /// "Group Tabs": tabs go into the tab group of their session's group, or
     /// the groups made that way are dropped again.
     pub fn set_group_tabs(&mut self, on: bool) {
-        self.settings.group_tabs = on;
+        self.settings.group_by_folder = on;
         if on {
             let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
             self.group_by_folder(&ids);
@@ -2962,7 +2962,7 @@ impl App {
             })
             .collect();
         let items = self.tab_items();
-        let group_tabs = self.settings.group_tabs;
+        let group_tabs = self.settings.group_by_folder;
         let dragging = egui::DragAndDrop::payload::<DraggedTab>(ui.ctx()).map(|d| d.0);
         // Where each entry was drawn, for dropping a dragged tab.
         let mut slots: Vec<(Slot, egui::Rect)> = Vec::new();
