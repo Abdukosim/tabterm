@@ -406,3 +406,8 @@ a newer version.
 
 - Icons in the top menus (File, View, Options, Snippets, Help), in the toolbar and in the right-click menu. Options > Window > Icons > "Icon style": **Lines** (the old look, the default), **Tango** (the Tango icon library, public domain, see `assets/tango/README.txt`) or **Glossy** (drawn for tabterm; entries without a glossy picture use the line icon).
 - The same page lists every entry with a preview and a drop-down to pick your own imported icon for it ("Style default" goes back to the style); "Reset all to the style" clears them.
+
+### 0.6.31 notes
+
+- X11 (Windows), like MobaXterm: the **X11 server (VcXsrv)** plugin comes with tabterm and is on by default (Options > Plugins turns it off). It adds the X server button at the top right of the toolbar (▶ start, ■ stop, a green dot while a server runs) and the Options > X11 page (display mode, clipboard, OpenGL, DPI, display number, remote access, extra arguments). The X server never starts by itself unless that page says so. The Windows zip and installer bring VcXsrv in the `xserver` folder. `DISPLAY` is set for `ssh`, and `-Y` is used on Windows (no `xauth` there).
+- Reconnecting a tab keeps what the terminal showed before.
