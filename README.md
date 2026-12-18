@@ -404,6 +404,7 @@ a newer version.
 
 ### 0.6.36 notes
 
+- Done in a new group keeps the group open (before, it folded it). An open group shows "▼ Name", a folded one "▶ Name (n)"; the label text sits in the middle of the block, also in the side list.
 - Tab groups are made only when you make one (tab menu > Add Tab to New Group). Opening a tab no longer creates a group by itself.
 - "Group Tabs" (tab menu, Options > Window > Tabs and panels) is an explicit choice, off by default. Settings files from earlier versions that had it on are not read as on: turn it on again if you want tabs grouped by their Session Manager group.
 
@@ -416,7 +417,7 @@ a newer version.
 
 ### 0.6.34 notes
 
-- New tab group: tab menu > Add Tab to New Group (or ▼ list > New Tab Group) creates "Group 1" at once; then click the tabs that belong in it (a tick marks them, click again to take one out). **Done** or Enter folds the group into its label, e.g. "Group 1 (3)". Click the label to open it again.
+- New tab group: tab menu > Add Tab to New Group (or ▼ list > New Tab Group) creates "Group 1" at once; then click the tabs that belong in it (a tick marks them, click again to take one out). **Done** or Enter finishes: the group stays open, its tabs in the group color with a thin line under them. Click the label to fold it into "▶ Group 1 (3)" and again to open it.
 - A folded group hides all its tabs; the tabs of an open group stand together in one frame of the group's color.
 - The Session Manager is softer: taller rows, a status dot (filled while connected), the host on the right, colored group headings with a count, and a filter and two buttons of one style.
 - The Session Manager is hidden and shown with a thin handle on its edge (click to fold it to a narrow strip, click the strip to open it again). The old pin and close buttons are gone.

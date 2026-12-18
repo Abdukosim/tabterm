@@ -1636,9 +1636,9 @@ impl App {
                     return;
                 };
                 self.tidy_groups();
+                // The group stays open: its tabs in the group color, with the line under them.
                 if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
                     g.collapsed = false;
-                    self.group_cmd(GroupCmd::Toggle(group));
                 }
             }
             GroupCmd::Add(tab, group) => {
@@ -3025,7 +3025,7 @@ impl App {
                             crate::lang::tr(
                                 "Click tabs to put them into the group or take them out."
                             ),
-                            crate::lang::tr("Done (or Enter) folds the group.")
+                            crate::lang::tr("Done (or Enter) finishes the group.")
                         ));
                     if note.clicked() {
                         actions.push(Action::TabGroup(GroupCmd::DonePicking));
@@ -3062,18 +3062,21 @@ impl App {
                                 .inner_margin(egui::Margin::symmetric(9, 4))
                                 .show(ui, |ui| {
                                     // As tall as the tabs, which hold a dot and a close button.
-                                    ui.set_min_height(22.0);
                                     if vertical {
                                         ui.set_width(ui.available_width());
                                     }
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(shorten(&text, 30))
-                                                .strong()
-                                                .color(fg),
-                                        )
-                                        .selectable(false),
-                                    );
+                                    // Centered in the height of a tab, also in the list.
+                                    ui.horizontal(|ui| {
+                                        ui.set_min_height(22.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(shorten(&text, 30))
+                                                    .strong()
+                                                    .color(fg),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    });
                                 });
                             let rect = block.response.rect;
                             let label = ui.interact(
