@@ -46,25 +46,6 @@ jobs:
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         run: Copy-Item signed-exe/tabterm.exe target/release/tabterm.exe -Force
-      # VcXsrv (open X server, its own licence) goes into the `xserver` folder,
-      # where tabterm looks for it. A failure here leaves it out, nothing more.
-      - name: Fetch VcXsrv
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $release = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } `
-            https://api.github.com/repos/marchaesen/vcxsrv/releases/latest
-          $asset = $release.assets | Where-Object { $_.name -match '^vcxsrv-64\..*installer\.exe$' } | Select-Object -First 1
-          if (-not $asset) { throw "no 64-bit installer in $($release.tag_name)" }
-          Invoke-WebRequest $asset.browser_download_url -OutFile vcxsrv-setup.exe
-          7z x vcxsrv-setup.exe -oxserver -y | Out-Null
-          Get-ChildItem xserver -Filter '$*' | Remove-Item -Recurse -Force
-          Remove-Item xserver\uninstall.exe -ErrorAction SilentlyContinue
-          if (-not (Test-Path xserver\vcxsrv.exe)) { throw "vcxsrv.exe is not in the installer" }
-          "VcXsrv $($release.tag_name), https://github.com/marchaesen/vcxsrv (source and licence there)." |
-            Out-File -Encoding utf8 xserver\SOURCE.txt
       - name: Installer
         shell: pwsh
         run: |
@@ -101,7 +82,6 @@ jobs:
           $dir = "tabterm-$v-windows-x64"
           New-Item -ItemType Directory $dir | Out-Null
           Copy-Item target/release/tabterm.exe, README.md $dir
-          if (Test-Path xserver\vcxsrv.exe) { Copy-Item xserver "$dir\xserver" -Recurse }
           Compress-Archive $dir "$dir.zip"
           "ZIP=$dir.zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - uses: actions/upload-artifact@v4

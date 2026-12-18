@@ -254,7 +254,8 @@ started by hand.
 tabterm comes with one, **X11 server (VcXsrv)** (`plugins/x11-server`). It is
 put in the `plugins` folder and switched on at the first start; after that
 switching it off or removing it is kept. It never starts the server by itself:
-that is chosen on the X11 page.
+that is chosen on the X11 page. When none of its programs exists, the X
+server button offers to download VcXsrv from its release page and install it.
 
 ```toml
 name = "X11 server (VcXsrv)"
@@ -262,8 +263,8 @@ protocol = "x11-server"
 kind = "x-server"
 
 [windows]
-program = "{app}/xserver/vcxsrv.exe"     # the first that exists is used
-alternatives = ["{programfiles}/VcXsrv/vcxsrv.exe", "{dir}/vcxsrv.exe"]
+program = "{programfiles}/VcXsrv/vcxsrv.exe"   # the first that exists is used
+alternatives = ["{app}/xserver/vcxsrv.exe", "{dir}/vcxsrv.exe"]
 args = [":{display}", "{options}"]
 ```
 

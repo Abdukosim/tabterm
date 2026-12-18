@@ -267,9 +267,11 @@ tabterm starts", "Start it when a session that forwards X11 opens"; both off
 by default). An X server started by someone else (X410, Xming, VcXsrv by
 hand) is used as it is.
 
-tabterm starts VcXsrv from an `xserver` folder beside `tabterm.exe` (the
-Windows zip and installer bring one), or from `Program Files\VcXsrv`, or the
-program chosen in Options > X11. `DISPLAY` is set to `127.0.0.1:0.0` for `ssh`
+tabterm starts VcXsrv from `Program Files\VcXsrv` (or an `xserver` folder
+beside `tabterm.exe`, or the program chosen in Options > X11). It is not in
+the tabterm packages, to keep them small: when it is not installed yet, ▶
+offers to download the latest VcXsrv from its release page and install it
+(about 40 MB; Windows asks for permission once). `DISPLAY` is set to `127.0.0.1:0.0` for `ssh`
 when it is not set already, and a server tabterm started is stopped when
 tabterm ends. Windows OpenSSH has no `xauth`, so there tabterm uses trusted
 forwarding (`-Y`), as `-X` would not work.
@@ -417,3 +419,7 @@ a newer version.
 - X11: when the X server that tabterm started ends by itself, a window says so, with its exit code and the last lines of its log (`VCXSrv.N.log` in the temporary folder). A failed start at launch or with a session is shown too, not only written to the audit log.
 - A session that forwards X11 while no X server runs offers to start it (it still never starts by itself unless Options > X11 says so).
 - Options > X11 explains that the display number is this computer's (normally 0), not the `localhost:12.0` the server shows, and has "Back to 0". If nothing runs on the chosen display but an X server listens on another one, that one is used.
+
+### 0.6.33 notes
+
+- The Windows zip and installer no longer contain VcXsrv, so they are small again. The first time the X server is started (▶ at the top right, the start question of an X11 session, or Options > X11) and none is installed, tabterm offers to download the latest VcXsrv from its release page and install it, with a progress bar. A program chosen in Options > X11 still works as before.

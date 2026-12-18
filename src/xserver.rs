@@ -428,6 +428,7 @@ mod tests {
         assert!(p.is_x_server() && !p.adds_protocol());
         assert_eq!(p.manifest.protocol, "x11-server");
         assert_eq!(p.manifest.windows.alternatives.len(), 5);
+        assert!(p.manifest.windows.program.starts_with("{programfiles}"));
     }
 
     #[test]

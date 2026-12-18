@@ -89,6 +89,8 @@ pub enum Dialog {
     Message(String),
     /// A session forwards X11 but no X server runs: offer to start it.
     XServerOff,
+    /// No X server on this computer yet: offer to download and install it.
+    XServerDownload,
     /// What a connection printed while it was made.
     Log {
         title: String,
@@ -1165,22 +1167,94 @@ let (ssh, serial, local) =
                         ui.horizontal(|ui| {
                             if ui.button(crate::lang::tr("▶ Start X server")).clicked() {
                                 keep = false;
-                                let started = match self.x_plugin() {
-                                    Some(plugin) => {
-                                        crate::xserver::ensure(&self.settings.x11, &plugin)
-                                            .map(|_| ())
-                                    }
-                                    None => Err(anyhow::anyhow!(
-                                        "the X11 server plugin is off (Options > Plugins)"
-                                    )),
-                                };
-                                if let Err(e) = started {
-                                    self.dialog = Some(Dialog::Message(format!(
-                                        "Cannot start the X server: {e:#}"
-                                    )));
-                                }
+                                self.start_x_server();
                             }
                             if ui.button(crate::lang::tr("Not now")).clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::XServerDownload => {
+                        use crate::xinstall::State;
+                        ui.strong(crate::lang::tr("The X server is not installed"));
+                        ui.label(crate::lang::tr(
+                            "tabterm can download VcXsrv (a free X server, about 40 MB) from its \
+                             release page and install it into Program Files. Windows asks for \
+                             permission once.",
+                        ));
+                        ui.hyperlink_to(crate::lang::tr("Release page"), crate::xinstall::PAGE);
+                        ui.add_space(6.0);
+                        let state = crate::xinstall::state();
+                        match &state {
+                            State::Idle | State::Done(_) => {}
+                            State::Looking => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(crate::lang::tr("Looking for the latest version…"));
+                                });
+                            }
+                            State::Downloading { got, total } => {
+                                let part = if *total > 0 {
+                                    *got as f32 / *total as f32
+                                } else {
+                                    0.0
+                                };
+                                ui.add(egui::ProgressBar::new(part).show_percentage());
+                                ui.weak(format!(
+                                    "{:.1} / {:.1} MB",
+                                    *got as f64 / 1_048_576.0,
+                                    *total as f64 / 1_048_576.0
+                                ));
+                            }
+                            State::Installing => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(crate::lang::tr(
+                                        "Installing… (allow it in the Windows window)",
+                                    ));
+                                });
+                            }
+                            State::Failed(e) => {
+                                ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                                ui.weak(crate::lang::tr(
+                                    "You can also install it by hand from the release page, or \
+                                     choose the program under Options > X11.",
+                                ));
+                            }
+                        }
+                        if let State::Done(program) = &state {
+                            // Installed: start it, as the user asked for.
+                            crate::xinstall::reset();
+                            keep = false;
+                            if let Some(plugin) = self.x_plugin()
+                                && let Err(e) = crate::xserver::ensure(&self.settings.x11, &plugin)
+                            {
+                                self.dialog = Some(Dialog::Message(format!(
+                                    "VcXsrv was installed ({}), but it did not start: {e:#}",
+                                    program.display()
+                                )));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let busy = crate::xinstall::busy();
+                            let label = if matches!(state, State::Failed(_)) {
+                                "Try again"
+                            } else {
+                                "Download and install"
+                            };
+                            if ui
+                                .add_enabled(!busy, egui::Button::new(crate::lang::tr(label)))
+                                .clicked()
+                            {
+                                crate::xinstall::reset();
+                                crate::xinstall::start(ctx.clone());
+                            }
+                            let close = if busy { "Hide" } else { "Cancel" };
+                            if ui.button(crate::lang::tr(close)).clicked() {
+                                if !busy {
+                                    crate::xinstall::reset();
+                                }
                                 keep = false;
                             }
                         });

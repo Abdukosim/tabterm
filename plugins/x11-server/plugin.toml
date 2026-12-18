@@ -11,15 +11,16 @@ label = "X11 server"
 kind = "x-server"
 
 [windows]
-# The first program that exists is used. {app}: the folder of tabterm.exe
-# (its `xserver` folder holds the VcXsrv that comes with tabterm),
-# {dir}: this plugin's folder, {programfiles}: C:\Program Files.
-program = "{app}/xserver/vcxsrv.exe"
+# The first program that exists is used. When there is none, tabterm offers
+# to download VcXsrv and install it into Program Files.
+# {programfiles}: C:\Program Files, {app}: the folder of tabterm.exe,
+# {dir}: this plugin's folder.
+program = "{programfiles}/VcXsrv/vcxsrv.exe"
 alternatives = [
-    "{dir}/vcxsrv.exe",
-    "{programfiles}/VcXsrv/vcxsrv.exe",
     "{programfiles86}/VcXsrv/vcxsrv.exe",
     "{localappdata}/Programs/VcXsrv/vcxsrv.exe",
+    "{app}/xserver/vcxsrv.exe",
+    "{dir}/vcxsrv.exe",
     "{programfiles86}/Xming/Xming.exe",
 ]
 # {display}: the display number; {options}: the choices of Options > X11

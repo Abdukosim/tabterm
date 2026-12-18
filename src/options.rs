@@ -2314,12 +2314,8 @@ impl App {
             ui.label(crate::lang::tr(text));
             match state {
                 Running::Stopped => {
-                    if ui.button(crate::lang::tr("▶ Start")).clicked()
-                        && let Err(e) = crate::xserver::ensure(&self.settings.x11, &plugin)
-                    {
-                        self.dialog = Some(crate::dialogs::Dialog::Message(format!(
-                            "Cannot start the X server: {e:#}"
-                        )));
+                    if ui.button(crate::lang::tr("▶ Start")).clicked() {
+                        self.start_x_server();
                     }
                 }
                 Running::Ours => {
@@ -2370,12 +2366,21 @@ impl App {
         });
         match crate::xserver::find(x, &plugin) {
             Some(found) => ui.weak(format!("{} {}", crate::lang::tr("Uses"), found.display())),
-            None => ui.colored_label(
-                Color32::from_rgb(0xe5, 0xa5, 0x0a),
-                crate::lang::tr(
-                    "No X server found. Install VcXsrv, or put it in the xserver folder beside tabterm.exe.",
-                ),
-            ),
+            None => {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        Color32::from_rgb(0xe5, 0xa5, 0x0a),
+                        crate::lang::tr("No X server is installed yet."),
+                    );
+                    if ui
+                        .button(crate::lang::tr("Download and install…"))
+                        .clicked()
+                    {
+                        self.dialog = Some(crate::dialogs::Dialog::XServerDownload);
+                    }
+                })
+                .response
+            }
         };
         ui.add_space(10.0);
 
