@@ -237,7 +237,7 @@ Colors are saved with the session, so its tabs open in them every time. They can
 
 ### Tab groups
 
-Right-click a tab and choose **Add Tab to New Group** (or **Add Tab to Group** for one that exists). A group has a name and a color, shown as a colored label before its tabs; its tabs take the group's color unless they have one of their own, and a line in that color ties them to the label.
+Right-click a tab and choose **Add Tab to New Group**: the group "Group 1" appears, click the tabs that belong in it and press **Done** (or Enter); the group folds into its label. **Add Tab to Group** adds a tab to one that exists. A group has a name and a color, shown as a colored label before its tabs; its tabs take the group's color unless they have one of their own, and a line in that color ties them to the label.
 
 - Click the label to fold the group (only its label stays, with the number of tabs) and again to unfold it.
 - Drag a tab to move it: between two tabs of a group, or right after its label, it joins the group; dropped onto a label it goes to the end of that group; outside any group it leaves. **Remove from Group** in the tab menu does the same.
@@ -401,6 +401,13 @@ a newer version.
 ### 0.6.29 notes
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
+
+### 0.6.34 notes
+
+- New tab group: tab menu > Add Tab to New Group (or ▼ list > New Tab Group) creates "Group 1" at once; then click the tabs that belong in it (a tick marks them, click again to take one out). **Done** or Enter folds the group into its label, e.g. "Group 1 (3)". Click the label to open it again.
+- A folded group hides all its tabs; the tabs of an open group stand together in one frame of the group's color.
+- The Session Manager is softer: taller rows, a status dot (filled while connected), the host on the right, colored group headings with a count, and a filter and two buttons of one style.
+- The Session Manager is hidden and shown with a thin handle on its edge (click to fold it to a narrow strip, click the strip to open it again). The old pin and close buttons are gone.
 
 ### 0.6.33 notes
 
