@@ -21,27 +21,53 @@ fn drop_target(ui: &egui::Ui, response: &egui::Response) -> bool {
 
 impl App {
     pub fn manager(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The count lives in the title so that selecting never shifts the tree.
-        ui.horizontal(|ui| {
-            if ui.button(crate::lang::tr("+ Session")).clicked() {
-                actions.push(Action::New(String::new()));
+        // The filter and the two buttons share one look: same height and
+        // corners.
+        const HEIGHT: f32 = 28.0;
+        ui.scope(|ui| {
+            let visuals = ui.visuals_mut();
+            for w in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+            ] {
+                w.corner_radius = egui::CornerRadius::same(6);
             }
-            if ui.button(crate::lang::tr("+ Group")).clicked() {
-                // Selected sessions go into the new group.
-                let members = self.selected.iter().copied().collect();
-                actions.push(Action::NewFolder(String::new(), members));
-            }
-            // Beside the buttons, so that selecting never shifts the tree.
-            if self.selected.len() > 1 {
-                ui.weak(format!("{} selected", self.selected.len()));
-            }
+            visuals.widgets.inactive.bg_stroke =
+                Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text(crate::lang::tr("Filter…"))
+                    .margin(egui::vec2(8.0, 6.0))
+                    .min_size(egui::vec2(0.0, HEIGHT))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                let size = egui::vec2(width, HEIGHT);
+                if ui
+                    .add(egui::Button::new(crate::lang::tr("+ Session")).min_size(size))
+                    .clicked()
+                {
+                    actions.push(Action::New(String::new()));
+                }
+                if ui
+                    .add(egui::Button::new(crate::lang::tr("+ Group")).min_size(size))
+                    .on_hover_text(crate::lang::tr("Selected sessions go into the new group"))
+                    .clicked()
+                {
+                    // Selected sessions go into the new group.
+                    let members = self.selected.iter().copied().collect();
+                    actions.push(Action::NewFolder(String::new(), members));
+                }
+            });
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("Filter…")
-                .desired_width(f32::INFINITY),
-        );
-        ui.separator();
+        // Below the buttons, so that selecting never shifts the tree.
+        if self.selected.len() > 1 {
+            ui.weak(format!("{} selected", self.selected.len()));
+        }
+        ui.add_space(6.0);
 
         let filter = self.filter.trim().to_lowercase();
         let visible: HashSet<usize> = self
@@ -149,21 +175,62 @@ impl App {
             if filtering {
                 state.set_open(true);
             }
+            // The heading is tinted with the group's colour, when it has one.
+            let color = self
+                .store
+                .group_styles
+                .get(folder)
+                .and_then(crate::tabcolor::tab_color);
+            let count = self
+                .store
+                .sessions
+                .iter()
+                .filter(|s| &s.folder == folder || s.folder.starts_with(&prefix))
+                .count();
+            let back = ui.painter().add(egui::Shape::Noop);
+            ui.add_space(2.0);
             let header = state.show_header(ui, |ui| {
+                ui.set_min_height(size + 10.0);
                 look.show(ui, &icon_dir, size + 2.0);
-                ui.add(egui::Label::new(egui::RichText::new(name).size(size)).selectable(false));
-                if let Some(color) = self
-                    .store
-                    .group_styles
-                    .get(folder)
-                    .and_then(crate::tabcolor::tab_color)
-                {
-                    ui.label(egui::RichText::new("●").size(size - 2.0).color(color))
-                        .on_hover_text(crate::lang::tr("Color of the group's tabs"));
-                }
+                ui.add(
+                    egui::Label::new(egui::RichText::new(name).size(size).strong())
+                        .selectable(false),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(count.to_string())
+                            .size(size - 2.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                });
             });
             let (_, head, _) = header
                 .body(|ui| self.tree(ui, folder, folders, visible, filtering, order, actions));
+            {
+                let mut rect = head.response.rect;
+                rect.max.x = ui.max_rect().max.x;
+                let visuals = ui.visuals();
+                let fill = match color {
+                    Some(c) => c.gamma_multiply(0.18),
+                    None => visuals.widgets.inactive.weak_bg_fill.gamma_multiply(0.6),
+                };
+                ui.painter()
+                    .set(back, egui::Shape::rect_filled(rect, 6.0, fill));
+                if let Some(c) = color {
+                    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+                    ui.painter().rect_filled(
+                        bar,
+                        egui::CornerRadius {
+                            nw: 6,
+                            sw: 6,
+                            ne: 0,
+                            se: 0,
+                        },
+                        c,
+                    );
+                }
+            }
             // The whole row (not the arrow) toggles, takes drops and has a menu.
             let mut rect = head.response.rect;
             rect.min.x += size + 4.0;
@@ -239,33 +306,70 @@ impl App {
                 t.session.name == session.name && t.session.host == session.host && t.is_running()
             });
             let size = self.settings.list_font_size;
-            let font = egui::FontId::proportional(size);
-            let mut job = egui::text::LayoutJob::default();
-            let dot = if open {
-                Color32::from_rgb(0x3f, 0xb9, 0x50)
-            } else {
-                Color32::from_rgb(0x3d, 0xae, 0xe9)
-            };
-            job.append("🖥 ", 0.0, egui::TextFormat::simple(font.clone(), dot));
-            job.append(
-                &session.name,
-                0.0,
-                egui::TextFormat::simple(font.clone(), Color32::PLACEHOLDER),
-            );
-            // Its own tab colour, so that it is seen before connecting.
-            let own = !session.style.is_empty();
-            if let Some(color) = own
-                .then(|| crate::tabcolor::tab_color(&self.store.style_of(&session)))
-                .flatten()
-            {
-                job.append(" ●", 0.0, egui::TextFormat::simple(font, color));
+            let selected = self.selected.contains(&i);
+            // A row of its own: status dot, name, the host on the right and
+            // the session's own colour as a bar at the left edge.
+            let width = ui.available_width();
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, size + 12.0), Sense::click_and_drag());
+            let response = response.on_hover_text(format!("{}:{}", session.host, session.port));
+            if ui.is_rect_visible(rect) {
+                let visuals = ui.visuals();
+                let painter = ui.painter();
+                if selected {
+                    painter.rect_filled(rect, 6.0, visuals.selection.bg_fill);
+                } else if response.hovered() {
+                    painter.rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
+                }
+                let own = !session.style.is_empty();
+                if let Some(color) = own
+                    .then(|| crate::tabcolor::tab_color(&self.store.style_of(&session)))
+                    .flatten()
+                {
+                    let bar = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(0.0, 4.0),
+                        egui::vec2(3.0, rect.height() - 8.0),
+                    );
+                    painter.rect_filled(bar, 1.5, color);
+                }
+                let text = if selected {
+                    visuals.selection.stroke.color
+                } else {
+                    visuals.text_color()
+                };
+                let weak = if selected {
+                    text.gamma_multiply(0.75)
+                } else {
+                    visuals.weak_text_color()
+                };
+                let dot = rect.left_center() + egui::vec2(12.0, 0.0);
+                if open {
+                    painter.circle_filled(dot, 4.0, Color32::from_rgb(0x3f, 0xb9, 0x50));
+                } else {
+                    painter.circle_stroke(dot, 3.5, Stroke::new(1.3, weak));
+                }
+                let font = egui::FontId::proportional(size);
+                let name = painter.layout_no_wrap(session.name.clone(), font.clone(), text);
+                let name_pos = egui::pos2(dot.x + 10.0, rect.center().y - name.size().y / 2.0);
+                let name_right = name_pos.x + name.size().x;
+                painter.galley(name_pos, name, text);
+                // The host, if there is room for it.
+                let host = if session.is_local() {
+                    String::new()
+                } else {
+                    session.host.clone()
+                };
+                let small = egui::FontId::proportional(size - 2.0);
+                let host = painter.layout_no_wrap(host, small, weak);
+                let host_x = rect.right() - 8.0 - host.size().x;
+                if host_x > name_right + 12.0 {
+                    painter.galley(
+                        egui::pos2(host_x, rect.center().y - host.size().y / 2.0),
+                        host,
+                        weak,
+                    );
+                }
             }
-            let response = ui
-                .add(
-                    egui::Button::selectable(self.selected.contains(&i), job)
-                        .sense(Sense::click_and_drag()),
-                )
-                .on_hover_text(format!("{}:{}", session.host, session.port));
             if response.clicked() {
                 let modifiers = ui.input(|input| input.modifiers);
                 self.click_session(i, modifiers);

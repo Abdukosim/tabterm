@@ -439,9 +439,6 @@ pub struct App {
     pub order: Vec<usize>,
     pub filter: String,
     show_manager: bool,
-    /// Unpinned Session Manager is showing over the terminal.
-    sidebar_open: bool,
-    overlay_id: egui::Id,
     /// The "Enter host" box of the toolbar.
     quick_host: String,
     pub dialog: Option<Dialog>,
@@ -466,6 +463,8 @@ pub struct App {
     quit_from_tray: bool,
     /// The groups of tabs, in no particular order (the tabs give it).
     pub tab_groups: Vec<TabGroup>,
+    /// The group whose tabs are being picked with the mouse.
+    picking: Option<u64>,
     next_group: u64,
 }
 
@@ -500,8 +499,6 @@ impl App {
             order: Vec::new(),
             filter: String::new(),
             show_manager: true,
-            sidebar_open: false,
-            overlay_id: egui::Id::unique("sessions overlay"),
             quick_host: String::new(),
             dialog: None,
             update_rx: None,
@@ -519,6 +516,7 @@ impl App {
             tray: None,
             quit_from_tray: false,
             tab_groups: Vec::new(),
+            picking: None,
             next_group: 0,
             path,
         };
@@ -1474,8 +1472,10 @@ impl App {
             self.active = i;
         }
         let tabs = &self.tabs;
+        let picking = self.picking;
+        // The group being picked for may still be empty.
         self.tab_groups
-            .retain(|g| tabs.iter().any(|t| t.group == Some(g.id)));
+            .retain(|g| picking == Some(g.id) || tabs.iter().any(|t| t.group == Some(g.id)));
     }
 
     fn new_group(&mut self, name: String, folder: Option<String>, color: Color32) -> u64 {
@@ -1561,18 +1561,47 @@ impl App {
     fn group_cmd(&mut self, cmd: GroupCmd) {
         match cmd {
             GroupCmd::New(tabs) => {
-                let n = self.tab_groups.len() + 1;
+                // Another picking ends first.
+                if self.picking.is_some() {
+                    self.group_cmd(GroupCmd::DonePicking);
+                }
                 let color = crate::tabgroups::next_color(&self.tab_groups);
-                let group =
-                    self.new_group(format!("{} {n}", crate::lang::tr("Group")), None, color);
+                let name = crate::tabgroups::next_name(&self.tab_groups, &crate::lang::tr("Group"));
+                let group = self.new_group(name, None, color);
                 // The tabs stay where the first of them is.
                 for t in &mut self.tabs {
                     if tabs.contains(&t.id) {
                         t.group = Some(group);
                     }
                 }
+                // Now the other tabs are clicked into it (or out again).
+                self.picking = Some(group);
                 self.tidy_groups();
-                self.group_cmd(GroupCmd::Edit(group));
+            }
+            GroupCmd::Pick(tab) => {
+                let Some(group) = self.picking else {
+                    return;
+                };
+                let inside = self
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == tab && t.group == Some(group));
+                if inside {
+                    self.group_cmd(GroupCmd::Remove(tab));
+                } else {
+                    self.join_group(tab, group);
+                    self.tidy_groups();
+                }
+            }
+            GroupCmd::DonePicking => {
+                let Some(group) = self.picking.take() else {
+                    return;
+                };
+                self.tidy_groups();
+                if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
+                    g.collapsed = false;
+                    self.group_cmd(GroupCmd::Toggle(group));
+                }
             }
             GroupCmd::Add(tab, group) => {
                 self.join_group(tab, group);
@@ -1597,8 +1626,32 @@ impl App {
                 self.tidy_groups();
             }
             GroupCmd::Toggle(group) => {
-                if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
-                    g.collapsed = !g.collapsed;
+                let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) else {
+                    return;
+                };
+                g.collapsed = !g.collapsed;
+                let folded = g.collapsed;
+                let inside = |t: &Tab| t.group == Some(group);
+                if folded {
+                    // Its tabs hide; the one in use gives way to the nearest
+                    // tab that is still shown, if there is one.
+                    if self.tabs.get(self.active).is_some_and(inside) {
+                        let groups = &self.tab_groups;
+                        let shown = |t: &Tab| {
+                            !t.group
+                                .is_some_and(|g| groups.iter().any(|x| x.id == g && x.collapsed))
+                        };
+                        let after = (self.active..self.tabs.len()).find(|&i| shown(&self.tabs[i]));
+                        let before = (0..self.active).rev().find(|&i| shown(&self.tabs[i]));
+                        if let Some(i) = after.or(before) {
+                            self.active = i;
+                            self.focus_terminal = true;
+                        }
+                    }
+                } else if let Some(i) = self.tabs.iter().position(inside) {
+                    // Opening a group shows its first tab.
+                    self.active = i;
+                    self.focus_terminal = true;
                 }
             }
             GroupCmd::Edit(group) => {
@@ -1938,7 +1991,6 @@ impl App {
             }
             Action::ManagerRight(right) => {
                 self.settings.manager_right = right;
-                self.sidebar_open = false;
                 self.save_settings();
             }
             Action::ShowLog(id) => {
@@ -2084,7 +2136,6 @@ impl App {
                 )
                 .changed()
                 {
-                    self.sidebar_open = false;
                     self.save_settings();
                 }
                 self.tab_bar_menu(ui, actions);
@@ -2621,9 +2672,15 @@ impl App {
                 items.push(TabItem::Group(group, count));
             }
             let folded = self.tab_groups.iter().any(|g| g.id == group && g.collapsed);
-            if !folded || i == self.active {
+            if !folded {
                 items.push(TabItem::Tab(i));
             }
+        }
+        // A group being picked for that has no tab yet.
+        if let Some(group) = self.picking
+            && !seen.contains(&group)
+        {
+            items.push(TabItem::Group(group, 0));
         }
         items
     }
@@ -2759,6 +2816,13 @@ impl App {
                     }
                 }
                 ui.separator();
+                if crate::iconset::button(ui, "Add Tab to New Group", "New Tab Group", true)
+                    .on_hover_text(crate::lang::tr("Then click the tabs that belong in it"))
+                    .clicked()
+                {
+                    actions.push(Action::TabGroup(GroupCmd::New(Vec::new())));
+                    ui.close();
+                }
                 this.tab_bar_menu(ui, actions);
             });
         };
@@ -2803,6 +2867,15 @@ impl App {
     fn tab_strip(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, labels: &[String]) {
         let side = self.settings.tab_bar;
         let vertical = side.is_vertical();
+        let picking = self.picking;
+        if picking.is_some()
+            && ui.input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Enter)
+                    || i.consume_key(Modifiers::NONE, Key::Escape)
+            })
+        {
+            actions.push(Action::TabGroup(GroupCmd::DonePicking));
+        }
         // The wheel scrolls the tabs sideways, and a tab that is chosen (or opened)
         // is brought into view.
         let wheel = if !vertical && ui.rect_contains_pointer(ui.max_rect()) {
@@ -2895,6 +2968,34 @@ impl App {
                     Side::Left | Side::Right => egui::CornerRadius::same(4),
                 };
                 let full = ui.available_width();
+                // Each open group sits in one frame of its colour, with its
+                // label: drawn under them once their places are known.
+                let mut frames: Vec<(u64, egui::layers::ShapeIdx, egui::Rect)> = Vec::new();
+                if let Some(g) = picking.and_then(|p| groups.iter().find(|g| g.id == p)) {
+                    let note = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("✔ {}", crate::lang::tr("Done")))
+                                    .strong()
+                                    .color(crate::tabcolor::text_on(g.color)),
+                            )
+                            .fill(g.color)
+                            .corner_radius(8),
+                        )
+                        .on_hover_text(format!(
+                            "{}\n{}",
+                            crate::lang::tr(
+                                "Click tabs to put them into the group or take them out."
+                            ),
+                            crate::lang::tr("Done (or Enter) folds the group.")
+                        ));
+                    if note.clicked() {
+                        actions.push(Action::TabGroup(GroupCmd::DonePicking));
+                    }
+                    if !vertical {
+                        ui.weak(format!("{} {}", crate::lang::tr("Click tabs for"), g.name));
+                    }
+                }
                 for item in &items {
                     let i = match item {
                         TabItem::Tab(i) => *i,
@@ -2902,13 +3003,21 @@ impl App {
                             let Some(g) = groups.iter().find(|g| g.id == *group) else {
                                 continue;
                             };
-                            let arrow = if g.collapsed { "▶" } else { "▼" };
+                            let picked = picking == Some(g.id);
+                            let arrow = if g.collapsed && !picked { "▶" } else { "▼" };
                             let fg = crate::tabcolor::text_on(g.color);
-                            let text = if g.collapsed {
+                            let text = if g.collapsed || picked {
                                 format!("{arrow} {} ({count})", g.name)
                             } else {
                                 format!("{arrow} {}", g.name)
                             };
+                            // A folded group that holds the tab in use is outlined.
+                            let holds_active = self
+                                .tabs
+                                .get(self.active)
+                                .is_some_and(|t| t.group == Some(g.id));
+                            let back = (!g.collapsed && *count > 0)
+                                .then(|| ui.painter().add(egui::Shape::Noop));
                             let mut button = egui::Button::new(
                                 egui::RichText::new(shorten(&text, 30))
                                     .size(11.5)
@@ -2917,6 +3026,10 @@ impl App {
                             )
                             .fill(g.color)
                             .corner_radius(8);
+                            if g.collapsed && holds_active {
+                                button = button
+                                    .stroke(egui::Stroke::new(2.0, visuals.strong_text_color()));
+                            }
                             if vertical {
                                 button = button.min_size(egui::vec2(full, 0.0));
                             }
@@ -2940,8 +3053,15 @@ impl App {
                                 crate::lang::tr("Click to fold or unfold the group")
                             ));
                             slots.push((Slot::Label(g.id), label.rect));
+                            if let Some(back) = back {
+                                frames.push((g.id, back, label.rect));
+                            }
                             if label.clicked() {
-                                actions.push(Action::TabGroup(GroupCmd::Toggle(g.id)));
+                                actions.push(Action::TabGroup(if picked {
+                                    GroupCmd::DonePicking
+                                } else {
+                                    GroupCmd::Toggle(g.id)
+                                }));
                             }
                             let members: Vec<u64> = self
                                 .tabs
@@ -3036,7 +3156,16 @@ impl App {
                                     } else {
                                         24
                                     };
-                                    let mut text = egui::RichText::new(shorten(&labels[i], max));
+                                    // While picking, a tick marks the tabs of the group.
+                                    let tick = if picking.is_some() && picking == tab.group {
+                                        "✔ "
+                                    } else {
+                                        ""
+                                    };
+                                    let mut text = egui::RichText::new(format!(
+                                        "{tick}{}",
+                                        shorten(&labels[i], max)
+                                    ));
                                     if let Some(fill) = rest_fill {
                                         text = text.color(crate::tabcolor::text_on(fill));
                                         if current {
@@ -3130,23 +3259,8 @@ impl App {
                         ui.painter()
                             .rect_filled(edge(2.0), radius, visuals.selection.bg_fill);
                     }
-                    // A line in the colour of the group ties its tabs to the label.
-                    if let Some(g) = group {
-                        let line = match side {
-                            Side::Top => egui::Rect::from_min_max(
-                                egui::pos2(rect.left() - 1.0, rect.bottom() - 2.0),
-                                egui::pos2(rect.right() + 1.0, rect.bottom()),
-                            ),
-                            Side::Bottom => egui::Rect::from_min_max(
-                                egui::pos2(rect.left() - 1.0, rect.top()),
-                                egui::pos2(rect.right() + 1.0, rect.top() + 2.0),
-                            ),
-                            Side::Left | Side::Right => egui::Rect::from_min_max(
-                                egui::pos2(rect.left() - 6.0, rect.top() - 1.0),
-                                egui::pos2(rect.left() - 3.0, rect.bottom() + 1.0),
-                            ),
-                        };
-                        ui.painter().rect_filled(line, 0.0, g.color);
+                    if let Some(frame) = frames.iter_mut().find(|f| Some(f.0) == tab.group) {
+                        frame.2 = frame.2.union(rect);
                     }
                     slots.push((Slot::Tab(tab.id, tab.group), rect));
                     if current && changed {
@@ -3155,7 +3269,9 @@ impl App {
                     title.dnd_set_drag_payload(DraggedTab(tab.id));
                     // Only the title selects: a click area over the whole tab
                     // would lie on top of the close button.
-                    if title.clicked() || title.secondary_clicked() || title.drag_started() {
+                    if picking.is_some() && title.clicked() {
+                        actions.push(Action::TabGroup(GroupCmd::Pick(tab.id)));
+                    } else if title.clicked() || title.secondary_clicked() || title.drag_started() {
                         self.active = i;
                         self.focus_terminal = true;
                     }
@@ -3312,6 +3428,24 @@ impl App {
                         self.tab_bar_menu(ui, actions);
                     });
                 }
+                for (group, back, rect) in frames {
+                    if let Some(g) = groups.iter().find(|g| g.id == group) {
+                        ui.painter().set(
+                            back,
+                            egui::Shape::rect_filled(
+                                rect.expand(2.0),
+                                8.0,
+                                g.color.gamma_multiply(0.22),
+                            ),
+                        );
+                        ui.painter().rect_stroke(
+                            rect.expand(2.0),
+                            8.0,
+                            egui::Stroke::new(1.0, g.color),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
                 let plus = egui::Button::new("+").frame(false);
                 let plus = if vertical {
                     ui.add(plus.min_size(egui::vec2(full, 22.0)))
@@ -3459,71 +3593,140 @@ impl App {
     /// The title bar of the Session Manager with its pin and close buttons.
     fn manager_title(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong(crate::lang::tr("Session Manager"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new("×").frame(false).small())
-                    .on_hover_text(crate::lang::tr("Hide (View > Session Manager)"))
-                    .clicked()
-                {
-                    self.show_manager = false;
-                    self.sidebar_open = false;
-                }
-                let pinned = self.settings.sidebar_pinned;
-                let (icon, tip) = if pinned && self.settings.manager_right {
-                    ("📌", "Unpin: hide at the right edge")
-                } else if pinned {
-                    ("📌", "Unpin: hide at the left edge")
-                } else {
-                    ("📍", "Pin: keep it open")
-                };
-                if ui
-                    .add(egui::Button::new(icon).frame(false).small())
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    self.settings.sidebar_pinned = !pinned;
-                    self.sidebar_open = false;
-                    self.save_settings();
-                }
-            });
+            ui.label(
+                egui::RichText::new(crate::lang::tr("Sessions"))
+                    .size(15.0)
+                    .strong(),
+            );
+            ui.label(
+                egui::RichText::new(self.store.sessions.len().to_string())
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
         });
-        ui.separator();
+        ui.add_space(4.0);
     }
 
-    /// The thin strip that stands for an unpinned Session Manager.
-    fn rail(&mut self, ui: &mut egui::Ui) {
+    /// Paints a chevron pointing left or right.
+    fn chevron(ui: &egui::Ui, center: egui::Pos2, left: bool, color: Color32) {
+        let d = if left { -1.0 } else { 1.0 };
+        let points = vec![
+            center + egui::vec2(-2.0 * d, -4.0),
+            center + egui::vec2(2.0 * d, 0.0),
+            center + egui::vec2(-2.0 * d, 4.0),
+        ];
+        ui.painter()
+            .add(egui::Shape::line(points, egui::Stroke::new(1.6, color)));
+    }
+
+    /// The thin strip at the inner edge of the Session Manager: a click folds
+    /// it to the narrow rail.
+    fn manager_handle(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        let response = ui.interact(rect, ui.scope_id().with("rail"), Sense::click());
+        let response = ui
+            .interact(rect, ui.scope_id().with("handle"), Sense::click())
+            .on_hover_text(crate::lang::tr("Hide the Session Manager"));
         let visuals = ui.visuals();
-        let color = if response.hovered() || self.sidebar_open {
+        let hovered = response.hovered();
+        if hovered {
+            ui.painter()
+                .rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let color = if hovered {
+            visuals.strong_text_color()
+        } else {
+            visuals.weak_text_color().gamma_multiply(0.7)
+        };
+        // A grip in the middle, with an arrow towards the edge it folds to.
+        let mid = rect.center();
+        let grip = egui::Rect::from_center_size(mid, egui::vec2(3.0, 36.0));
+        ui.painter()
+            .rect_filled(grip, 1.5, color.gamma_multiply(0.6));
+        if hovered {
+            let arrow = mid + egui::vec2(0.0, -30.0);
+            Self::chevron(ui, arrow, !self.settings.manager_right, color);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            self.settings.sidebar_pinned = false;
+            self.save_settings();
+        }
+    }
+
+    /// The narrow strip that stands for a folded Session Manager: a click
+    /// opens it again.
+    fn rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let rect = ui.max_rect();
+        let response = ui
+            .interact(rect, ui.scope_id().with("rail"), Sense::click())
+            .on_hover_text(crate::lang::tr("Show the Session Manager"));
+        let visuals = ui.visuals().clone();
+        let hovered = response.hovered();
+        if hovered {
+            ui.painter()
+                .rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let color = if hovered {
             visuals.strong_text_color()
         } else {
             visuals.text_color()
         };
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
-        }
+        // An arrow at the top, pointing to where it opens.
+        let top = egui::pos2(rect.center().x, rect.top() + 16.0);
+        ui.painter().circle_filled(
+            top,
+            9.0,
+            if hovered {
+                visuals.selection.bg_fill
+            } else {
+                visuals.widgets.inactive.weak_bg_fill
+            },
+        );
+        Self::chevron(
+            ui,
+            top,
+            self.settings.manager_right,
+            if hovered { Color32::WHITE } else { color },
+        );
         let galley = ui.painter().layout_no_wrap(
-            "Session Manager".into(),
+            crate::lang::tr("Sessions"),
             egui::FontId::proportional(13.0),
             color,
         );
         // Text reads from the bottom up.
         let pos = egui::pos2(
             rect.center().x - galley.size().y / 2.0,
-            rect.top() + 12.0 + galley.size().x,
+            rect.top() + 40.0 + galley.size().x,
         );
         ui.painter().add(
             egui::epaint::TextShape::new(pos, galley, color)
                 .with_angle(-std::f32::consts::FRAC_PI_2),
         );
-        if response
-            .on_hover_text(crate::lang::tr("Show the Session Manager"))
-            .clicked()
-        {
-            self.sidebar_open = !self.sidebar_open;
+        // New session, just under the words.
+        let plus = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, pos.y + 22.0),
+            egui::vec2(22.0, 22.0),
+        );
+        let add = ui
+            .interact(plus, ui.scope_id().with("rail new"), Sense::click())
+            .on_hover_text(crate::lang::tr("New Session…"));
+        ui.painter().text(
+            plus.center(),
+            egui::Align2::CENTER_CENTER,
+            "+",
+            egui::FontId::proportional(18.0),
+            if add.hovered() {
+                visuals.selection.bg_fill
+            } else {
+                color
+            },
+        );
+        if add.clicked() {
+            actions.push(Action::New(String::new()));
+        } else if response.clicked() {
+            self.settings.sidebar_pinned = true;
+            self.save_settings();
         }
     }
 
@@ -3692,7 +3895,6 @@ impl App {
             return;
         }
         self.dialog = None;
-        self.sidebar_open = false;
         crate::audit::log("screen locked", "");
         self.screen_lock = Some(ScreenLock::default());
     }
@@ -4028,19 +4230,36 @@ impl eframe::App for App {
             }
         };
         if self.show_manager && self.settings.sidebar_pinned {
+            let visuals = ui.visuals().clone();
+            // A little apart from the panels around it.
+            let fill = visuals
+                .panel_fill
+                .lerp_to_gamma(visuals.faint_bg_color, 0.6);
             side_panel("sessions")
                 .resizable(true)
-                .default_size(240.0)
-                .size_range(160.0..=480.0)
+                .default_size(250.0)
+                .size_range(170.0..=480.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(fill)
+                        .inner_margin(egui::Margin::symmetric(10, 8)),
+                )
                 .show(ui, |ui| {
                     self.manager_title(ui);
                     self.manager(ui, &mut actions);
                 });
+            side_panel("sessions handle")
+                .exact_size(10.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(fill))
+                .show(ui, |ui| self.manager_handle(ui));
         } else if self.show_manager {
             side_panel("rail")
-                .exact_size(22.0)
+                .exact_size(30.0)
                 .resizable(false)
-                .show(ui, |ui| self.rail(ui));
+                .frame(egui::Frame::new().fill(ui.visuals().faint_bg_color))
+                .show(ui, |ui| self.rail(ui, &mut actions));
         }
         if !self.tabs.is_empty() {
             let side = self.settings.tab_bar;
@@ -4069,63 +4288,7 @@ impl eframe::App for App {
             };
             panel.show(ui, |ui| self.tab_bar(ui, &mut actions));
         }
-        let central = egui::CentralPanel::no_frame()
-            .show(ui, |ui| self.central(ui, &mut actions))
-            .response
-            .rect;
-
-        // An unpinned Session Manager slides over the terminal.
-        if self.show_manager && !self.settings.sidebar_pinned && self.sidebar_open {
-            const WIDTH: f32 = 250.0;
-            // Its frame and margins add 14 points to the width.
-            let at = if right {
-                central.right_top() - egui::vec2(WIDTH + 14.0, 0.0)
-            } else {
-                central.left_top()
-            };
-            let area = egui::Area::new(self.overlay_id)
-                .order(egui::Order::Foreground)
-                .fixed_pos(at)
-                .show(&ctx, |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().panel_fill)
-                        .stroke(ui.visuals().window_stroke)
-                        .inner_margin(egui::Margin::same(6))
-                        .show(ui, |ui| {
-                            ui.set_width(WIDTH);
-                            ui.set_height(central.height() - 14.0);
-                            self.manager_title(ui);
-                            self.manager(ui, &mut actions);
-                        });
-                });
-            // A click outside, or Escape, folds it away again.
-            let outside = ctx.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !area.response.rect.contains(p))
-            });
-            let rail_click = ctx.input(|i| {
-                i.pointer.interact_pos().is_some_and(|p| {
-                    if right {
-                        p.x > central.right()
-                    } else {
-                        p.x < central.left()
-                    }
-                })
-            });
-            if self.dialog.is_none()
-                && ((outside && !rail_click) || ctx.input(|i| i.key_pressed(Key::Escape)))
-            {
-                self.sidebar_open = false;
-            }
-            if actions
-                .iter()
-                .any(|a| matches!(a, Action::Connect(_) | Action::Files(_)))
-            {
-                self.sidebar_open = false;
-            }
-        }
+        egui::CentralPanel::no_frame().show(ui, |ui| self.central(ui, &mut actions));
 
         for action in actions {
             self.run(action, &ctx);

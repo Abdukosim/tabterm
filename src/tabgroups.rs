@@ -29,6 +29,11 @@ pub enum GroupCmd {
     Ungroup(u64),
     /// Fold or unfold a group.
     Toggle(u64),
+    /// While tabs are being picked for a group: a clicked tab goes into it,
+    /// or out of it again.
+    Pick(u64),
+    /// Picking is over: the group folds away.
+    DonePicking,
     /// Ask for the name and colour of a group.
     Edit(u64),
     SetColor(u64, Color32),
@@ -128,6 +133,14 @@ pub fn drop_target(slots: &[Slot], dragged: u64, gap: usize) -> (Before, Option<
     (before, group)
 }
 
+/// The name of a new group: "Group 1", "Group 2", … whichever is free.
+pub fn next_name(groups: &[TabGroup], word: &str) -> String {
+    (1..)
+        .map(|n| format!("{word} {n}"))
+        .find(|name| groups.iter().all(|g| &g.name != name))
+        .unwrap_or_default()
+}
+
 /// A colour for a new group: the first of the palette no group has yet.
 pub fn next_color(groups: &[TabGroup]) -> Color32 {
     let palette = crate::icons::COLORS;
@@ -178,6 +191,22 @@ mod tests {
         assert_eq!(drop_target(&BAR, 1, 3), (Before::Tab(3), Some(7)));
         // Tab 2 dragged to the very end leaves the group.
         assert_eq!(drop_target(&BAR, 2, 4), (Before::End, None));
+    }
+
+    #[test]
+    fn names_are_not_repeated() {
+        let group = |name: &str| TabGroup {
+            id: 1,
+            name: name.into(),
+            color: Color32::RED,
+            collapsed: false,
+            folder: None,
+        };
+        assert_eq!(next_name(&[], "Group"), "Group 1");
+        assert_eq!(
+            next_name(&[group("Group 1"), group("Group 3")], "Group"),
+            "Group 2"
+        );
     }
 
     #[test]
