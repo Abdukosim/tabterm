@@ -340,8 +340,6 @@ pub enum Action {
     ShowLog(u64),
     /// Asks for the colours of a tab, a session or a group.
     SetColor(ColorTarget),
-    /// Puts the tabs of each Session Manager group into a tab group.
-    GroupTabs(bool),
     /// Makes, changes or drops a tab group, or moves a tab.
     TabGroup(GroupCmd),
     /// Moves the tab bar to a side of the window.
@@ -1317,9 +1315,9 @@ impl App {
         });
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
-        if self.settings.group_by_folder {
+        if self.settings.folder_groups {
             let id = self.next_id;
-            self.group_by_folder(&[id]);
+            self.folder_groups(&[id]);
         }
     }
 
@@ -1549,7 +1547,7 @@ impl App {
 
     /// With "Group Tabs": these tabs go into the tab group of their session's
     /// group in the Session Manager, made when there is none yet.
-    fn group_by_folder(&mut self, tabs: &[u64]) {
+    fn folder_groups(&mut self, tabs: &[u64]) {
         for &id in tabs {
             let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
                 continue;
@@ -1579,10 +1577,10 @@ impl App {
     /// "Group Tabs": tabs go into the tab group of their session's group, or
     /// the groups made that way are dropped again.
     pub fn set_group_tabs(&mut self, on: bool) {
-        self.settings.group_by_folder = on;
+        self.settings.folder_groups = on;
         if on {
             let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
-            self.group_by_folder(&ids);
+            self.folder_groups(&ids);
         } else {
             let made: Vec<u64> = self
                 .tab_groups
@@ -1603,7 +1601,8 @@ impl App {
                 if self.picking.is_some() {
                     self.group_cmd(GroupCmd::DonePicking);
                 }
-                let color = crate::tabgroups::next_color(&self.tab_groups);
+                let color = crate::tabcolor::parse(&self.settings.group_color)
+                    .unwrap_or_else(|| crate::tabgroups::next_color(&self.tab_groups));
                 let name = crate::tabgroups::next_name(&self.tab_groups, &crate::lang::tr("Group"));
                 let group = self.new_group(name, None, color);
                 // The tabs stay where the first of them is.
@@ -2017,10 +2016,6 @@ impl App {
                         inherited,
                     });
                 }
-            }
-            Action::GroupTabs(on) => {
-                self.set_group_tabs(on);
-                self.save_settings();
             }
             Action::TabGroup(cmd) => self.group_cmd(cmd),
             Action::TabBar(side) => {
@@ -2950,6 +2945,8 @@ impl App {
         let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
         let groups = self.tab_groups.clone();
         let group_of = |g: Option<u64>| g.and_then(|g| groups.iter().find(|x| x.id == g));
+        let default_tab = crate::tabcolor::parse(&self.settings.tab_color);
+        let size = self.settings.tab_size.clamp(0.7, 1.8);
         let colors: Vec<Option<Color32>> = self
             .tabs
             .iter()
@@ -2959,10 +2956,10 @@ impl App {
                 group_of(t.group)
                     .map(|g| g.color)
                     .or_else(|| crate::tabcolor::tab_color(&self.store.style_of(&t.session)))
+                    .or(default_tab)
             })
             .collect();
         let items = self.tab_items();
-        let group_tabs = self.settings.group_by_folder;
         let dragging = egui::DragAndDrop::payload::<DraggedTab>(ui.ctx()).map(|d| d.0);
         // Where each entry was drawn, for dropping a dragged tab.
         let mut slots: Vec<(Slot, egui::Rect)> = Vec::new();
@@ -2990,6 +2987,14 @@ impl App {
                 } else {
                     egui::vec2(2.0, 2.0)
                 };
+                // Tab size: the text and the room around it grow together.
+                for id in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                    if let Some(f) = ui.style_mut().text_styles.get_mut(&id) {
+                        f.size *= size;
+                    }
+                }
+                let pad_y = (4.0 * size).round() as i8;
+                let pad_x = (9.0 * size).round() as i8;
                 let visuals = ui.visuals().clone();
                 let radius = match side {
                     Side::Top => egui::CornerRadius {
@@ -3059,7 +3064,7 @@ impl App {
                             // before the tabs of the group.
                             let back = ui.painter().add(egui::Shape::Noop);
                             let block = egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(9, 4))
+                                .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
                                 .show(ui, |ui| {
                                     // As tall as the tabs, which hold a dot and a close button.
                                     if vertical {
@@ -3067,7 +3072,7 @@ impl App {
                                     }
                                     // Centered in the height of a tab, also in the list.
                                     ui.horizontal(|ui| {
-                                        ui.set_min_height(22.0);
+                                        ui.set_min_height(22.0 + (size - 1.0) * 8.0);
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(shorten(&text, 30))
@@ -3180,15 +3185,17 @@ impl App {
                     let back = ui.painter().add(egui::Shape::Noop);
                     let row = |ui: &mut egui::Ui| {
                         egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(9, 4))
+                            .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     if vertical {
                                         ui.set_width(ui.available_width());
                                     }
-                                    let (dot, _) = ui
-                                        .allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
+                                    let (dot, _) = ui.allocate_exact_size(
+                                        egui::vec2(8.0, 16.0 * size),
+                                        Sense::hover(),
+                                    );
                                     ui.painter()
                                         .circle_filled(dot.center(), 3.5, tab.status().0);
                                     // On a coloured tab the dot gets a ring, so
@@ -3233,10 +3240,11 @@ impl App {
                                             .selectable(false)
                                             .sense(Sense::click_and_drag()),
                                     );
-                                    let close_button =
-                                        egui::Button::new(egui::RichText::new("×").size(14.0))
-                                            .frame(false)
-                                            .small();
+                                    let close_button = egui::Button::new(
+                                        egui::RichText::new("×").size(14.0 * size),
+                                    )
+                                    .frame(false)
+                                    .small();
                                     let close = if vertical {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -3465,16 +3473,6 @@ impl App {
                                 actions.push(Action::TabGroup(GroupCmd::Edit(g.id)));
                                 ui.close();
                             }
-                        }
-                        let mut grouped = group_tabs;
-                        if crate::iconset::toggle(ui, "Group Tabs", "Group Tabs", &mut grouped)
-                            .on_hover_text(crate::lang::tr(
-                                "Put the tabs of each Session Manager group into a tab group",
-                            ))
-                            .clicked()
-                        {
-                            actions.push(Action::GroupTabs(grouped));
-                            ui.close();
                         }
                         ui.separator();
                         self.tab_bar_menu(ui, actions);

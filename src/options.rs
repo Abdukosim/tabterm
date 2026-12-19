@@ -2195,8 +2195,63 @@ impl App {
                 ui.end_row();
             });
         ui.add_space(10.0);
+        ui.strong(crate::lang::tr("Tabs"));
+        ui.horizontal(|ui| {
+            ui.label(crate::lang::tr("Tab size"));
+            let mut percent = (self.settings.tab_size * 100.0).round();
+            ui.spacing_mut().slider_width = 260.0;
+            if ui
+                .add(
+                    egui::Slider::new(&mut percent, 70.0..=180.0)
+                        .suffix(" %")
+                        .fixed_decimals(0),
+                )
+                .changed()
+            {
+                self.settings.tab_size = percent / 100.0;
+            }
+            if ui.small_button(crate::lang::tr("Reset")).clicked() {
+                self.settings.tab_size = 1.0;
+            }
+        });
+        for (label, hint, own) in [
+            (
+                "Tab color",
+                "Tabs with no color of their own and in no group. Off keeps them plain.",
+                true,
+            ),
+            (
+                "Group color",
+                "Color of a new tab group. Off takes the ready colors in turn.",
+                false,
+            ),
+        ] {
+            let text = if own {
+                &mut self.settings.tab_color
+            } else {
+                &mut self.settings.group_color
+            };
+            let mut on = crate::tabcolor::parse(text).is_some();
+            let mut color =
+                crate::tabcolor::parse(text).unwrap_or(egui::Color32::from_rgb(0x3b, 0x82, 0xf6));
+            ui.horizontal(|ui| {
+                ui.label(crate::lang::tr(label));
+                let was = on;
+                ui.checkbox(&mut on, crate::lang::tr("Own"));
+                let changed = ui.color_edit_button_srgba(&mut color).changed();
+                if changed || on != was {
+                    *text = if on {
+                        crate::tabcolor::hex(color)
+                    } else {
+                        String::new()
+                    };
+                }
+                ui.weak(crate::lang::tr(hint));
+            });
+        }
+        ui.add_space(10.0);
         ui.strong(crate::lang::tr("Tab groups"));
-        let mut grouped = self.settings.group_by_folder;
+        let mut grouped = self.settings.folder_groups;
         if ui
             .checkbox(
                 &mut grouped,
