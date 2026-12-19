@@ -216,8 +216,13 @@ pub struct Settings {
     pub font: String,
     pub font_size: f32,
     pub scheme: String,
-    /// Tabs are shown together by the group of their session.
-    pub group_tabs: bool,
+    /// Off by default: tabs of a Session Manager group are put into a tab
+    /// group of their own (made with "Group Tabs", never on its own).
+    ///
+    /// Named `group_by_folder` since 0.6.36: the old `group_tabs` key of
+    /// earlier settings files is not read, so tabs are no longer put into
+    /// groups on their own until the choice is made again.
+    pub group_by_folder: bool,
     /// Interface language: `en`, `uz`, or the name of a file in the lang folder.
     pub language: String,
     /// Windows: minimizing hides the window in the tray.
@@ -319,7 +324,7 @@ impl Default for Settings {
             font: String::new(),
             font_size: 14.0,
             scheme: "Dark".into(),
-            group_tabs: false,
+            group_by_folder: false,
             language: "en".into(),
             tray_minimize: false,
             tray_close: false,
