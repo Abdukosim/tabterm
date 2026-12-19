@@ -521,12 +521,20 @@ pub fn tool_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool, danger: 
     } else {
         button.frame_when_inactive(false)
     };
-    ui.add_enabled(
+    let widget = crate::theme::skin(ui.ctx()).widget;
+    if widget != crate::theme::Widget::Flat && !(danger && enabled) {
+        button = button.frame_when_inactive(true);
+    }
+    let r = ui.add_enabled(
         enabled,
         button
             .corner_radius(CornerRadius::same(6))
             .min_size(vec2(0.0, 26.0)),
-    )
+    );
+    if enabled {
+        crate::theme::sheen(ui, r.rect, 6.0);
+    }
+    r
 }
 
 /// The small header above a group of entries: `NEW`, `PANES`, ...

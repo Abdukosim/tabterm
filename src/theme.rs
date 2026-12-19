@@ -642,30 +642,42 @@ pub fn paint_terminal_frame(ui: &egui::Ui, rect: egui::Rect, session: Color32) {
     }
 }
 
-/// A vertical gradient inside `rect` (top colour to bottom colour).
-pub fn gradient(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    radius: u8,
-    top: Color32,
-    bottom: Color32,
-) {
+/// The light of the Soft and Curve widget styles: a gentle sheen over the
+/// upper half of `rect` (already painted), and for Curve a dark edge below.
+pub fn sheen(ui: &egui::Ui, rect: egui::Rect, radius: f32) {
     use egui::epaint::{Mesh, Vertex};
-    // Rounded corners: fill the rounded rect with the middle colour, then
-    // lay the gradient over its straight middle part.
-    let mid = top.lerp_to_gamma(bottom, 0.5);
-    painter.rect_filled(rect, egui::CornerRadius::same(radius), mid);
-    let inset = f32::from(radius) * 0.5;
-    let r = rect.shrink2(egui::vec2(inset.min(rect.width() / 2.0), 0.5));
-    let mut mesh = Mesh::default();
+    let skin = skin(ui.ctx());
+    if skin.widget == Widget::Flat || rect.height() < 6.0 {
+        return;
+    }
+    let k = if skin.widget == Widget::Curve { 1.0 } else { 0.5 };
+    let top = if skin.dark { 34.0 } else { 120.0 } * k;
+    let inset = (radius * 0.6).min(rect.width() / 2.0);
+    let r = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + inset, rect.top() + 1.0),
+        egui::pos2(rect.right() - inset, rect.top() + rect.height() * 0.55),
+    );
+    let hi = Color32::from_white_alpha(top as u8);
+    let lo = Color32::from_white_alpha(0);
     let uv = egui::epaint::WHITE_UV;
-    let (a, b) = (top.lerp_to_gamma(bottom, 0.0), bottom);
-    mesh.vertices.push(Vertex { pos: r.left_top(), uv, color: a });
-    mesh.vertices.push(Vertex { pos: r.right_top(), uv, color: a });
-    mesh.vertices.push(Vertex { pos: r.right_bottom(), uv, color: b });
-    mesh.vertices.push(Vertex { pos: r.left_bottom(), uv, color: b });
+    let mut mesh = Mesh::default();
+    for (pos, color) in [
+        (r.left_top(), hi),
+        (r.right_top(), hi),
+        (r.right_bottom(), lo),
+        (r.left_bottom(), lo),
+    ] {
+        mesh.vertices.push(Vertex { pos, uv, color });
+    }
     mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-    painter.add(egui::Shape::mesh(mesh));
+    ui.painter().add(egui::Shape::mesh(mesh));
+    if skin.widget == Widget::Curve {
+        let y = rect.bottom() - 1.5;
+        ui.painter().line_segment(
+            [egui::pos2(rect.left() + inset, y), egui::pos2(rect.right() - inset, y)],
+            egui::Stroke::new(1.0, Color32::from_black_alpha(if skin.dark { 70 } else { 38 })),
+        );
+    }
 }
 
 /// The look of tabterm: rounded, soft colours.

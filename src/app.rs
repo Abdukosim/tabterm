@@ -2931,6 +2931,9 @@ impl App {
                     };
                     ui.painter()
                         .set(back, egui::Shape::rect_filled(rect, radius, fill));
+                    if current || hovered {
+                        theme::sheen(ui, rect, 9.0);
+                    }
                     if let Some(c) = color {
                         ui.painter().rect_stroke(
                             rect.shrink(0.75),
