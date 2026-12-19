@@ -351,7 +351,7 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.line);
     v.window_corner_radius = CornerRadius::same(3);
-    v.menu_corner_radius = CornerRadius::same(2);
+    v.menu_corner_radius = CornerRadius::same(12);
     v.window_shadow = egui::Shadow {
         offset: [0, 2],
         blur: 10,

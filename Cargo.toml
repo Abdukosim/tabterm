@@ -1,13 +1,13 @@
 [package]
 name = "tabterm"
-version = "0.6.38"
+version = "0.6.39"
 edition = "2024"
 rust-version = "1.95"
 description = "Tabbed SSH session manager for Windows and Linux"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 alacritty_terminal = "0.26"
 anyhow = "1"
 argon2 = "0.6.0"

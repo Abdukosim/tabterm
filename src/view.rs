@@ -70,6 +70,8 @@ pub enum Menu {
     ClosePane,
     /// The colours of the tab.
     Color,
+    /// A colour for the session of the tab (`None`: no colour).
+    QuickColor(Option<egui::Color32>),
 }
 
 pub struct Output {
@@ -171,7 +173,6 @@ fn context_menu(
     for (name, label, menu) in [
         ("Rename Tab", "Rename Tab…", Menu::Rename),
         ("Session Settings", "Session Settings…", Menu::Settings),
-        ("Set Color", "Set Color…", Menu::Color),
         ("Reconnect", "Reconnect", Menu::Reconnect),
         ("Connection Log", "Connection Log…", Menu::Log),
     ] {
@@ -179,6 +180,16 @@ fn context_menu(
             output.menu = Some(menu);
             ui.close();
         }
+    }
+    let picked = crate::menu::submenu(ui, "Set Color", &crate::lang::tr("Set Color"), |ui| {
+        crate::menu::color_menu(ui)
+    })
+    .flatten();
+    match picked {
+        Some(crate::menu::ColorChoice::Preset(c)) => output.menu = Some(Menu::QuickColor(Some(c))),
+        Some(crate::menu::ColorChoice::None) => output.menu = Some(Menu::QuickColor(None)),
+        Some(crate::menu::ColorChoice::Custom) => output.menu = Some(Menu::Color),
+        None => {}
     }
 }
 
