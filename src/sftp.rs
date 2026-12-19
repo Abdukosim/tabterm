@@ -91,18 +91,109 @@ pub struct Entry {
     pub attributes: Attributes,
 }
 
-/// Reports bytes moved and lets the user cancel.
+/// How many bytes at the end of a part file are read again from the other
+/// side before a transfer goes on from there: they must be the same.
+const RESUME_CHECK: u64 = 64 * 1024;
+
+/// Why a transfer stopped on the user's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The whole transfer.
+    Cancelled,
+    /// Only the file being moved; the next one follows.
+    Skipped,
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Stop::Cancelled => "cancelled",
+            Stop::Skipped => "skipped",
+        })
+    }
+}
+
+impl std::error::Error for Stop {}
+
+/// One file of a transfer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    pub local: std::path::PathBuf,
+    pub remote: String,
+    pub upload: bool,
+    pub size: u64,
+}
+
+/// How a file of a transfer ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Done,
+    /// Skipped by the user; what came already is kept to go on later.
+    Skipped,
+    /// Stopped by a cancel or a lost connection; it can go on later.
+    Interrupted,
+    Failed(String),
+}
+
+/// What happens to the files of a transfer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileEvent {
+    /// A file starts; `from` bytes of it were there already (resumed).
+    Start(Job, u64),
+    End(Job, Outcome),
+}
+
+/// Reports bytes moved and lets the user cancel, pause or skip a file.
 pub struct Progress<'a> {
     pub cancel: &'a AtomicBool,
     pub report: &'a mut dyn FnMut(&str, u64, u64),
+    /// While set, the transfer waits.
+    pub pause: Option<&'a AtomicBool>,
+    /// Set: the file being moved is left (and kept for later).
+    pub skip: Option<&'a AtomicBool>,
+    /// Hears when each file starts and ends. With it, a file that fails does
+    /// not stop the others; without it, the first error ends the transfer.
+    pub files: Option<&'a mut dyn FnMut(FileEvent)>,
 }
 
-impl Progress<'_> {
-    fn check(&self) -> Result<()> {
-        if self.cancel.load(Ordering::Relaxed) {
-            bail!("cancelled");
+impl<'a> Progress<'a> {
+    /// Only reports bytes and hears a cancel.
+    pub fn new(cancel: &'a AtomicBool, report: &'a mut dyn FnMut(&str, u64, u64)) -> Self {
+        Self {
+            cancel,
+            report,
+            pause: None,
+            skip: None,
+            files: None,
         }
-        Ok(())
+    }
+
+    fn check(&self) -> Result<()> {
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Cancelled.into());
+            }
+            if self.skip.is_some_and(|s| s.load(Ordering::Relaxed)) {
+                return Err(Stop::Skipped.into());
+            }
+            if !self.pause.is_some_and(|p| p.load(Ordering::Relaxed)) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn event(&mut self, event: FileEvent) {
+        if let Some(files) = self.files.as_mut() {
+            files(event);
+        }
+    }
+
+    /// A new file: a skip meant for the one before is forgotten.
+    fn start_file(&self) {
+        if let Some(skip) = self.skip {
+            skip.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -220,6 +311,8 @@ pub struct Client<R, W> {
     reader: R,
     writer: W,
     next_id: u32,
+    /// Reading or writing the connection failed: it cannot be used any more.
+    broken: bool,
 }
 
 impl<R: Read, W: Write> Client<R, W> {
@@ -228,6 +321,7 @@ impl<R: Read, W: Write> Client<R, W> {
             reader,
             writer,
             next_id: 0,
+            broken: false,
         };
         client.write_packet(INIT, &3u32.to_be_bytes())?;
         let (kind, _) = client.read_packet()?;
@@ -237,7 +331,18 @@ impl<R: Read, W: Write> Client<R, W> {
         Ok(client)
     }
 
+    /// The connection failed; nothing more can be sent over it.
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
     fn write_packet(&mut self, kind: u8, body: &[u8]) -> Result<()> {
+        let result = self.write_raw(kind, body);
+        self.broken |= result.is_err();
+        result
+    }
+
+    fn write_raw(&mut self, kind: u8, body: &[u8]) -> Result<()> {
         let mut out = Vec::with_capacity(body.len() + 5);
         out.extend((body.len() as u32 + 1).to_be_bytes());
         out.push(kind);
@@ -248,6 +353,12 @@ impl<R: Read, W: Write> Client<R, W> {
     }
 
     fn read_packet(&mut self) -> Result<(u8, Vec<u8>)> {
+        let result = self.read_raw();
+        self.broken |= result.is_err();
+        result
+    }
+
+    fn read_raw(&mut self) -> Result<(u8, Vec<u8>)> {
         let mut head = [0u8; 4];
         self.reader
             .read_exact(&mut head)
@@ -355,6 +466,7 @@ impl<R: Read, W: Write> Client<R, W> {
         self.attributes(STAT, path)
     }
 
+    #[cfg(test)]
     pub fn exists(&mut self, path: &str) -> Result<bool> {
         Ok(self.attributes(LSTAT, path)?.is_some())
     }
@@ -434,18 +546,82 @@ impl<R: Read, W: Write> Client<R, W> {
         self.remove_dir(path)
     }
 
+    /// Reads `length` bytes at `offset` of an open file (fewer at its end).
+    fn read_at(&mut self, handle: &[u8], offset: u64, length: u64) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        while (out.len() as u64) < length {
+            let at = offset + out.len() as u64;
+            let want = (length - out.len() as u64).min(u64::from(CHUNK)) as u32;
+            let (kind, data) =
+                self.call(READ, Packet::default().bytes(handle).u64(at).u32(want))?;
+            match kind {
+                DATA => {
+                    let bytes = Reader(&data).bytes()?;
+                    if bytes.is_empty() || bytes.len() > want as usize {
+                        bail!("bad data length from the server");
+                    }
+                    out.extend_from_slice(bytes);
+                }
+                STATUS if Self::status(&data)?.0 == STATUS_EOF => break,
+                _ => return Err(Self::failure(kind, &data)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Where a download into `part` goes on: its length, when the end of it
+    /// is the same as that part of the remote file; else 0.
+    fn download_resume_point(&mut self, handle: &[u8], part: &Path, total: u64) -> Result<u64> {
+        let have = match std::fs::metadata(part) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            _ => return Ok(0),
+        };
+        if have == 0 || have > total {
+            return Ok(0);
+        }
+        let check = have.min(RESUME_CHECK);
+        let theirs = self.read_at(handle, have - check, check)?;
+        let mut ours = vec![0; check as usize];
+        let mut file = std::fs::File::open(part)?;
+        file.seek(SeekFrom::Start(have - check))?;
+        file.read_exact(&mut ours)?;
+        Ok(if theirs == ours { have } else { 0 })
+    }
+
+    /// Downloads a file into `local` through `local.part`. A part that a
+    /// download left before is gone on from, when its end matches.
     fn download_file(&mut self, remote: &str, local: &Path, progress: &mut Progress) -> Result<()> {
+        progress.start_file();
         let total = self.stat(remote)?.map_or(0, |a| a.size);
         let handle =
             self.expect_handle(OPEN, Packet::default().str(remote).u32(OPEN_READ).u32(0))?;
         let mut part = local.as_os_str().to_owned();
         part.push(".part");
         let part = std::path::PathBuf::from(part);
-        let result = self.receive_into(&handle, &part, remote, total, progress);
+        let result = self
+            .download_resume_point(&handle, &part, total)
+            .and_then(|start| {
+                progress.event(FileEvent::Start(
+                    Job {
+                        local: local.to_path_buf(),
+                        remote: remote.to_string(),
+                        upload: false,
+                        size: total,
+                    },
+                    start,
+                ));
+                self.receive_into(&handle, &part, remote, total, start, progress)
+            });
         if result.is_err() {
-            let _ = std::fs::remove_file(&part);
+            // The part stays, to go on from later; an empty one goes.
+            if std::fs::metadata(&part).is_ok_and(|m| m.len() == 0) {
+                let _ = std::fs::remove_file(&part);
+            }
+            if !self.broken {
+                let _ = self.close(&handle);
+            }
+            return result;
         }
-        result?;
         self.close(&handle)?;
         std::fs::rename(&part, local)?;
         Ok(())
@@ -457,10 +633,18 @@ impl<R: Read, W: Write> Client<R, W> {
         part: &Path,
         name: &str,
         total: u64,
+        start: u64,
         progress: &mut Progress,
     ) -> Result<()> {
-        let mut file = std::fs::File::create(part)
-            .with_context(|| format!("cannot write {}", part.display()))?;
+        let mut file = if start > 0 {
+            let file = std::fs::OpenOptions::new().write(true).open(part);
+            let file = file.with_context(|| format!("cannot write {}", part.display()))?;
+            file.set_len(start)?;
+            file
+        } else {
+            std::fs::File::create(part)
+                .with_context(|| format!("cannot write {}", part.display()))?
+        };
         let read = |client: &mut Self, offset: u64, length: u32| {
             client.send(
                 READ,
@@ -468,7 +652,8 @@ impl<R: Read, W: Write> Client<R, W> {
             )
         };
         let mut pending: HashMap<u32, (u64, u32)> = HashMap::new();
-        let (mut next, mut done, mut end) = (0u64, 0u64, false);
+        let (mut next, mut done, mut end) = (start, start, false);
+        (progress.report)(name, done, total);
         loop {
             progress.check()?;
             while !end && pending.len() < READ_WINDOW {
@@ -480,7 +665,10 @@ impl<R: Read, W: Write> Client<R, W> {
                 return Ok(());
             }
             let (kind, id, data) = self.receive()?;
-            let (offset, length) = pending.remove(&id).context("unknown SFTP reply")?;
+            // A reply to a transfer that was stopped before.
+            let Some((offset, length)) = pending.remove(&id) else {
+                continue;
+            };
             match kind {
                 DATA => {
                     let bytes = Reader(&data).bytes()?;
@@ -505,20 +693,115 @@ impl<R: Read, W: Write> Client<R, W> {
         }
     }
 
-    fn upload_file(&mut self, local: &Path, remote: &str, progress: &mut Progress) -> Result<()> {
+    /// Where an upload into the remote `part` goes on: its length, when its
+    /// end is the same as that part of the local file; else 0.
+    fn upload_resume_point(
+        &mut self,
+        file: &mut std::fs::File,
+        part: &str,
+        total: u64,
+    ) -> Result<u64> {
+        let Some(attributes) = self.stat(part)? else {
+            return Ok(0);
+        };
+        let have = attributes.size;
+        if attributes.is_dir() || have == 0 || have > total {
+            return Ok(0);
+        }
+        let check = have.min(RESUME_CHECK);
+        let handle = self.expect_handle(OPEN, Packet::default().str(part).u32(OPEN_READ).u32(0))?;
+        let theirs = self.read_at(&handle, have - check, check);
+        self.close(&handle)?;
+        let mut ours = vec![0; check as usize];
+        file.seek(SeekFrom::Start(have - check))?;
+        file.read_exact(&mut ours)?;
+        Ok(if theirs? == ours { have } else { 0 })
+    }
+
+    /// Puts `from` in the place of `to`, which may exist; `to` keeps its
+    /// rights.
+    fn replace(&mut self, from: &str, to: &str) -> Result<()> {
+        let old = self.stat(to)?;
+        if let Some(old) = &old {
+            if old.is_dir() {
+                bail!("{to} is a folder");
+            }
+            let _ = self.set_permissions(from, old.permissions & 0o7777);
+        }
+        if self.rename(from, to).is_ok() {
+            return Ok(());
+        }
+        // SFTP 3 does not rename over a file.
+        if old.is_some() {
+            self.remove_file(to)?;
+        }
+        self.rename(from, to)
+    }
+
+    /// Uploads a file. With `via_part` it goes to `remote.part` first, which
+    /// is gone on from when an upload left it before, and then takes the
+    /// place of `remote`; else `remote` is written in place (its rights stay).
+    fn upload_file(
+        &mut self,
+        local: &Path,
+        remote: &str,
+        progress: &mut Progress,
+        via_part: bool,
+    ) -> Result<()> {
+        progress.start_file();
         let mut file = std::fs::File::open(local)
             .with_context(|| format!("cannot read {}", local.display()))?;
         let total = file.metadata()?.len();
-        let handle = self.expect_handle(
-            OPEN,
-            Packet::default()
-                .str(remote)
-                .u32(OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE)
-                .u32(0),
-        )?;
+        let part = format!("{remote}.part");
+        let (target, start) = if via_part {
+            let start = self.upload_resume_point(&mut file, &part, total)?;
+            (part.as_str(), start)
+        } else {
+            (remote, 0)
+        };
+        let flags = if start > 0 {
+            OPEN_WRITE
+        } else {
+            OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE
+        };
+        let handle = self.expect_handle(OPEN, Packet::default().str(target).u32(flags).u32(0))?;
+        progress.event(FileEvent::Start(
+            Job {
+                local: local.to_path_buf(),
+                remote: remote.to_string(),
+                upload: true,
+                size: total,
+            },
+            start,
+        ));
+        let result = self.send_from(&mut file, &handle, remote, start, total, progress);
+        if result.is_err() {
+            if !self.broken {
+                let _ = self.close(&handle);
+            }
+            return result;
+        }
+        self.close(&handle)?;
+        if via_part {
+            self.replace(&part, remote)?;
+        }
+        Ok(())
+    }
+
+    fn send_from(
+        &mut self,
+        file: &mut std::fs::File,
+        handle: &[u8],
+        name: &str,
+        start: u64,
+        total: u64,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        file.seek(SeekFrom::Start(start))?;
         let mut buffer = vec![0; CHUNK as usize];
         let mut pending: HashMap<u32, u64> = HashMap::new();
-        let (mut offset, mut done, mut end) = (0u64, 0u64, false);
+        let (mut offset, mut done, mut end) = (start, start, false);
+        (progress.report)(name, done, total);
         loop {
             progress.check()?;
             while !end && pending.len() < WRITE_WINDOW {
@@ -528,24 +811,64 @@ impl<R: Read, W: Write> Client<R, W> {
                     break;
                 }
                 let packet = Packet::default()
-                    .bytes(&handle)
+                    .bytes(handle)
                     .u64(offset)
                     .bytes(&buffer[..n]);
                 pending.insert(self.send(WRITE, packet)?, n as u64);
                 offset += n as u64;
             }
             if pending.is_empty() {
-                break;
+                return Ok(());
             }
             let (kind, id, data) = self.receive()?;
-            let length = pending.remove(&id).context("unknown SFTP reply")?;
+            // A reply to a transfer that was stopped before.
+            let Some(length) = pending.remove(&id) else {
+                continue;
+            };
             if kind != STATUS || Self::status(&data)?.0 != STATUS_OK {
                 return Err(Self::failure(kind, &data));
             }
             done += length;
-            (progress.report)(remote, done, total);
+            (progress.report)(name, done, total);
         }
-        self.close(&handle)
+    }
+
+    /// Runs one file of a transfer. With a listener in `progress`, a file
+    /// that fails or is skipped is told and the transfer goes on; a cancel or
+    /// a lost connection still ends it.
+    fn one_file(
+        &mut self,
+        job: Job,
+        progress: &mut Progress,
+        run: impl FnOnce(&mut Self, &mut Progress) -> Result<()>,
+    ) -> Result<()> {
+        let result = run(self, progress);
+        if progress.files.is_none() {
+            return result;
+        }
+        let Err(e) = result else {
+            progress.event(FileEvent::End(job, Outcome::Done));
+            return Ok(());
+        };
+        match e.downcast_ref::<Stop>() {
+            Some(Stop::Skipped) => {
+                progress.start_file();
+                progress.event(FileEvent::End(job, Outcome::Skipped));
+                Ok(())
+            }
+            Some(Stop::Cancelled) => {
+                progress.event(FileEvent::End(job, Outcome::Interrupted));
+                Err(e)
+            }
+            None if self.broken => {
+                progress.event(FileEvent::End(job, Outcome::Interrupted));
+                Err(e)
+            }
+            None => {
+                progress.event(FileEvent::End(job, Outcome::Failed(format!("{e:#}"))));
+                Ok(())
+            }
+        }
     }
 
     /// Reads a small file into memory.
@@ -574,7 +897,7 @@ impl<R: Read, W: Write> Client<R, W> {
         let temp = dir.join("file");
         let result = std::fs::write(&temp, data)
             .map_err(anyhow::Error::from)
-            .and_then(|()| self.upload_file(&temp, remote, progress));
+            .and_then(|()| self.upload_file(&temp, remote, progress, false));
         let _ = std::fs::remove_dir_all(&dir);
         result
     }
@@ -606,7 +929,15 @@ impl<R: Read, W: Write> Client<R, W> {
         let local = local_dir.join(name);
         let attributes = self.stat(remote)?.context("file no longer exists")?;
         if !attributes.is_dir() {
-            self.download_file(remote, &local, progress)?;
+            let job = Job {
+                local: local.clone(),
+                remote: remote.to_string(),
+                upload: false,
+                size: attributes.size,
+            };
+            self.one_file(job, progress, |client, progress| {
+                client.download_file(remote, &local, progress)
+            })?;
             return Ok(0);
         }
         std::fs::create_dir_all(&local)?;
@@ -640,7 +971,15 @@ impl<R: Read, W: Write> Client<R, W> {
             return Ok(1);
         }
         if !local.is_dir() {
-            self.upload_file(local, remote, progress)?;
+            let job = Job {
+                local: local.to_path_buf(),
+                remote: remote.to_string(),
+                upload: true,
+                size: std::fs::metadata(local).map_or(0, |m| m.len()),
+            };
+            self.one_file(job, progress, |client, progress| {
+                client.upload_file(local, remote, progress, true)
+            })?;
             return Ok(0);
         }
         if self.stat(remote)?.is_none() {
@@ -718,10 +1057,7 @@ mod tests {
             Client::new(child.stdout.take().unwrap(), child.stdin.take().unwrap()).unwrap();
         let cancel = AtomicBool::new(false);
         let mut report = |_: &str, _: u64, _: u64| {};
-        let mut progress = Progress {
-            cancel: &cancel,
-            report: &mut report,
-        };
+        let mut progress = Progress::new(&cancel, &mut report);
         let base = remote.to_str().unwrap();
         let tree = join(base, "tree");
         client
@@ -800,16 +1136,123 @@ mod tests {
         assert!(!remote.join("doomed").exists());
         assert_eq!(std::fs::read(remote.join("tree/big.bin")).unwrap(), big);
 
-        // A transfer that fails half way must not break the session.
+        // A transfer that fails half way must not break the session. (Written
+        // in place: an upload goes through a part file next to the target.)
         if Path::new("/dev/full").exists() {
-            let big_file = src.join("tree/big.bin");
-            assert!(
-                client
-                    .upload(&big_file, "/dev/full", &mut progress)
-                    .is_err()
-            );
+            assert!(client.write_file("/dev/full", &big, &mut progress).is_err());
             assert_eq!(client.list(base).unwrap().len(), 1);
         }
+
+        // Resuming: a part left by a download that was cut off is gone on
+        // from, and only the rest is read.
+        let resumed = |client: &mut Client<_, _>,
+                       run: &dyn Fn(&mut Client<_, _>, &mut Progress)| {
+            let mut starts = Vec::new();
+            let mut files = |e: FileEvent| {
+                if let FileEvent::Start(_, from) = e {
+                    starts.push(from);
+                }
+            };
+            let mut report = |_: &str, _: u64, _: u64| {};
+            let mut progress = Progress::new(&cancel, &mut report);
+            progress.files = Some(&mut files);
+            run(client, &mut progress);
+            starts
+        };
+        let file = join(base, "tree/big.bin");
+        std::fs::write(back.join("big.bin.part"), &big[..1_000_000]).unwrap();
+        let starts = resumed(&mut client, &|c, p| {
+            c.download(&file, "big.bin", &back, p).unwrap();
+        });
+        assert_eq!(starts, [1_000_000]);
+        assert_eq!(std::fs::read(back.join("big.bin")).unwrap(), big);
+        assert!(!back.join("big.bin.part").exists());
+
+        // A part whose end is not the same starts again from the beginning.
+        let mut wrong = big[..1_000_000].to_vec();
+        wrong[999_999] ^= 0xff;
+        std::fs::write(back.join("big.bin.part"), &wrong).unwrap();
+        let starts = resumed(&mut client, &|c, p| {
+            c.download(&file, "big.bin", &back, p).unwrap();
+        });
+        assert_eq!(starts, [0]);
+        assert_eq!(std::fs::read(back.join("big.bin")).unwrap(), big);
+
+        // An upload goes on from the part on the server, then takes the place
+        // of the file, which keeps its rights.
+        let up = join(base, "up.bin");
+        std::fs::write(remote.join("up.bin"), b"old").unwrap();
+        client.set_permissions(&up, 0o750).unwrap();
+        std::fs::write(remote.join("up.bin.part"), &big[..2_000_000]).unwrap();
+        let local_big = src.join("tree/big.bin");
+        let starts = resumed(&mut client, &|c, p| {
+            c.upload(&local_big, &up, p).unwrap();
+        });
+        assert_eq!(starts, [2_000_000]);
+        assert_eq!(std::fs::read(remote.join("up.bin")).unwrap(), big);
+        assert!(!remote.join("up.bin.part").exists());
+        assert_eq!(
+            client.stat(&up).unwrap().unwrap().permissions & 0o7777,
+            0o750
+        );
+
+        // With a listener, a file that fails does not stop the others.
+        std::fs::create_dir_all(back.join("pair")).unwrap();
+        std::fs::create_dir_all(remote.join("pair")).unwrap();
+        std::fs::write(remote.join("pair/a"), b"a").unwrap();
+        std::fs::write(remote.join("pair/b"), b"b").unwrap();
+        // `a` cannot take the place of a folder of the same name.
+        std::fs::create_dir_all(back.join("pair/a")).unwrap();
+        let mut ends = Vec::new();
+        {
+            let mut files = |e: FileEvent| {
+                if let FileEvent::End(job, outcome) = e {
+                    ends.push((job.remote.rsplit('/').next().unwrap().to_string(), outcome));
+                }
+            };
+            let mut report = |_: &str, _: u64, _: u64| {};
+            let mut progress = Progress::new(&cancel, &mut report);
+            progress.files = Some(&mut files);
+            client
+                .download(&join(base, "pair"), "pair", &back, &mut progress)
+                .unwrap();
+        }
+        ends.sort_by(|x, y| x.0.cmp(&y.0));
+        assert!(
+            matches!(ends[0], (ref n, Outcome::Failed(_)) if n == "a"),
+            "{ends:?}"
+        );
+        assert_eq!(ends[1], ("b".to_string(), Outcome::Done));
+        assert_eq!(std::fs::read(back.join("pair/b")).unwrap(), b"b");
+
+        // Skip leaves the file (its part is kept) and goes on.
+        let skip = AtomicBool::new(false);
+        let mut ends = Vec::new();
+        {
+            let mut files = |e: FileEvent| {
+                if let FileEvent::End(_, outcome) = e {
+                    ends.push(outcome);
+                }
+            };
+            let mut report = |_: &str, done: u64, _: u64| {
+                if done > 500_000 {
+                    skip.store(true, Ordering::Relaxed);
+                }
+            };
+            let mut progress = Progress::new(&cancel, &mut report);
+            progress.files = Some(&mut files);
+            progress.skip = Some(&skip);
+            std::fs::remove_file(back.join("big.bin")).unwrap();
+            client
+                .download(&file, "big.bin", &back, &mut progress)
+                .unwrap();
+        }
+        assert_eq!(ends, [Outcome::Skipped]);
+        assert!(!back.join("big.bin").exists());
+        assert!(back.join("big.bin.part").metadata().unwrap().len() > 0);
+        assert!(client.list(base).is_ok(), "the session still works");
+        std::fs::remove_file(remote.join("up.bin")).unwrap();
+        std::fs::remove_dir_all(remote.join("pair")).unwrap();
 
         drop(client);
         child.wait().unwrap();

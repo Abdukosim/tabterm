@@ -108,26 +108,54 @@ fn item(ui: &mut egui::Ui, name: &str, label: &str, enabled: bool) -> bool {
     crate::iconset::button(ui, name, label, enabled).clicked()
 }
 
+/// Which tab a terminal belongs to, for the header of its right-click menu;
+/// the main window keeps it in the egui memory.
+#[derive(Clone, Default)]
+pub struct MenuHeader {
+    pub dot: egui::Color32,
+    pub name: String,
+    pub detail: String,
+}
+
 /// The menu of the right mouse button, like the one of Terminator.
-fn context_menu(ui: &mut egui::Ui, selected: Option<String>, output: &mut Output) {
-    // Room around the words, so that they do not touch the edges.
-    ui.spacing_mut().button_padding = Vec2::new(14.0, 5.0);
-    ui.spacing_mut().item_spacing.y = 2.0;
-    ui.set_min_width(210.0);
+fn context_menu(
+    ui: &mut egui::Ui,
+    selected: Option<String>,
+    keys: &crate::keybind::ViewKeys,
+    output: &mut Output,
+) {
+    ui.set_min_width(250.0);
+    let header: Option<MenuHeader> = ui
+        .ctx()
+        .data(|d| d.get_temp(egui::Id::unique("terminal menu header")));
+    if let Some(h) = header {
+        crate::menu::header(ui, crate::menu::Mark::Dot(h.dot), &h.name, &h.detail);
+    }
     let selected = selected.filter(|t| !t.is_empty());
-    if item(ui, "Copy", "Copy", selected.is_some()) {
+    let label = |c: Option<crate::keybind::Combo>| c.map(|c| c.label()).unwrap_or_default();
+    if crate::menu::Item::new("Copy", crate::lang::tr("Copy"))
+        .enabled(selected.is_some())
+        .keys(&label(keys.copy))
+        .show(ui)
+        .clicked()
+    {
         if let Some(text) = selected {
             ui.ctx().copy_text(text);
         }
         ui.close();
     }
-    if item(ui, "Paste", "Paste", true) {
+    if crate::menu::Item::new("Paste", crate::lang::tr("Paste"))
+        .keys(&label(keys.paste))
+        .show(ui)
+        .clicked()
+    {
         // The terminal loses the keyboard when the menu closes; the main
         // window gives it back and asks for the text.
         output.menu = Some(Menu::Paste);
         ui.close();
     }
-    ui.separator();
+    crate::menu::separator(ui);
+    crate::menu::section(ui, "Panes");
     for (name, menu) in [
         ("Split Horizontally", Menu::Split(false)),
         ("Split Vertically", Menu::Split(true)),
@@ -138,7 +166,8 @@ fn context_menu(ui: &mut egui::Ui, selected: Option<String>, output: &mut Output
             ui.close();
         }
     }
-    ui.separator();
+    crate::menu::separator(ui);
+    crate::menu::section(ui, "Session");
     for (name, label, menu) in [
         ("Rename Tab", "Rename Tab…", Menu::Rename),
         ("Session Settings", "Session Settings…", Menu::Settings),
@@ -297,7 +326,7 @@ pub fn show(
     } else {
         let selected = terminal.screen().selection_to_string();
         response.context_menu(|ui| {
-            context_menu(ui, selected, &mut output);
+            context_menu(ui, selected, &view_keys, &mut output);
         });
     }
 

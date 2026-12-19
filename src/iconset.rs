@@ -599,46 +599,7 @@ const ENTRIES: &[Entry] = &[
         tango: tango!("list-add"),
         glossy: concat!(g_tabs!(), g_plus!()),
     },
-    Entry {
-        key: "Group Tabs",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M4.5 11V8.5h3V11M8.5 11V8.5h3V11"/>"##,
-        tango: tango!("folder-new"),
-        glossy: concat!(
-            g_folder!(),
-            r##"<path d="M3.5 11.4V8.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v3.2z" fill="url(#blue)" stroke="#245fa8" stroke-width=".6"/><path d="M8.5 11.4V8.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v3.2z" fill="url(#gray)" stroke="#5f7691" stroke-width=".6"/>"##
-        ),
-    },
-    Entry {
-        key: "Close Tabs of the Group",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M6.5 7.5l3 3M9.5 7.5l-3 3"/>"##,
-        tango: tango!("process-stop"),
-        glossy: concat!(g_folder!(), g_cross!()),
-    },
     // Tab groups and the places of the tab bar and the Session Manager.
-    Entry {
-        key: "Add Tab to New Group",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M8 7v4M6 9h4"/>"##,
-        tango: tango!("folder-new"),
-        glossy: concat!(g_folder!(), g_plus!()),
-    },
-    Entry {
-        key: "Add Tab to Group",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M5.5 9h5M8.5 7l2 2-2 2"/>"##,
-        tango: tango!("go-next"),
-        glossy: concat!(g_folder!(), g_right!()),
-    },
-    Entry {
-        key: "Remove from Group",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M6 9h4"/>"##,
-        tango: tango!("process-stop"),
-        glossy: concat!(g_folder!(), g_minus!()),
-    },
-    Entry {
-        key: "Ungroup",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V7H4.5L3 13a1 1 0 0 1-1-1z"/><path d="M3 13l1.5-6H15l-1.5 6z"/>"##,
-        tango: tango!("document-open"),
-        glossy: g_folder_open!(),
-    },
     Entry {
         key: "Tab Bar Position",
         line: r##"<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 6h13M4 2.5V6M8 2.5V6"/>"##,
@@ -656,12 +617,6 @@ const ENTRIES: &[Entry] = &[
             g_window!(),
             r##"<rect x="2.5" y="3" width="4" height="10" rx=".6" fill="#fff"/><path d="M3.4 5h2.2M3.4 7.2h2.2M3.4 9.4h2.2" stroke="#2f78cf" stroke-width="1.1" stroke-linecap="round"/><rect x="7.3" y="3" width="6.2" height="10" rx=".6" fill="#1d2733"/>"##
         ),
-    },
-    Entry {
-        key: "Do Not Group Tabs",
-        line: r##"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M6 9h4"/>"##,
-        tango: tango!("process-stop"),
-        glossy: concat!(g_folder!(), g_minus!()),
     },
     // The menus of the file window.
     Entry {
@@ -903,21 +858,14 @@ pub fn menu_icon(ui: &egui::Ui, key: &str, enabled: bool) -> Option<egui::Image<
     icon(ui, &icons, key, enabled).map(|i| i.fit_to_exact_size(Vec2::splat(size)))
 }
 
-fn menu_button<'a>(ui: &egui::Ui, key: &str, label: &str, enabled: bool) -> egui::Button<'a> {
-    let label = crate::lang::tr(label);
-    match menu_icon(ui, key, enabled) {
-        Some(image) => egui::Button::image_and_text(image, label),
-        None => egui::Button::new(label),
-    }
-}
-
 /// A menu entry with its icon; `key` names the icon, `label` is the text.
 pub fn button(ui: &mut egui::Ui, key: &str, label: &str, enabled: bool) -> egui::Response {
-    let button = menu_button(ui, key, label, enabled);
-    ui.add_enabled(enabled, button)
+    crate::menu::Item::new(key, crate::lang::tr(label))
+        .enabled(enabled)
+        .show(ui)
 }
 
-/// A menu entry with its icon and a shortcut shown on the right.
+/// A menu entry with its icon and a shortcut shown on the right as keycaps.
 pub fn button_keys(
     ui: &mut egui::Ui,
     key: &str,
@@ -925,14 +873,25 @@ pub fn button_keys(
     shortcut: &str,
     enabled: bool,
 ) -> egui::Response {
-    let button = menu_button(ui, key, label, enabled).shortcut_text(shortcut);
-    ui.add_enabled(enabled, button)
+    crate::menu::Item::new(key, crate::lang::tr(label))
+        .enabled(enabled)
+        .keys(shortcut)
+        .show(ui)
 }
 
-/// A menu entry that turns something on or off, with a tick when on.
+/// A menu entry that closes, quits or deletes: red on hover.
+pub fn danger(ui: &mut egui::Ui, key: &str, label: &str, enabled: bool) -> egui::Response {
+    crate::menu::Item::new(key, crate::lang::tr(label))
+        .enabled(enabled)
+        .danger()
+        .show(ui)
+}
+
+/// A menu entry that turns something on or off, with a switch.
 pub fn toggle(ui: &mut egui::Ui, key: &str, label: &str, on: &mut bool) -> egui::Response {
-    let button = menu_button(ui, key, label, true).right_text(if *on { "✔" } else { "   " });
-    let mut response = ui.add(button);
+    let mut response = crate::menu::Item::new(key, crate::lang::tr(label))
+        .switch(*on)
+        .show(ui);
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -946,12 +905,8 @@ pub fn submenu<R>(
     key: &str,
     label: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::InnerResponse<Option<R>> {
-    let label = crate::lang::tr(label);
-    match menu_icon(ui, key, true) {
-        Some(image) => ui.menu_image_text_button(image, label, add_contents),
-        None => ui.menu_button(label, add_contents),
-    }
+) -> Option<R> {
+    crate::menu::submenu(ui, key, &crate::lang::tr(label), add_contents)
 }
 
 impl MenuIcons {
