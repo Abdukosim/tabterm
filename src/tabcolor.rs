@@ -63,7 +63,7 @@ fn color_row(
 ) {
     ui.horizontal_wrapped(|ui| {
         let mut own = !value.is_empty();
-        if ui.checkbox(&mut own, crate::lang::tr("Own")).changed() {
+        if crate::menu::check(ui, &mut own, crate::lang::tr("Own")).changed() {
             *value = if own {
                 hex(inherited.unwrap_or(start))
             } else {

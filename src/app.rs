@@ -2276,18 +2276,49 @@ impl App {
     /// Tagged KeePass entries that fit what was typed in "Enter host".
     fn suggestions(&self) -> Vec<Session> {
         let typed = self.quick_host.trim();
-        let Some(keepass) = &self.keepass else {
+        if typed.is_empty() {
             return Vec::new();
+        }
+        let mut out = Vec::new();
+        // Saved sessions and recent connections that fit what was typed.
+        {
+            let needle = typed.rsplit_once('@').map_or(typed, |(_, h)| h);
+            let needle = needle.split(':').next().unwrap_or(needle).to_lowercase();
+            for session in &self.store.sessions {
+                let hay =
+                    format!("{} {} {}", session.name, session.host, session.user).to_lowercase();
+                if session.is_ssh() && hay.contains(&needle) {
+                    out.push(session.clone());
+                }
+                if out.len() >= 5 {
+                    break;
+                }
+            }
+            for text in &self.settings.quick_history {
+                if text.to_lowercase().contains(&needle)
+                    && let Some(session) = ssh::parse_target(text)
+                    && !out
+                        .iter()
+                        .any(|o| o.host == session.host && o.user == session.user)
+                {
+                    out.push(session);
+                }
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        let Some(keepass) = &self.keepass else {
+            return out;
         };
         let tag = self.settings.keepass_tag.trim();
-        if typed.is_empty() || tag.is_empty() {
-            return Vec::new();
+        if tag.is_empty() {
+            return out;
         }
         // "user@host:port" narrows by the host part.
         let needle = typed.rsplit_once('@').map_or(typed, |(_, h)| h);
         let needle = needle.split(':').next().unwrap_or(needle).to_lowercase();
         let typed_user = typed.rsplit_once('@').map_or("", |(u, _)| u);
-        let mut out = Vec::new();
         for entry in keepass.entries() {
             if !entry.has_tag(tag) {
                 continue;
@@ -2315,7 +2346,7 @@ impl App {
                 keepass_entry: entry.id.clone(),
                 ..Default::default()
             });
-            if out.len() >= 8 {
+            if out.len() >= 12 {
                 break;
             }
         }
@@ -2364,7 +2395,7 @@ impl App {
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_min_width(host.rect.width().max(300.0));
-                        ui.weak(format!("Tagged hosts ({})", self.settings.keepass_tag));
+                        crate::menu::section_label(ui, "Saved sessions and recent");
                         for (i, session) in matches.iter().enumerate() {
                             let user = if session.user.is_empty() {
                                 String::new()
@@ -2726,18 +2757,18 @@ impl App {
                 let visuals = ui.visuals().clone();
                 let radius = match side {
                     Side::Top => egui::CornerRadius {
-                        nw: 5,
-                        ne: 5,
+                        nw: 9,
+                        ne: 9,
                         sw: 0,
                         se: 0,
                     },
                     Side::Bottom => egui::CornerRadius {
                         nw: 0,
                         ne: 0,
-                        sw: 5,
-                        se: 5,
+                        sw: 9,
+                        se: 9,
                     },
-                    Side::Left | Side::Right => egui::CornerRadius::same(4),
+                    Side::Left | Side::Right => egui::CornerRadius::same(8),
                 };
                 let full = ui.available_width();
                 for (i, tab) in self.tabs.iter().enumerate() {
@@ -3368,6 +3399,34 @@ impl App {
         };
         let id = tab.id;
         let mut menu = None;
+        // A band above the terminal of a coloured session: which one it is.
+        let band = match &tab.content {
+            Content::Shell {
+                terminal: Ok(_), ..
+            } if tab.session.is_ssh() => crate::tabcolor::tab_color(&style)
+                .map(|c| (c, tab.status().0, tab.title(), menu_detail(&tab.session))),
+            _ => None,
+        };
+        if let Some((color, dot, name, detail)) = band {
+            egui::Frame::new()
+                .fill(color.gamma_multiply(0.22))
+                .corner_radius(egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                })
+                .inner_margin(egui::Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (d, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(d.center(), 4.0, dot);
+                        ui.strong(name);
+                        ui.weak(detail);
+                    });
+                });
+        }
         match &mut tab.content {
             Content::Shell {
                 terminal: Ok(terminal),
@@ -3427,6 +3486,65 @@ impl App {
                 egui::Stroke::new(2.0, color),
                 egui::StrokeKind::Inside,
             );
+        }
+        // A cut connection: a banner at the bottom of the terminal says so.
+        let lost = matches!(&tab.content, Content::Shell { terminal: Ok(t), .. }
+            if tab.session.is_ssh() && (t.exit_code().is_some() || t.ended_by_server()));
+        if lost {
+            let area = ui.max_rect();
+            let waiting = tab.retry_at.map(|at| {
+                at.saturating_duration_since(std::time::Instant::now())
+                    .as_secs()
+                    + 1
+            });
+            let (mut now, mut stop, mut again, mut log) = (false, false, false, false);
+            let warn = egui::Color32::from_rgb(0xf5, 0xa6, 0x23);
+            egui::Area::new(ui.make_persistent_id(("connection banner", id)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(area.left() + 14.0, area.bottom() - 54.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(ui.visuals().window_fill)
+                        .stroke(egui::Stroke::new(1.0, warn))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(warn, "⚠");
+                                if let Some(secs) = waiting {
+                                    ui.label(format!(
+                                        "{} {}/{AUTO_TRIES}, {secs} s",
+                                        crate::lang::tr("Reconnecting"),
+                                        tab.retries + 1
+                                    ));
+                                    now = crate::menu::tool_button(ui, "", "Now", true, false)
+                                        .clicked();
+                                    stop = crate::menu::tool_button(ui, "", "Stop", true, false)
+                                        .clicked();
+                                } else {
+                                    ui.label(crate::lang::tr("Disconnected"));
+                                    again =
+                                        crate::menu::tool_button(ui, "", "Reconnect", true, false)
+                                            .clicked();
+                                    log = crate::menu::tool_button(ui, "", "Log", true, false)
+                                        .clicked();
+                                }
+                            });
+                        });
+                });
+            if now {
+                tab.retry_at = Some(std::time::Instant::now());
+            }
+            if stop {
+                tab.retry_at = None;
+                tab.retries = AUTO_TRIES;
+            }
+            if again {
+                actions.push(Action::Reconnect);
+            }
+            if log {
+                actions.push(Action::ShowLog(id));
+            }
         }
         match menu {
             Some(view::Menu::Split(side)) => actions.push(Action::Pane(PaneCmd::Split(side))),

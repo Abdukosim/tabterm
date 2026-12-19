@@ -276,12 +276,14 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
          Press the prefix twice to send it to the program (also for a tmux on the server).",
     ));
     ui.add_space(6.0);
-    ui.strong(crate::lang::tr("Terminal keys"));
-    ui.checkbox(
+    crate::menu::title(ui, crate::lang::tr("Terminal keys"));
+    crate::menu::check(
+        ui,
         &mut settings.keyboard.backspace_ctrl_h,
         crate::lang::tr("Backspace sends Ctrl-H (8) instead of 127"),
     );
-    ui.checkbox(
+    crate::menu::check(
+        ui,
         &mut settings.keyboard.rxvt_home_end,
         crate::lang::tr("Home and End send ESC [ 1 ~ and ESC [ 4 ~ (rxvt)"),
     );
@@ -305,7 +307,7 @@ fn page_keys(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
          systems expect. Keys pressed with Shift, Ctrl or Alt keep the xterm form.",
     ));
     ui.add_space(8.0);
-    ui.strong(crate::lang::tr("Panes"));
+    crate::menu::title(ui, crate::lang::tr("Panes"));
     ui.horizontal(|ui| {
         ui.label(crate::lang::tr("Prefix"));
         let name = |p: &str| match p {
@@ -839,16 +841,16 @@ impl App {
         ui.add_space(8.0);
         ui.separator();
         if self.vault.is_some()
-            && ui
-                .checkbox(
-                    &mut self.settings.master_opens_keepass,
-                    crate::lang::tr("Unlock this database together with the master password"),
-                )
-                .on_hover_text(crate::lang::tr(
-                    "The database password is kept inside the encrypted sessions file, \
+            && crate::menu::check(
+                ui,
+                &mut self.settings.master_opens_keepass,
+                crate::lang::tr("Unlock this database together with the master password"),
+            )
+            .on_hover_text(crate::lang::tr(
+                "The database password is kept inside the encrypted sessions file, \
                      so it may differ from the master password.",
-                ))
-                .changed()
+            ))
+            .changed()
         {
             self.save_settings();
             let on = self.settings.master_opens_keepass;
@@ -957,13 +959,15 @@ impl App {
         ));
         ui.add_space(8.0);
         ui.label(RichText::new("Export").strong());
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut export.with_config,
             crate::lang::tr("Sessions, groups, proxies and settings"),
         );
         let has_db = !self.settings.keepass_database.trim().is_empty();
         ui.add_enabled_ui(has_db, |ui| {
-            ui.checkbox(
+            crate::menu::check(
+                ui,
                 &mut export.with_db,
                 crate::lang::tr("KeePass database (the passwords)"),
             )
@@ -1080,11 +1084,13 @@ impl App {
                 ui.end_row();
                 secret(ui, &crate::lang::tr("Password"), &mut import.password);
             });
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut import.with_settings,
             crate::lang::tr("Also take over the program settings"),
         );
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut import.with_db,
             crate::lang::tr("Restore the KeePass database, if the file has one"),
         );
@@ -1165,7 +1171,8 @@ impl App {
         ui.add_space(8.0);
         let before = self.settings.clone();
         let default_dir = self.log_dir().display().to_string();
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut self.settings.log_sessions,
             crate::lang::tr("Write a log file for every session"),
         );
@@ -1223,11 +1230,12 @@ impl App {
         }
         ui.add_space(14.0);
         ui.separator();
-        ui.strong(crate::lang::tr("Audit log"));
+        crate::menu::title(ui, crate::lang::tr("Audit log"));
         ui.weak(crate::lang::tr(
             "One line for each start, lock, connection, file transfer and change of sessions, with the time and the user of this computer. Passwords and keys are never written.",
         ));
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut self.settings.audit_on,
             crate::lang::tr("Write the audit log"),
         );
@@ -1377,27 +1385,27 @@ impl App {
             "A new size applies to new tabs. The scroll bar is on the right of the terminal.",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Mouse"));
-        let changed = ui
-            .checkbox(
-                &mut self.settings.right_click_paste,
-                crate::lang::tr("Right click pastes (instead of opening a menu)"),
-            )
-            .changed();
+        crate::menu::title(ui, crate::lang::tr("Mouse"));
+        let changed = crate::menu::check(
+            ui,
+            &mut self.settings.right_click_paste,
+            crate::lang::tr("Right click pastes (instead of opening a menu)"),
+        )
+        .changed();
         ui.weak(crate::lang::tr(
             "Middle click always pastes. Shift+Insert pastes with either setting.",
         ));
-        let plain = ui
-            .checkbox(
-                &mut self.settings.plain_paste,
-                crate::lang::tr("Plain paste: no highlight, one Enter runs it"),
-            )
-            .on_hover_text(crate::lang::tr(
-                "Sends the text as typed and leaves out its last line break, so the shell \
+        let plain = crate::menu::check(
+            ui,
+            &mut self.settings.plain_paste,
+            crate::lang::tr("Plain paste: no highlight, one Enter runs it"),
+        )
+        .on_hover_text(crate::lang::tr(
+            "Sends the text as typed and leaves out its last line break, so the shell \
                  shows it unmarked and Enter runs it. Off: \"bracketed paste\", which a \
                  shell can show highlighted and waits for a second Enter.",
-            ))
-            .changed();
+        ))
+        .changed();
         let delay = ui
             .horizontal(|ui| {
                 ui.label(crate::lang::tr("Pause between pasted lines"));
@@ -1513,7 +1521,7 @@ impl App {
                         let id = plugin.manifest.protocol.clone();
                         let mut on = self.settings.plugins_enabled.contains(&id);
                         ui.horizontal(|ui| {
-                            if ui.checkbox(&mut on, "").changed() {
+                            if crate::menu::check(ui, &mut on, "").changed() {
                                 if on {
                                     self.settings.plugins_enabled.push(id.clone());
                                 } else {
@@ -1698,7 +1706,8 @@ impl App {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
-                ui.checkbox(
+                crate::menu::check(
+                    ui,
                     &mut snippet.enter,
                     crate::lang::tr("Press Enter after the text"),
                 );
@@ -1901,7 +1910,7 @@ impl App {
         }
         ui.add_space(6.0);
         let icons = crate::icons::list(&dir);
-        ui.strong(crate::lang::tr("Icon for each entry"));
+        crate::menu::title(ui, crate::lang::tr("Icon for each entry"));
         ui.weak(crate::lang::tr(
             "An icon picked here wins over the style above. Import icons first to pick your own.",
         ));
@@ -1977,7 +1986,7 @@ impl App {
             self.save_settings();
         }
         ui.add_space(6.0);
-        ui.strong(crate::lang::tr("Imported icons"));
+        crate::menu::title(ui, crate::lang::tr("Imported icons"));
         if icons.is_empty() {
             ui.weak(crate::lang::tr("No imported icons yet."));
         }
@@ -2118,7 +2127,8 @@ impl App {
         self.language_row(ui);
         self.tray_row(ui);
         ui.add_space(4.0);
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut self.settings.dark_interface,
             crate::lang::tr("Dark menus and panels"),
         );
@@ -2188,14 +2198,15 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("");
-                ui.checkbox(
+                crate::menu::check(
+                    ui,
                     &mut self.settings.sidebar_pinned,
                     crate::lang::tr("Pin Session Manager"),
                 );
                 ui.end_row();
             });
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Tabs"));
+        crate::menu::title(ui, crate::lang::tr("Tabs"));
         ui.horizontal(|ui| {
             ui.label(crate::lang::tr("Tab size"));
             let mut percent = (self.settings.tab_size * 100.0).round();
@@ -2226,7 +2237,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(crate::lang::tr(label));
                 let was = on;
-                ui.checkbox(&mut on, crate::lang::tr("Own"));
+                crate::menu::check(ui, &mut on, crate::lang::tr("Own"));
                 let changed = ui.color_edit_button_srgba(&mut color).changed();
                 if changed || on != was {
                     *text = if on {
@@ -2246,12 +2257,14 @@ impl App {
             return;
         }
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("System tray"));
-        ui.checkbox(
+        crate::menu::title(ui, crate::lang::tr("System tray"));
+        crate::menu::check(
+            ui,
             &mut self.settings.tray_minimize,
             crate::lang::tr("Minimize to the tray (the taskbar button goes away)"),
         );
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut self.settings.tray_close,
             crate::lang::tr("The close button hides the window in the tray"),
         );
@@ -2445,12 +2458,12 @@ impl App {
 
     fn page_ssh(&mut self, ui: &mut egui::Ui) {
         page_title(ui, &crate::lang::tr("SSH2 Options"));
-        let changed = ui
-            .checkbox(
-                &mut self.settings.legacy_ssh,
-                crate::lang::tr("Connect to old SSH servers (all sessions)"),
-            )
-            .changed();
+        let changed = crate::menu::check(
+            ui,
+            &mut self.settings.legacy_ssh,
+            crate::lang::tr("Connect to old SSH servers (all sessions)"),
+        )
+        .changed();
         ui.add_space(4.0);
         ui.weak(crate::lang::tr(
             "Adds old key exchange (diffie-hellman-group1/14/exchange-sha1), CBC and 3DES \
@@ -2465,7 +2478,7 @@ impl App {
             "SSH protocol 1 is not supported by OpenSSH any more.",
         ));
         ui.add_space(8.0);
-        ui.strong(crate::lang::tr("Known servers (known_hosts)"));
+        crate::menu::title(ui, crate::lang::tr("Known servers (known_hosts)"));
         ui.horizontal(|ui| {
             let path = crate::ssh::known_hosts_path();
             ui.label(egui::RichText::new(&path).monospace());
@@ -2479,7 +2492,7 @@ impl App {
              another file: Extra SSH options > UserKnownHostsFile=...",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Default login"));
+        crate::menu::title(ui, crate::lang::tr("Default login"));
         let mut changed = changed;
         ui.horizontal(|ui| {
             ui.label(crate::lang::tr("User name when none is given"));
@@ -2495,19 +2508,19 @@ impl App {
              Quick Connect targets without user@. Empty: the user of this computer.",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Quick Connect history"));
-        changed |= ui
-            .checkbox(
-                &mut self.settings.quick_history_on,
-                crate::lang::tr("Remember the last 50 Quick Connect targets"),
-            )
-            .changed();
-        changed |= ui
-            .checkbox(
-                &mut self.settings.quick_history_group,
-                crate::lang::tr("Also save each target as a session in the History group"),
-            )
-            .changed();
+        crate::menu::title(ui, crate::lang::tr("Quick Connect history"));
+        changed |= crate::menu::check(
+            ui,
+            &mut self.settings.quick_history_on,
+            crate::lang::tr("Remember the last 50 Quick Connect targets"),
+        )
+        .changed();
+        changed |= crate::menu::check(
+            ui,
+            &mut self.settings.quick_history_group,
+            crate::lang::tr("Also save each target as a session in the History group"),
+        )
+        .changed();
         ui.horizontal(|ui| {
             ui.label(format!(
                 "{} {}",
@@ -2523,7 +2536,7 @@ impl App {
             "The History group holds only host, port and user, never passwords; delete sessions there any time. The list is part of the settings export.",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Terminal type (TERM)"));
+        crate::menu::title(ui, crate::lang::tr("Terminal type (TERM)"));
         ui.horizontal(|ui| {
             ui.label(crate::lang::tr("Sent to the server as"));
             egui::ComboBox::from_id_salt("term_type")
@@ -2554,7 +2567,7 @@ impl App {
              name the server knows.",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Keeping connections alive"));
+        crate::menu::title(ui, crate::lang::tr("Keeping connections alive"));
         ui.horizontal(|ui| {
             ui.label(crate::lang::tr("Send a keep-alive every"));
             changed |= ui
@@ -2577,19 +2590,19 @@ impl App {
             "Firewalls and bank networks drop idle connections. A probe now and then keeps \
              them open, and ends a dead one after four missed probes.",
         ));
-        changed |= ui
-            .checkbox(
-                &mut self.settings.auto_reconnect,
-                crate::lang::tr("Connect again when a connection that worked is lost"),
-            )
-            .changed();
+        changed |= crate::menu::check(
+            ui,
+            &mut self.settings.auto_reconnect,
+            crate::lang::tr("Connect again when a connection that worked is lost"),
+        )
+        .changed();
         ui.weak(crate::lang::tr(
             "Up to 5 tries, 5 seconds apart, for tabs that were connected for at least 20 \
              seconds. A login script runs again. For a shell that survives a lost \
              connection, run tmux or screen on the server.",
         ));
         ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Anti-idle"));
+        crate::menu::title(ui, crate::lang::tr("Anti-idle"));
         ui.weak(crate::lang::tr(
             "For servers and gateways that close a quiet session (for example a PAM \
              gateway's session timeout). Switch it on per session, in its properties. \
@@ -2760,7 +2773,7 @@ impl App {
                     let before = chosen.clone();
                     for kind in ProxyKind::ALL {
                         let mut on = chosen.contains(&kind);
-                        if ui.checkbox(&mut on, kind.label()).changed() {
+                        if crate::menu::check(ui, &mut on, kind.label()).changed() {
                             if on {
                                 chosen.push(kind);
                             } else if chosen.len() > 1 {
@@ -3154,7 +3167,8 @@ impl App {
                     });
             }
         }
-        ui.checkbox(
+        crate::menu::check(
+            ui,
             &mut form.draft.totp,
             crate::lang::tr("2FA: type the one-time code from the KeePass entry (TOTP)"),
         )
@@ -3166,7 +3180,7 @@ impl App {
             crate::dialogs::otp_key_ui(ui, &mut form.otp_key);
         }
         ui.add_space(6.0);
-        ui.strong(crate::lang::tr("Files (SFTP)"));
+        crate::menu::title(ui, crate::lang::tr("Files (SFTP)"));
         ui.weak(
             "Files may use another address, port and login. Leave empty to use the \
              address and the entry above. In the login, {user} is the user of the \
@@ -3319,12 +3333,12 @@ impl App {
         page_title(ui, &crate::lang::tr("Check for Updates"));
         ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
         ui.add_space(6.0);
-        if ui
-            .checkbox(
-                &mut self.settings.check_updates,
-                crate::lang::tr("Look for a new version when tabterm starts"),
-            )
-            .changed()
+        if crate::menu::check(
+            ui,
+            &mut self.settings.check_updates,
+            crate::lang::tr("Look for a new version when tabterm starts"),
+        )
+        .changed()
         {
             self.save_settings();
         }

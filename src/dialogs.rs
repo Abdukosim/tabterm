@@ -440,15 +440,13 @@ let (ssh, serial, local) =
                         if ssh {
                             ui.add_space(8.0);
                             ui.separator();
-                            ui.strong(crate::lang::tr("Options"));
-{
-
-                            ui.checkbox(
+                            crate::menu::title(ui, crate::lang::tr("Options"));
+                            crate::menu::check(ui,
                                 &mut draft.legacy_algorithms,
                                 crate::lang::tr("Allow legacy algorithms (old switches, less secure)"),
                             );
                             if draft.is_ssh() {
-                                ui.checkbox(
+                                crate::menu::check(ui,
                                     &mut draft.totp,
                                     crate::lang::tr("2FA: answer a one-time code prompt (TOTP)"),
                                 )
@@ -463,7 +461,7 @@ let (ssh, serial, local) =
                             }
 
                             if draft.is_ssh() || draft.is_serial() {
-                                ui.checkbox(
+                                crate::menu::check(ui,
                                     &mut draft.anti_idle,
                                     crate::lang::tr("Anti-idle: send a character now and then"),
                                 )
@@ -473,29 +471,29 @@ let (ssh, serial, local) =
                                      Options > Connection. Your organisation's rules may forbid it."),
                                 );
                             }
-                                ui.checkbox(
-                                    &mut draft.x11,
-                                    crate::lang::tr("Forward X11 (run graphical programs through X.Org)"),
-                                )
-                                .on_hover_text(
-                                    crate::lang::tr("Needs an X server on this computer: Linux has one; on Windows \
-                                     install VcXsrv or X410 and start it first."),
+                            crate::menu::check(
+                                ui,
+                                &mut draft.x11,
+                                crate::lang::tr("Forward X11 (run graphical programs through X.Org)"),
+                            )
+                            .on_hover_text(
+                                crate::lang::tr("Needs an X server on this computer: Linux has one; on Windows \
+                                 install VcXsrv or X410 and start it first."),
+                            );
+                            ui.add_enabled_ui(draft.x11, |ui| {
+                                crate::menu::check(
+                                    ui,
+                                    &mut draft.x11_trusted,
+                                    "Trusted forwarding (ssh -Y)",
                                 );
-                                ui.add_enabled(
-                                    draft.x11,
-                                    egui::Checkbox::new(
-                                        &mut draft.x11_trusted,
-                                        "Trusted forwarding (ssh -Y)",
-                                    ),
-                                );
-                            }
+                            });
 
                         }
                         } else if tab_now == 1 {
                         if draft.is_ssh() {
                                 ui.add_space(6.0);
                                 ui.separator();
-                                ui.strong(crate::lang::tr("SFTP"));
+                                crate::menu::title(ui, crate::lang::tr("SFTP"));
                                 ui.horizontal(|ui| {
                                     field_label(ui, "Server system");
                                     let shown = crate::config::SERVER_SYSTEMS
@@ -607,7 +605,7 @@ let (ssh, serial, local) =
                                 });
                         });
                         ui.add_space(4.0);
-                        ui.strong(crate::lang::tr("Connection"));
+                        crate::menu::title(ui, crate::lang::tr("Connection"));
                         ui.horizontal(|ui| {
                             field_label(ui, "Jump host");
                             ui.add(
@@ -691,7 +689,7 @@ let (ssh, serial, local) =
 
                         ui.add_space(6.0);
                         ui.separator();
-                        ui.strong(crate::lang::tr("Terminal (empty = the global setting)"));
+                        crate::menu::title(ui, crate::lang::tr("Terminal (empty = the global setting)"));
                         let mut terms = vec![("", "Default (global)")];
                         terms.extend(crate::config::TERM_TYPES.iter().map(|t| (*t, *t)));
                         choice_row(ui, "host term", "TERM type", &mut draft.term_type, &terms);
@@ -739,7 +737,7 @@ let (ssh, serial, local) =
                                         for (label, line) in crate::ssh::PRESETS {
                                             let mut on =
                                                 crate::ssh::has_line(&draft.ssh_options, line);
-                                            if ui.checkbox(&mut on, label).changed() {
+                                            if crate::menu::check(ui, &mut on, label).changed() {
                                                 crate::ssh::set_line(
                                                     &mut draft.ssh_options,
                                                     line,
@@ -967,7 +965,7 @@ let (ssh, serial, local) =
                         let mut clear = false;
                         if self.settings.quick_history_on && !self.settings.quick_history.is_empty() {
                             ui.add_space(4.0);
-                            ui.strong(crate::lang::tr("Recent"));
+                            crate::menu::title(ui, crate::lang::tr("Recent"));
                             egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                                 for (i, entry) in self.settings.quick_history.iter().enumerate() {
                                     ui.horizontal(|ui| {
@@ -1379,7 +1377,7 @@ let (ssh, serial, local) =
                                     ui.end_row();
                                 }
                             });
-                        ui.checkbox(
+                        crate::menu::check(ui,
                             clear_user,
                             crate::lang::tr("Use the user name of the entry (empty the session's)"),
                         );
@@ -1856,7 +1854,7 @@ let (ssh, serial, local) =
         search: &mut String,
         error: &mut String,
     ) {
-        ui.strong(crate::lang::tr("Password (KeePass)"));
+        crate::menu::title(ui, crate::lang::tr("Password (KeePass)"));
         if self.settings.keepass_database.is_empty() {
             ui.weak(crate::lang::tr(
                 "To save passwords, choose a database in Options > Global > Credentials.",

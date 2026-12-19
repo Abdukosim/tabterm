@@ -188,6 +188,8 @@ impl Pane {
 enum Command {
     /// To the other side.
     Copy,
+    /// To the other side, going on with a copy that was cut off.
+    CopyResume,
     Rename,
     NewFolder,
     Delete,
@@ -348,6 +350,8 @@ pub struct SftpView {
     saved: Vec<Saved>,
     /// Where the files that were cut off are kept (of all servers).
     resume_file: Option<PathBuf>,
+    /// The next "already there" answer resumes cut-off copies by itself.
+    resume_first: bool,
     /// The name of the server as shown: the session's name or its host.
     server: String,
     /// The small log is shown.
@@ -713,6 +717,7 @@ impl SftpView {
             transfer: None,
             saved: Vec::new(),
             resume_file: None,
+            resume_first: false,
             server: if session.name.is_empty() {
                 session.host.clone()
             } else {
@@ -1354,15 +1359,40 @@ impl SftpView {
                     self.progress = None;
                     self.transfer = None;
                     let upload = matches!(request, Request::Upload { .. });
-                    self.prompt = Some(Prompt::Overwrite {
+                    let mut resume = Vec::new();
+                    let mut decided = 0;
+                    if std::mem::take(&mut self.resume_first) {
+                        // "Resume" from the menu: the cut-off copies go on at once.
+                        let fits = |c: &crate::transfer::Conflict| {
+                            let (mine, theirs) = if upload {
+                                (c.local.0, c.remote.0)
+                            } else {
+                                (c.remote.0, c.local.0)
+                            };
+                            !c.folder && theirs > 0 && theirs < mine
+                        };
+                        while decided < conflicts.len() && fits(&conflicts[decided]) {
+                            resume.push(conflicts[decided].name.clone());
+                            decided += 1;
+                        }
+                    }
+                    let prompt = Prompt::Overwrite {
                         conflicts,
                         request,
                         upload,
                         skip: Vec::new(),
-                        resume: Vec::new(),
-                        decided: 0,
+                        resume,
+                        decided,
                         all: false,
-                    });
+                    };
+                    match &prompt {
+                        Prompt::Overwrite {
+                            conflicts, decided, ..
+                        } if *decided >= conflicts.len() => {
+                            self.confirm(&prompt);
+                        }
+                        _ => self.prompt = Some(prompt),
+                    }
                 }
                 Reply::Finished(message) => {
                     if let Some(editor) = &mut self.editor
@@ -1495,6 +1525,28 @@ impl SftpView {
             .collect()
     }
 
+    /// How much of the chosen file is on the other side already, when that
+    /// is a shorter copy (a cut-off one, maybe a `.part` file).
+    fn resume_done(&self, side: Side) -> Option<u64> {
+        let mut chosen = self.pane(side).chosen();
+        let one = chosen.next()?;
+        if chosen.next().is_some() || one.is_dir {
+            return None;
+        }
+        let other = self.pane(if side == Side::Local {
+            Side::Remote
+        } else {
+            Side::Local
+        });
+        let part = format!("{}.part", one.name);
+        other
+            .items
+            .iter()
+            .filter(|i| !i.is_dir && (i.name == one.name || i.name == part))
+            .map(|i| i.size)
+            .find(|&n| n > 0 && n < one.size)
+    }
+
     fn copy(&mut self, from: Side) {
         if !self.ready() {
             return;
@@ -1532,6 +1584,10 @@ impl SftpView {
         let usable = side == Side::Local || self.ready();
         match command {
             Command::Copy => self.copy(side),
+            Command::CopyResume => {
+                self.resume_first = true;
+                self.copy(side);
+            }
             Command::Edit if usable => {
                 let name = self.pane(side).chosen().next().map(|i| i.name.clone());
                 if self.pane(side).selected.len() == 1
@@ -1989,6 +2045,7 @@ impl SftpView {
                         ready: ready && selected > 0,
                         one: selected == 1,
                         any: selected > 0,
+                        resume: self.resume_done(active),
                     },
                 );
                 if let Some(command) = menu {
@@ -2113,6 +2170,7 @@ impl SftpView {
         let usable = side == Side::Local || ready;
         let server = self.audit_host.clone();
         let whole = ui.available_rect_before_wrap();
+        let resume_done = self.resume_done(side);
         let pane = self.pane_mut(side);
 
         let title = match side {
@@ -2159,8 +2217,10 @@ impl SftpView {
             {
                 out.push((side, Command::Refresh));
             }
-            let field =
-                ui.add(egui::TextEdit::singleline(&mut pane.path).desired_width(f32::INFINITY));
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut pane.path)
+                    .desired_width(ui.available_width().max(60.0)),
+            );
             if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 out.push((side, Command::Go(pane.path.clone())));
             }
@@ -2184,9 +2244,9 @@ impl SftpView {
             .striped(true)
             .sense(Sense::click_and_drag())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(110.0).clip(true))
+            .column(Column::remainder().at_least(70.0).clip(true))
             .column(Column::initial(64.0).clip(true).resizable(true))
-            .column(Column::initial(112.0).clip(true).resizable(true))
+            .column(Column::initial(100.0).clip(true).resizable(true))
             .auto_shrink([false, false])
             .min_scrolled_height(0.0)
             .max_scroll_height(table_height);
@@ -2298,6 +2358,7 @@ impl SftpView {
                                 ready,
                                 one,
                                 any: true,
+                                resume: resume_done,
                             },
                         );
                         menu = match chosen {
@@ -2783,7 +2844,7 @@ impl SftpView {
             });
             ui.add_space(4.0);
             if left > 1 {
-                ui.checkbox(
+                crate::menu::check(ui,
                     all,
                     format!(
                         "{} ({})",
@@ -2923,7 +2984,7 @@ impl SftpView {
                             for (what, bit) in [("Read", 4), ("Write", 2), ("Execute", 1)] {
                                 let bit = bit << shift;
                                 let mut on = *mode & bit != 0;
-                                if ui.checkbox(&mut on, what).changed() {
+                                if crate::menu::check(ui, &mut on, what).changed() {
                                     *mode ^= bit;
                                 }
                             }
@@ -3000,6 +3061,8 @@ struct FileMenu {
     /// Exactly one item is chosen.
     one: bool,
     any: bool,
+    /// Bytes of a cut-off copy on the other side, to go on from.
+    resume: Option<u64>,
 }
 
 /// The entries of the Files menu and of the right-click menu of a file or
@@ -3030,6 +3093,21 @@ fn file_menu(ui: &mut egui::Ui, menu: &mut Option<Command>, m: FileMenu) {
         crate::menu::section(ui, "Transfer");
         if main(ui, copy, copy, "F5", m.ready) {
             *menu = Some(Command::Copy);
+        }
+        if let Some(done) = m.resume
+            && crate::menu::Item::new(
+                "Resume",
+                format!(
+                    "{} {copy} ({} done)",
+                    crate::lang::tr("Resume"),
+                    size_text(done)
+                ),
+            )
+            .enabled(m.ready)
+            .show(ui)
+            .clicked()
+        {
+            *menu = Some(Command::CopyResume);
         }
         crate::menu::separator(ui);
         crate::menu::section(ui, "Open");
