@@ -422,6 +422,13 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.41 notes
+
+- A running SSH tab that has not printed anything yet shows a **Connecting… N s** banner with Cancel.
+- Quick Connect: the list has its own headers: Saved sessions, Recent, Tagged hosts.
+- Colored tabs are outlined in the color of their session (soft fill, stronger outline for the tab in use) instead of filled.
+- The status bar also shows the session's Session Manager group.
+
 ### 0.6.40 notes
 
 - The new look reaches every window: Session Properties, Options and the dialogs use rounded fields and buttons, a soft bluish dark palette, round check boxes with a tick, and small section titles with an accent bar.

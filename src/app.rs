@@ -2395,8 +2395,24 @@ impl App {
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_min_width(host.rect.width().max(300.0));
-                        crate::menu::section_label(ui, "Saved sessions and recent");
+                        let mut shown_kind = None;
                         for (i, session) in matches.iter().enumerate() {
+                            let kind = if !session.keepass_entry.is_empty() {
+                                "Tagged hosts"
+                            } else if self
+                                .store
+                                .sessions
+                                .iter()
+                                .any(|o| o.host == session.host && o.name == session.name)
+                            {
+                                "Saved sessions"
+                            } else {
+                                "Recent"
+                            };
+                            if shown_kind != Some(kind) {
+                                crate::menu::section_label(ui, kind);
+                                shown_kind = Some(kind);
+                            }
                             let user = if session.user.is_empty() {
                                 String::new()
                             } else {
@@ -2774,15 +2790,9 @@ impl App {
                 for (i, tab) in self.tabs.iter().enumerate() {
                     let current = i == self.active;
                     let color = colors[i];
-                    // A coloured tab keeps its colour; the ones in the
-                    // background are a little paler.
-                    let rest_fill = color.map(|c| {
-                        if current {
-                            c
-                        } else {
-                            c.lerp_to_gamma(visuals.faint_bg_color, 0.35)
-                        }
-                    });
+                    // A coloured tab is outlined in its colour; the ones in the
+                    // background are paler.
+                    let rest_fill: Option<Color32> = None;
                     // How far a file transfer of an SFTP tab has come.
                     let transfer = match &tab.content {
                         Content::Files(view) => view.progress(),
@@ -2873,12 +2883,17 @@ impl App {
                     let hovered = ui
                         .input(|i| i.pointer.hover_pos())
                         .is_some_and(|p| rect.contains(p));
-                    let fill = if let Some(fill) = rest_fill {
-                        if hovered && !current {
-                            color.unwrap_or(fill)
+                    let fill = if let Some(c) = color {
+                        let alpha = if current {
+                            60
+                        } else if hovered {
+                            40
                         } else {
-                            fill
-                        }
+                            20
+                        };
+                        let base = visuals.panel_fill;
+                        let mix = alpha as f32 / 255.0;
+                        base.lerp_to_gamma(c, mix)
                     } else if current {
                         visuals.panel_fill
                     } else if hovered {
@@ -2888,6 +2903,17 @@ impl App {
                     };
                     ui.painter()
                         .set(back, egui::Shape::rect_filled(rect, radius, fill));
+                    if let Some(c) = color {
+                        ui.painter().rect_stroke(
+                            rect.shrink(0.75),
+                            radius,
+                            egui::Stroke::new(
+                                if current { 1.8 } else { 1.0 },
+                                if current { c } else { c.gamma_multiply(0.6) },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     if dragging == Some(tab.id) {
                         ui.painter().rect_stroke(
                             rect.shrink(1.0),
@@ -3164,6 +3190,10 @@ impl App {
                 ));
             } else {
                 ui.label(format!("{}{at}{}:{}", s.user, s.host, s.port));
+            }
+            if !s.folder.is_empty() && !s.is_local() {
+                ui.separator();
+                ui.label(&s.folder);
             }
             if s.legacy_algorithms || self.settings.legacy_ssh {
                 ui.separator();
@@ -3490,6 +3520,49 @@ impl App {
         // A cut connection: a banner at the bottom of the terminal says so.
         let lost = matches!(&tab.content, Content::Shell { terminal: Ok(t), .. }
             if tab.session.is_ssh() && (t.exit_code().is_some() || t.ended_by_server()));
+        // Nothing printed yet by a running ssh: it is still connecting.
+        let connecting = match &tab.content {
+            Content::Shell {
+                terminal: Ok(t), ..
+            } if tab.session.is_ssh()
+                && !lost
+                && t.exit_code().is_none()
+                && t.age() < std::time::Duration::from_secs(30) =>
+            {
+                let term = t.screen();
+                let c = term.grid().cursor.point;
+                (c.line.0 == 0 && c.column.0 == 0).then(|| t.age().as_secs())
+            }
+            _ => None,
+        };
+        if let Some(secs) = connecting {
+            let area = ui.max_rect();
+            let color = egui::Color32::from_rgb(0xa0, 0x7c, 0xf0);
+            let mut cancel = false;
+            egui::Area::new(ui.make_persistent_id(("connecting banner", id)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(area.left() + 14.0, area.bottom() - 54.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(ui.visuals().window_fill)
+                        .stroke(egui::Stroke::new(1.0, color))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(format!("{}… {secs} s", crate::lang::tr("Connecting")));
+                                cancel = crate::menu::tool_button(ui, "", "Cancel", true, false)
+                                    .clicked();
+                            });
+                        });
+                });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+            if cancel {
+                actions.push(Action::CloseTab(id));
+            }
+        }
         if lost {
             let area = ui.max_rect();
             let waiting = tab.retry_at.map(|at| {
