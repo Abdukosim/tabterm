@@ -12,7 +12,7 @@ use eframe::egui;
 
 use crate::config::Session;
 use crate::offer::{self, Offer};
-use crate::sftp::{self, Client, Entry, Progress};
+use crate::sftp::{self, Client, Entry, FileEvent, Outcome, Progress};
 use crate::ssh;
 
 #[derive(Clone)]
@@ -23,12 +23,16 @@ pub enum Request {
         /// (remote path, name)
         items: Vec<(String, String)>,
         to: PathBuf,
+        /// Existing files are replaced without asking.
         overwrite: bool,
+        /// Names that stay as they are (the user chose to skip them).
+        skip: Vec<String>,
     },
     Upload {
         files: Vec<PathBuf>,
         to: String,
         overwrite: bool,
+        skip: Vec<String>,
     },
     Mkdir(String),
     Rename(String, String),
@@ -41,12 +45,27 @@ pub enum Request {
     Write(String, Vec<u8>),
 }
 
+/// A file that is there already on the side it would go to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict {
+    pub name: String,
+    /// A folder: its files are put into the one that is there.
+    pub folder: bool,
+    /// Size and time of change (seconds) on this computer.
+    pub local: (u64, i64),
+    /// The same on the server.
+    pub remote: (u64, i64),
+}
+
 pub enum Reply {
     Listing(String, Vec<Entry>),
     Progress(String, u64, u64),
+    /// A file of a transfer started or ended.
+    File(FileEvent),
     Content(String, Vec<u8>),
-    /// These targets exist; send the request again to overwrite them.
-    Exists(Vec<String>, Request),
+    /// These targets exist; send the request again (with `overwrite`, and
+    /// the names to skip) to go on.
+    Exists(Vec<Conflict>, Request),
     Finished(String),
     Failed(String),
     Disconnected(String),
@@ -56,6 +75,10 @@ pub struct Connection {
     requests: Sender<Request>,
     pub replies: Receiver<Reply>,
     pub cancel: Arc<AtomicBool>,
+    /// While set, a transfer waits.
+    pub pause: Arc<AtomicBool>,
+    /// Leaves the file being moved and goes on with the next one.
+    pub skip: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
     _offer: Option<Offer>,
 }
@@ -132,9 +155,12 @@ impl Connection {
         let (requests, queue) = channel::<Request>();
         let (sender, replies) = channel::<Reply>();
         let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
+        let skip = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(Some(child)));
 
         let flag = cancel.clone();
+        let flags = (pause.clone(), skip.clone());
         let process = child.clone();
         std::thread::spawn(move || {
             let send = |reply: Reply| {
@@ -144,10 +170,16 @@ impl Connection {
             let result = Client::new(stdout, stdin).and_then(|mut client| {
                 for request in queue {
                     flag.store(false, Ordering::Relaxed);
-                    match handle(&mut client, request, &flag, &send) {
+                    flags.0.store(false, Ordering::Relaxed);
+                    flags.1.store(false, Ordering::Relaxed);
+                    match handle(&mut client, request, &flag, (&flags.0, &flags.1), &send) {
                         Ok(()) => {}
                         // Replies may be half read: the connection is unusable.
-                        Err(e) if flag.load(Ordering::Relaxed) => return Err(e),
+                        Err(e) if client.is_broken() => return Err(e),
+                        // Replies still on their way are skipped later.
+                        Err(_) if flag.load(Ordering::Relaxed) => {
+                            send(Reply::Failed("Cancelled".into()));
+                        }
                         Err(e) => send(Reply::Failed(format!("{e:#}"))),
                     }
                 }
@@ -168,6 +200,8 @@ impl Connection {
             requests,
             replies,
             cancel,
+            pause,
+            skip,
             child,
             _offer: offer,
         };
@@ -197,27 +231,56 @@ impl Drop for Connection {
     }
 }
 
+/// Size and time of change of a local file.
+fn local_stamp(path: &std::path::Path) -> (u64, i64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, 0);
+    };
+    let time = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    (meta.len(), time)
+}
+
 fn handle(
     client: &mut Sftp,
     request: Request,
     cancel: &AtomicBool,
+    (pause, skip): (&AtomicBool, &AtomicBool),
     send: &dyn Fn(Reply),
 ) -> Result<()> {
     let mut last = Instant::now();
     let mut report = |name: &str, done: u64, total: u64| {
-        if last.elapsed() > Duration::from_millis(100) {
+        if last.elapsed() > Duration::from_millis(100) || done == total {
             last = Instant::now();
             send(Reply::Progress(name.to_string(), done, total));
         }
     };
-    let mut progress = Progress {
-        cancel,
-        report: &mut report,
+    // Files that failed in a transfer, for the closing words.
+    let failed = std::cell::Cell::new(0usize);
+    let mut files = |event: FileEvent| {
+        if matches!(event, FileEvent::End(_, Outcome::Failed(_))) {
+            failed.set(failed.get() + 1);
+        }
+        send(Reply::File(event));
     };
+    let transfer = matches!(request, Request::Download { .. } | Request::Upload { .. });
+    let mut progress = Progress::new(cancel, &mut report);
+    if transfer {
+        progress.pause = Some(pause);
+        progress.skip = Some(skip);
+        progress.files = Some(&mut files);
+    }
     let summary = |what: &str, count: usize, skipped: usize| {
         let mut text = format!("{what} {count} item(s)");
         if skipped > 0 {
             text += &format!(", skipped {skipped} link(s) or unsafe name(s)");
+        }
+        let failed = failed.get();
+        if failed > 0 {
+            text += &format!(", {failed} failed");
         }
         Reply::Finished(text)
     };
@@ -241,20 +304,36 @@ fn handle(
             items,
             to,
             overwrite,
+            skip,
         } => {
-            let existing: Vec<String> = items
-                .iter()
-                .filter(|(_, name)| sftp::safe_local_name(name) && to.join(name).exists())
-                .map(|(_, name)| name.clone())
+            let items: Vec<(String, String)> = items
+                .into_iter()
+                .filter(|(_, name)| !skip.contains(name))
                 .collect();
-            if !overwrite && !existing.is_empty() {
-                let again = Request::Download {
-                    items,
-                    to,
-                    overwrite: true,
-                };
-                send(Reply::Exists(existing, again));
-                return Ok(());
+            if !overwrite {
+                let mut existing = Vec::new();
+                for (path, name) in &items {
+                    let target = to.join(name);
+                    if sftp::safe_local_name(name) && target.exists() {
+                        let theirs = client.stat(path)?.unwrap_or_default();
+                        existing.push(Conflict {
+                            name: name.clone(),
+                            folder: theirs.is_dir(),
+                            local: local_stamp(&target),
+                            remote: (theirs.size, theirs.modified.into()),
+                        });
+                    }
+                }
+                if !existing.is_empty() {
+                    let again = Request::Download {
+                        items,
+                        to,
+                        overwrite: true,
+                        skip,
+                    };
+                    send(Reply::Exists(existing, again));
+                    return Ok(());
+                }
             }
             let mut skipped = 0;
             for (path, name) in &items {
@@ -266,6 +345,7 @@ fn handle(
             files,
             to,
             overwrite,
+            skip,
         } => {
             let mut targets = Vec::new();
             for file in &files {
@@ -273,13 +353,21 @@ fn handle(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .context("file name is not valid text")?;
+                if skip.iter().any(|s| s == name) {
+                    continue;
+                }
                 targets.push((file.clone(), name.to_string(), sftp::join(&to, name)));
             }
             if !overwrite {
                 let mut existing = Vec::new();
-                for (_, name, target) in &targets {
-                    if client.exists(target)? {
-                        existing.push(name.clone());
+                for (file, name, target) in &targets {
+                    if let Some(theirs) = client.stat(target)? {
+                        existing.push(Conflict {
+                            name: name.clone(),
+                            folder: file.is_dir(),
+                            local: local_stamp(file),
+                            remote: (theirs.size, theirs.modified.into()),
+                        });
                     }
                 }
                 if !existing.is_empty() {
@@ -287,6 +375,7 @@ fn handle(
                         files,
                         to,
                         overwrite: true,
+                        skip,
                     };
                     send(Reply::Exists(existing, again));
                     return Ok(());

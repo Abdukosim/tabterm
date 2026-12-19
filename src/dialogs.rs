@@ -86,12 +86,6 @@ pub enum Dialog {
         /// What the groups give when a field is empty.
         inherited: crate::config::TabStyle,
     },
-    /// The name and colour of a tab group.
-    TabGroup {
-        group: u64,
-        name: String,
-        color: egui::Color32,
-    },
     /// A new name for a tab.
     Rename {
         tab: u64,
@@ -1196,46 +1190,6 @@ let (ssh, serial, local) =
                             }
                             if ui.button(crate::lang::tr("Cancel")).clicked() {
                                 keep = false;
-                            }
-                        });
-                    }
-                    Dialog::TabGroup { group, name, color } => {
-                        ui.heading(crate::lang::tr("Tab Group"));
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(name)
-                                .hint_text(crate::lang::tr("Name of the group"))
-                                .desired_width(260.0),
-                        );
-                        // Only at first: later the colour fields take the focus.
-                        let first = ui.make_persistent_id("tab group name focus");
-                        if !ui.data(|d| d.get_temp::<bool>(first).unwrap_or(false)) {
-                            edit.request_focus();
-                            ui.data_mut(|d| d.insert_temp(first, true));
-                        }
-                        let enter =
-                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.add_space(4.0);
-                        if let Some(chosen) = crate::app::color_dots(ui, *color) {
-                            *color = chosen;
-                        }
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if ui.button(crate::lang::tr("OK")).clicked() || enter {
-                                if let Some(g) =
-                                    self.tab_groups.iter_mut().find(|g| g.id == *group)
-                                {
-                                    let text = name.trim();
-                                    if !text.is_empty() {
-                                        g.name = text.to_string();
-                                    }
-                                    g.color = *color;
-                                }
-                                keep = false;
-                                ui.data_mut(|d| d.remove_temp::<bool>(first));
-                            }
-                            if ui.button(crate::lang::tr("Cancel")).clicked() {
-                                keep = false;
-                                ui.data_mut(|d| d.remove_temp::<bool>(first));
                             }
                         });
                     }

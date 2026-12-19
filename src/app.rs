@@ -17,7 +17,6 @@ use crate::panes::{Dir, Pane, Panes};
 use crate::sessionlog::LogConfig;
 use crate::settings::{Gateway, Settings, Side};
 use crate::sftp_view::{SftpView, ViewEvent};
-use crate::tabgroups::{Before, GroupCmd, Slot, TabGroup};
 use crate::terminal::Terminal;
 use crate::theme;
 use crate::update::Release;
@@ -72,8 +71,6 @@ pub struct Tab {
     pub retries: u32,
     /// When the next automatic reconnect is due.
     pub retry_at: Option<std::time::Instant>,
-    /// The tab group it belongs to.
-    pub group: Option<u64>,
 }
 
 /// The name a tab has before it is numbered.
@@ -98,6 +95,42 @@ fn session_detail(s: &Session) -> String {
 }
 
 /// Cuts a long name for the tab; the tooltip has all of it.
+/// What the header of a tab's right-click menu shows beside its name.
+fn menu_detail(s: &Session) -> String {
+    if s.is_local() {
+        crate::lang::tr("Local terminal")
+    } else if s.is_serial() {
+        s.serial_port.clone()
+    } else if s.user.is_empty() {
+        s.host.clone()
+    } else {
+        format!("{}@{}", s.user, s.host)
+    }
+}
+
+/// A small ring that fills as a file transfer goes on, in place of the
+/// status dot of a tab.
+fn transfer_ring(ui: &egui::Ui, center: egui::Pos2, done: f32) {
+    let r = 5.0;
+    let track = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    ui.painter()
+        .circle_stroke(center, r, egui::Stroke::new(2.0, track));
+    let steps = 24;
+    let end = (done.clamp(0.0, 1.0) * steps as f32).round() as usize;
+    let points: Vec<egui::Pos2> = (0..=end)
+        .map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * k as f32 / steps as f32;
+            center + egui::vec2(a.cos(), a.sin()) * r
+        })
+        .collect();
+    if points.len() > 1 {
+        ui.painter().add(egui::Shape::line(
+            points,
+            egui::Stroke::new(2.0, crate::menu::ACCENT),
+        ));
+    }
+}
+
 fn shorten(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -340,8 +373,8 @@ pub enum Action {
     ShowLog(u64),
     /// Asks for the colours of a tab, a session or a group.
     SetColor(ColorTarget),
-    /// Makes, changes or drops a tab group, or moves a tab.
-    TabGroup(GroupCmd),
+    /// A dragged tab is put before another one (`None`: at the end).
+    MoveTab(u64, Option<u64>),
     /// Moves the tab bar to a side of the window.
     TabBar(Side),
     /// Puts the Session Manager on the right (or the left) side.
@@ -355,74 +388,6 @@ pub enum Action {
 
 /// What is carried while a tab is dragged: its id.
 struct DraggedTab(u64);
-
-/// The ready colours as a row of dots, then a picker and a `#rrggbb` field
-/// for any other colour; gives the colour that was chosen.
-pub fn color_dots(ui: &mut egui::Ui, current: Color32) -> Option<Color32> {
-    let mut chosen = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for (name, color) in crate::icons::COLORS {
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
-            ui.painter().circle_filled(rect.center(), 6.5, *color);
-            if *color == current || response.hovered() {
-                ui.painter().circle_stroke(
-                    rect.center(),
-                    7.5,
-                    egui::Stroke::new(1.5, ui.visuals().text_color()),
-                );
-            }
-            if response.on_hover_text(crate::lang::tr(name)).clicked() {
-                chosen = Some(*color);
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label(crate::lang::tr("Custom"));
-        let mut picked = current;
-        if egui::color_picker::color_edit_button_srgba(
-            ui,
-            &mut picked,
-            egui::color_picker::Alpha::Opaque,
-        )
-        .changed()
-        {
-            chosen = Some(picked);
-        }
-        // The text being typed is kept until it reads as a colour.
-        let id = ui.make_persistent_id("custom hex");
-        let shown = crate::tabcolor::hex(current);
-        let mut text = ui
-            .data(|d| d.get_temp::<(String, String)>(id))
-            .filter(|(from, _)| *from == shown)
-            .map_or_else(|| shown.clone(), |(_, text)| text);
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut text)
-                .desired_width(70.0)
-                .char_limit(7)
-                .hint_text("#rrggbb"),
-        );
-        if edit.changed() {
-            let typed = if text.starts_with('#') {
-                text.clone()
-            } else {
-                format!("#{text}")
-            };
-            if let Some(color) = crate::tabcolor::parse(&typed) {
-                chosen = Some(color);
-            }
-        }
-        ui.data_mut(|d| d.insert_temp(id, (shown, text)));
-    });
-    chosen
-}
-
-/// An entry of the tab bar.
-enum TabItem {
-    Tab(usize),
-    /// The label of a tab group: its id and how many tabs it has.
-    Group(u64, usize),
-}
 
 /// What a "Set Color" dialog changes.
 #[derive(Clone, Debug)]
@@ -497,11 +462,6 @@ pub struct App {
     tray: Option<crate::tray::Tray>,
     /// "Quit" of the tray menu was chosen: the window really closes.
     quit_from_tray: bool,
-    /// The groups of tabs, in no particular order (the tabs give it).
-    pub tab_groups: Vec<TabGroup>,
-    /// The group whose tabs are being picked with the mouse.
-    picking: Option<u64>,
-    next_group: u64,
 }
 
 impl App {
@@ -551,9 +511,6 @@ impl App {
             quit_confirmed: false,
             tray: None,
             quit_from_tray: false,
-            tab_groups: Vec::new(),
-            picking: None,
-            next_group: 0,
             path,
         };
         app.reload_plugins();
@@ -1311,14 +1268,9 @@ impl App {
             custom: None,
             retries: 0,
             retry_at: None,
-            group: None,
         });
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
-        if self.settings.folder_groups {
-            let id = self.next_id;
-            self.folder_groups(&[id]);
-        }
     }
 
     /// The login-script plugin of an SSH session, when it is installed and on.
@@ -1490,239 +1442,26 @@ impl App {
                 self.active = self.active.saturating_sub(1);
             }
             self.focus_terminal = true;
-            self.tidy_groups();
         }
     }
 
-    /// Puts the tabs of each group side by side and forgets empty groups;
-    /// the tab in use stays in use.
-    fn tidy_groups(&mut self) {
-        let active = self.tabs.get(self.active).map(|t| t.id);
-        let groups: Vec<Option<u64>> = self.tabs.iter().map(|t| t.group).collect();
-        let order = crate::tabgroups::grouped_order(&groups);
-        if order.iter().enumerate().any(|(i, &j)| i != j) {
-            let mut old: Vec<Option<Tab>> = self.tabs.drain(..).map(Some).collect();
-            self.tabs = order.iter().filter_map(|&j| old[j].take()).collect();
+    /// Moves a dragged tab before another one, or to the end; the tab in use
+    /// stays in use.
+    fn move_tab(&mut self, tab: u64, before: Option<u64>) {
+        if before == Some(tab) {
+            return;
         }
-        if let Some(i) = active.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
-            self.active = i;
-        }
-        let tabs = &self.tabs;
-        let picking = self.picking;
-        // The group being picked for may still be empty.
-        self.tab_groups
-            .retain(|g| picking == Some(g.id) || tabs.iter().any(|t| t.group == Some(g.id)));
-    }
-
-    fn new_group(&mut self, name: String, folder: Option<String>, color: Color32) -> u64 {
-        self.next_group += 1;
-        self.tab_groups.push(TabGroup {
-            id: self.next_group,
-            name,
-            color,
-            collapsed: false,
-            folder,
-        });
-        self.next_group
-    }
-
-    /// Moves a tab to the end of a group.
-    fn join_group(&mut self, tab: u64, group: u64) {
         let Some(from) = self.tabs.iter().position(|t| t.id == tab) else {
             return;
         };
         let active = self.tabs.get(self.active).map(|t| t.id);
-        let mut moved = self.tabs.remove(from);
-        moved.group = Some(group);
-        let at = self
-            .tabs
-            .iter()
-            .rposition(|t| t.group == Some(group))
-            .map_or(self.tabs.len(), |i| i + 1);
+        let moved = self.tabs.remove(from);
+        let at = before
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            .unwrap_or(self.tabs.len());
         self.tabs.insert(at, moved);
         if let Some(i) = active.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
             self.active = i;
-        }
-    }
-
-    /// With "Group Tabs": these tabs go into the tab group of their session's
-    /// group in the Session Manager, made when there is none yet.
-    fn folder_groups(&mut self, tabs: &[u64]) {
-        for &id in tabs {
-            let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
-                continue;
-            };
-            let folder = tab.session.folder.clone();
-            if folder.is_empty() || tab.group.is_some() {
-                continue;
-            }
-            let group = match self
-                .tab_groups
-                .iter()
-                .find(|g| g.folder.as_deref() == Some(folder.as_str()))
-            {
-                Some(g) => g.id,
-                None => {
-                    let name = folder.rsplit('/').next().unwrap_or(&folder).to_string();
-                    let color = crate::tabcolor::tab_color(&self.store.group_style(&folder))
-                        .unwrap_or_else(|| crate::tabgroups::next_color(&self.tab_groups));
-                    self.new_group(name, Some(folder), color)
-                }
-            };
-            self.join_group(id, group);
-        }
-        self.tidy_groups();
-    }
-
-    /// "Group Tabs": tabs go into the tab group of their session's group, or
-    /// the groups made that way are dropped again.
-    pub fn set_group_tabs(&mut self, on: bool) {
-        self.settings.folder_groups = on;
-        if on {
-            let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
-            self.folder_groups(&ids);
-        } else {
-            let made: Vec<u64> = self
-                .tab_groups
-                .iter()
-                .filter(|g| g.folder.is_some())
-                .map(|g| g.id)
-                .collect();
-            for group in made {
-                self.group_cmd(GroupCmd::Ungroup(group));
-            }
-        }
-    }
-
-    fn group_cmd(&mut self, cmd: GroupCmd) {
-        match cmd {
-            GroupCmd::New(tabs) => {
-                // Another picking ends first.
-                if self.picking.is_some() {
-                    self.group_cmd(GroupCmd::DonePicking);
-                }
-                let color = crate::tabcolor::parse(&self.settings.group_color)
-                    .unwrap_or_else(|| crate::tabgroups::next_color(&self.tab_groups));
-                let name = crate::tabgroups::next_name(&self.tab_groups, &crate::lang::tr("Group"));
-                let group = self.new_group(name, None, color);
-                // The tabs stay where the first of them is.
-                for t in &mut self.tabs {
-                    if tabs.contains(&t.id) {
-                        t.group = Some(group);
-                    }
-                }
-                // Now the other tabs are clicked into it (or out again).
-                self.picking = Some(group);
-                self.tidy_groups();
-            }
-            GroupCmd::Pick(tab) => {
-                let Some(group) = self.picking else {
-                    return;
-                };
-                let inside = self
-                    .tabs
-                    .iter()
-                    .any(|t| t.id == tab && t.group == Some(group));
-                if inside {
-                    self.group_cmd(GroupCmd::Remove(tab));
-                } else {
-                    self.join_group(tab, group);
-                    self.tidy_groups();
-                }
-            }
-            GroupCmd::DonePicking => {
-                let Some(group) = self.picking.take() else {
-                    return;
-                };
-                self.tidy_groups();
-                // The group stays open: its tabs in the group color, with the line under them.
-                if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
-                    g.collapsed = false;
-                }
-            }
-            GroupCmd::Add(tab, group) => {
-                self.join_group(tab, group);
-                self.tidy_groups();
-            }
-            GroupCmd::Remove(tab) => {
-                // It leaves to the right of the group, where it is still near.
-                if let Some(group) = self.tabs.iter().find(|t| t.id == tab).and_then(|t| t.group) {
-                    self.join_group(tab, group);
-                }
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
-                    t.group = None;
-                }
-                self.tidy_groups();
-            }
-            GroupCmd::Ungroup(group) => {
-                for tab in &mut self.tabs {
-                    if tab.group == Some(group) {
-                        tab.group = None;
-                    }
-                }
-                self.tidy_groups();
-            }
-            GroupCmd::Toggle(group) => {
-                let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) else {
-                    return;
-                };
-                g.collapsed = !g.collapsed;
-                let folded = g.collapsed;
-                let inside = |t: &Tab| t.group == Some(group);
-                if folded {
-                    // Its tabs hide; the one in use gives way to the nearest
-                    // tab that is still shown, if there is one.
-                    if self.tabs.get(self.active).is_some_and(inside) {
-                        let groups = &self.tab_groups;
-                        let shown = |t: &Tab| {
-                            !t.group
-                                .is_some_and(|g| groups.iter().any(|x| x.id == g && x.collapsed))
-                        };
-                        let after = (self.active..self.tabs.len()).find(|&i| shown(&self.tabs[i]));
-                        let before = (0..self.active).rev().find(|&i| shown(&self.tabs[i]));
-                        if let Some(i) = after.or(before) {
-                            self.active = i;
-                            self.focus_terminal = true;
-                        }
-                    }
-                } else if let Some(i) = self.tabs.iter().position(inside) {
-                    // Opening a group shows its first tab.
-                    self.active = i;
-                    self.focus_terminal = true;
-                }
-            }
-            GroupCmd::Edit(group) => {
-                if let Some(g) = self.tab_groups.iter().find(|g| g.id == group) {
-                    self.dialog = Some(Dialog::TabGroup {
-                        group,
-                        name: g.name.clone(),
-                        color: g.color,
-                    });
-                }
-            }
-            GroupCmd::SetColor(group, color) => {
-                if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
-                    g.color = color;
-                }
-            }
-            GroupCmd::Move { tab, before, group } => {
-                let Some(from) = self.tabs.iter().position(|t| t.id == tab) else {
-                    return;
-                };
-                let active = self.tabs.get(self.active).map(|t| t.id);
-                let mut moved = self.tabs.remove(from);
-                moved.group = group;
-                let at = match before {
-                    Before::Tab(id) => self.tabs.iter().position(|t| t.id == id),
-                    Before::Group(g) => self.tabs.iter().position(|t| t.group == Some(g)),
-                    Before::End => None,
-                };
-                self.tabs.insert(at.unwrap_or(self.tabs.len()), moved);
-                if let Some(i) = active.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
-                    self.active = i;
-                }
-                self.tidy_groups();
-            }
         }
     }
 
@@ -2017,7 +1756,7 @@ impl App {
                     });
                 }
             }
-            Action::TabGroup(cmd) => self.group_cmd(cmd),
+            Action::MoveTab(tab, before) => self.move_tab(tab, before),
             Action::TabBar(side) => {
                 self.settings.tab_bar = side;
                 self.save_settings();
@@ -2098,9 +1837,15 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(crate::lang::tr("File"), |ui| {
-                if crate::iconset::button(ui, "New Local Terminal", "New Local Terminal", true)
-                    .clicked()
+            crate::menu::bar(ui, &crate::lang::tr("File"), |ui| {
+                crate::menu::section(ui, "New");
+                if crate::menu::Item::new(
+                    "New Local Terminal",
+                    crate::lang::tr("New Local Terminal"),
+                )
+                .keys(&self.shortcut_text("new_local"))
+                .show(ui)
+                .clicked()
                 {
                     actions.push(Action::LocalTerminal);
                 }
@@ -2114,7 +1859,8 @@ impl App {
                 if crate::iconset::button(ui, "New Group…", "New Group…", true).clicked() {
                     actions.push(Action::NewFolder(String::new(), Vec::new()));
                 }
-                ui.separator();
+                crate::menu::separator(ui);
+                crate::menu::section(ui, "Import");
                 if crate::iconset::button(
                     ui,
                     "Import PuTTY Sessions",
@@ -2135,12 +1881,12 @@ impl App {
                 {
                     actions.push(Action::ImportSshConfig);
                 }
-                ui.separator();
-                if crate::iconset::button(ui, "Exit", "Exit", true).clicked() {
+                crate::menu::separator(ui);
+                if crate::iconset::danger(ui, "Exit", "Exit", true).clicked() {
                     actions.push(Action::Quit);
                 }
             });
-            ui.menu_button(crate::lang::tr("View"), |ui| {
+            crate::menu::bar(ui, &crate::lang::tr("View"), |ui| {
                 if crate::iconset::button(
                     ui,
                     "Connection Log",
@@ -2154,7 +1900,8 @@ impl App {
                     }
                     ui.close();
                 }
-                ui.separator();
+                crate::menu::separator(ui);
+                crate::menu::section(ui, "Panels");
                 crate::iconset::toggle(
                     ui,
                     "Session Manager",
@@ -2172,7 +1919,8 @@ impl App {
                     self.save_settings();
                 }
                 self.tab_bar_menu(ui, actions);
-                ui.separator();
+                crate::menu::separator(ui);
+                crate::menu::section(ui, "Panes");
                 for (text, cmd) in [
                     ("Split Left | Right", PaneCmd::Split(true)),
                     ("Split Top / Bottom", PaneCmd::Split(false)),
@@ -2184,25 +1932,31 @@ impl App {
                         actions.push(Action::Pane(cmd));
                     }
                 }
-                ui.separator();
-                let mut step = 0.0;
-                if crate::iconset::button(ui, "Larger Font", "Larger Font", true).clicked() {
-                    step = 1.0;
-                }
-                if crate::iconset::button(ui, "Smaller Font", "Smaller Font", true).clicked() {
-                    step = -1.0;
-                }
+                crate::menu::separator(ui);
+                crate::menu::section(ui, "Font");
+                let size = format!("{:.0} pt", self.settings.font_size);
+                let cells = [
+                    crate::menu::Cell::new(crate::lang::tr("Smaller")).icon("Smaller Font", false),
+                    crate::menu::Cell::new(size).label_only(),
+                    crate::menu::Cell::new(crate::lang::tr("Larger")).icon("Larger Font", true),
+                ];
+                let step = match crate::menu::segmented(ui, &cells, None) {
+                    Some(0) => -1.0,
+                    Some(2) => 1.0,
+                    _ => 0.0,
+                };
                 if step != 0.0 {
                     self.settings.font_size = (self.settings.font_size + step).clamp(8.0, 32.0);
                     self.save_settings();
                 }
             });
-            ui.menu_button(crate::lang::tr("Options"), |ui| {
+            crate::menu::bar(ui, &crate::lang::tr("Options"), |ui| {
                 if crate::iconset::button(ui, "Global Options…", "Global Options…", true).clicked()
                 {
                     actions.push(Action::Options(Page::Credentials));
                 }
-                ui.separator();
+                crate::menu::separator(ui);
+                crate::menu::section(ui, "Connections");
                 if crate::iconset::button(ui, "Font and Colors…", "Font and Colors…", true)
                     .clicked()
                 {
@@ -2214,8 +1968,11 @@ impl App {
                 if crate::iconset::button(ui, "Proxies…", "Proxies…", true).clicked() {
                     actions.push(Action::Options(Page::Proxies));
                 }
-                if crate::iconset::button(ui, "Lock tabterm", "Lock tabterm", true)
-                    .on_hover_text(crate::lang::tr("Ctrl+Shift+L"))
+                crate::menu::separator(ui);
+                crate::menu::section(ui, "Security");
+                if crate::menu::Item::new("Lock tabterm", crate::lang::tr("Lock tabterm"))
+                    .keys(&self.shortcut_text("lock"))
+                    .show(ui)
                     .clicked()
                 {
                     actions.push(Action::Lock);
@@ -2234,7 +1991,7 @@ impl App {
                 if crate::iconset::button(ui, "Lock KeePass", "Lock KeePass", unlocked).clicked() {
                     actions.push(Action::LockKeePass);
                 }
-                ui.separator();
+                crate::menu::separator(ui);
                 if crate::iconset::button(
                     ui,
                     "Export / Import Settings…",
@@ -2246,7 +2003,7 @@ impl App {
                     actions.push(Action::Options(Page::Backup));
                 }
             });
-            ui.menu_button(crate::lang::tr("Snippets"), |ui| {
+            crate::menu::bar(ui, &crate::lang::tr("Snippets"), |ui| {
                 let can_send = self
                     .tabs
                     .get(self.active)
@@ -2303,14 +2060,14 @@ impl App {
                 if self.settings.snippets.is_empty() {
                     ui.weak(crate::lang::tr("No snippets yet."));
                 }
-                ui.separator();
+                crate::menu::separator(ui);
                 if crate::iconset::button(ui, "Edit Snippets…", "Edit Snippets…", true).clicked()
                 {
                     actions.push(Action::Options(Page::Snippets));
                     ui.close();
                 }
             });
-            ui.menu_button(crate::lang::tr("Help"), |ui| {
+            crate::menu::bar(ui, &crate::lang::tr("Help"), |ui| {
                 if crate::iconset::button(ui, "About tabterm", "About tabterm", true).clicked() {
                     actions.push(Action::About);
                 }
@@ -2688,35 +2445,6 @@ impl App {
             .collect()
     }
 
-    /// What the tab bar shows, in order: the tabs, and the label of each tab
-    /// group before its tabs. A folded group hides its tabs, except the one
-    /// in use.
-    fn tab_items(&self) -> Vec<TabItem> {
-        let mut items = Vec::new();
-        let mut seen: Vec<u64> = Vec::new();
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let Some(group) = tab.group else {
-                items.push(TabItem::Tab(i));
-                continue;
-            };
-            if !seen.contains(&group) {
-                seen.push(group);
-                let count = self.tabs.iter().filter(|t| t.group == Some(group)).count();
-                items.push(TabItem::Group(group, count));
-            }
-            let folded = self.tab_groups.iter().any(|g| g.id == group && g.collapsed);
-            if !folded {
-                items.push(TabItem::Tab(i));
-            }
-        }
-        // A group being picked for that has no tab yet.
-        if let Some(group) = self.picking
-            && !seen.contains(&group)
-        {
-            items.push(TabItem::Group(group, 0));
-        }
-        items
-    }
     /// The saved session a tab was opened from.
     fn saved_index(&self, session: &Session) -> Option<usize> {
         self.store
@@ -2871,9 +2599,14 @@ impl App {
     /// Where the tab bar and the Session Manager are.
     fn tab_bar_menu(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         crate::iconset::submenu(ui, "Tab Bar Position", "Tab Bar Position", |ui| {
+            crate::menu::section(ui, "Tab bar");
             for side in Side::ALL {
-                let mut on = self.settings.tab_bar == side;
-                if crate::iconset::toggle(ui, side.name(), side.name(), &mut on).clicked() {
+                let on = self.settings.tab_bar == side;
+                if crate::menu::Item::new("", crate::lang::tr(side.name()))
+                    .radio(on)
+                    .show(ui)
+                    .clicked()
+                {
                     actions.push(Action::TabBar(side));
                     ui.close();
                 }
@@ -2882,12 +2615,17 @@ impl App {
         self.manager_side_menu(ui, actions);
     }
 
-    /// Which side of the window the Session Manager is on.
+    /// "Session Manager Side" and its two choices.
     fn manager_side_menu(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         crate::iconset::submenu(ui, "Session Manager Side", "Session Manager Side", |ui| {
+            crate::menu::section(ui, "Session Manager");
             for (right, name) in [(false, "Left"), (true, "Right")] {
-                let mut on = self.settings.manager_right == right;
-                if crate::iconset::toggle(ui, name, name, &mut on).clicked() {
+                let on = self.settings.manager_right == right;
+                if crate::menu::Item::new("", crate::lang::tr(name))
+                    .radio(on)
+                    .show(ui)
+                    .clicked()
+                {
                     actions.push(Action::ManagerRight(right));
                     ui.close();
                 }
@@ -2898,15 +2636,6 @@ impl App {
     fn tab_strip(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, labels: &[String]) {
         let side = self.settings.tab_bar;
         let vertical = side.is_vertical();
-        let picking = self.picking;
-        if picking.is_some()
-            && ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Enter)
-                    || i.consume_key(Modifiers::NONE, Key::Escape)
-            })
-        {
-            actions.push(Action::TabGroup(GroupCmd::DonePicking));
-        }
         // The wheel scrolls the tabs sideways, and a tab that is chosen (or opened)
         // is brought into view.
         let wheel = if !vertical && ui.rect_contains_pointer(ui.max_rect()) {
@@ -2943,26 +2672,16 @@ impl App {
         }
 
         let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
-        let groups = self.tab_groups.clone();
-        let group_of = |g: Option<u64>| g.and_then(|g| groups.iter().find(|x| x.id == g));
         let default_tab = crate::tabcolor::parse(&self.settings.tab_color);
         let size = self.settings.tab_size.clamp(0.7, 1.8);
         let colors: Vec<Option<Color32>> = self
             .tabs
             .iter()
-            .map(|t| {
-                // A tab in a tab group shows the group's colour; the saved
-                // colour of its session stays as it is.
-                group_of(t.group)
-                    .map(|g| g.color)
-                    .or_else(|| crate::tabcolor::tab_color(&self.store.style_of(&t.session)))
-                    .or(default_tab)
-            })
+            .map(|t| crate::tabcolor::tab_color(&self.store.style_of(&t.session)).or(default_tab))
             .collect();
-        let items = self.tab_items();
         let dragging = egui::DragAndDrop::payload::<DraggedTab>(ui.ctx()).map(|d| d.0);
-        // Where each entry was drawn, for dropping a dragged tab.
-        let mut slots: Vec<(Slot, egui::Rect)> = Vec::new();
+        // Where each tab was drawn, for dropping a dragged tab.
+        let mut slots: Vec<(u64, egui::Rect)> = Vec::new();
 
         let mut area = if vertical {
             egui::ScrollArea::vertical().auto_shrink([false, false])
@@ -3012,157 +2731,9 @@ impl App {
                     Side::Left | Side::Right => egui::CornerRadius::same(4),
                 };
                 let full = ui.available_width();
-                // Where each open group stands, for the line under it.
-                let mut spans: Vec<(u64, egui::Rect)> = Vec::new();
-                if let Some(g) = picking.and_then(|p| groups.iter().find(|g| g.id == p)) {
-                    let note = ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(format!("✔ {}", crate::lang::tr("Done")))
-                                    .strong()
-                                    .color(crate::tabcolor::text_on(g.color)),
-                            )
-                            .fill(g.color)
-                            .corner_radius(8),
-                        )
-                        .on_hover_text(format!(
-                            "{}\n{}",
-                            crate::lang::tr(
-                                "Click tabs to put them into the group or take them out."
-                            ),
-                            crate::lang::tr("Done (or Enter) finishes the group.")
-                        ));
-                    if note.clicked() {
-                        actions.push(Action::TabGroup(GroupCmd::DonePicking));
-                    }
-                    if !vertical {
-                        ui.weak(format!("{} {}", crate::lang::tr("Click tabs for"), g.name));
-                    }
-                }
-                for item in &items {
-                    let i = match item {
-                        TabItem::Tab(i) => *i,
-                        TabItem::Group(group, count) => {
-                            let Some(g) = groups.iter().find(|g| g.id == *group) else {
-                                continue;
-                            };
-                            let picked = picking == Some(g.id);
-                            let arrow = if g.collapsed && !picked { "▶" } else { "▼" };
-                            let fg = crate::tabcolor::text_on(g.color);
-                            let text = if g.collapsed || picked {
-                                format!("{arrow} {} ({count})", g.name)
-                            } else {
-                                format!("{arrow} {}", g.name)
-                            };
-                            // A folded group that holds the tab in use is outlined.
-                            let holds_active = self
-                                .tabs
-                                .get(self.active)
-                                .is_some_and(|t| t.group == Some(g.id));
-                            // The label is a block like a tab: same height and
-                            // shape, in the colour of the group, standing right
-                            // before the tabs of the group.
-                            let back = ui.painter().add(egui::Shape::Noop);
-                            let block = egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
-                                .show(ui, |ui| {
-                                    // As tall as the tabs, which hold a dot and a close button.
-                                    if vertical {
-                                        ui.set_width(ui.available_width());
-                                    }
-                                    // Centered in the height of a tab, also in the list.
-                                    ui.horizontal(|ui| {
-                                        ui.set_min_height(22.0 + (size - 1.0) * 8.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(shorten(&text, 30))
-                                                    .strong()
-                                                    .color(fg),
-                                            )
-                                            .selectable(false),
-                                        );
-                                    });
-                                });
-                            let rect = block.response.rect;
-                            let label = ui.interact(
-                                rect,
-                                ui.make_persistent_id(("group label", g.id)),
-                                Sense::click(),
-                            );
-                            let fill = if label.hovered() {
-                                g.color.lerp_to_gamma(Color32::WHITE, 0.18)
-                            } else {
-                                g.color
-                            };
-                            ui.painter()
-                                .set(back, egui::Shape::rect_filled(rect, radius, fill));
-                            if g.collapsed && holds_active {
-                                ui.painter().rect_stroke(
-                                    rect.shrink(1.0),
-                                    radius,
-                                    egui::Stroke::new(2.0, visuals.strong_text_color()),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            let label = label.on_hover_text(format!(
-                                "{} ({count})\n{}",
-                                g.name,
-                                crate::lang::tr("Click to fold or unfold the group")
-                            ));
-                            slots.push((Slot::Label(g.id), label.rect));
-                            if !g.collapsed {
-                                spans.push((g.id, rect));
-                            }
-                            if label.clicked() {
-                                actions.push(Action::TabGroup(if picked {
-                                    GroupCmd::DonePicking
-                                } else {
-                                    GroupCmd::Toggle(g.id)
-                                }));
-                            }
-                            let members: Vec<u64> = self
-                                .tabs
-                                .iter()
-                                .filter(|t| t.group == Some(g.id))
-                                .map(|t| t.id)
-                                .collect();
-                            label.context_menu(|ui| {
-                                if crate::iconset::button(ui, "Rename Tab", "Name and Color…", true)
-                                    .clicked()
-                                {
-                                    actions.push(Action::TabGroup(GroupCmd::Edit(g.id)));
-                                    ui.close();
-                                }
-                                if let Some(color) = color_dots(ui, g.color) {
-                                    actions.push(Action::TabGroup(GroupCmd::SetColor(g.id, color)));
-                                }
-                                ui.separator();
-                                if crate::iconset::button(ui, "Ungroup", "Ungroup", true)
-                                    .on_hover_text(crate::lang::tr("The tabs stay open"))
-                                    .clicked()
-                                {
-                                    actions.push(Action::TabGroup(GroupCmd::Ungroup(g.id)));
-                                    ui.close();
-                                }
-                                if crate::iconset::button(
-                                    ui,
-                                    "Close Tabs of the Group",
-                                    "Close Group",
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    actions.push(Action::CloseTabs(members.clone()));
-                                    ui.close();
-                                }
-                            });
-                            continue;
-                        }
-                    };
-                    let tab = &self.tabs[i];
+                for (i, tab) in self.tabs.iter().enumerate() {
                     let current = i == self.active;
                     let color = colors[i];
-                    let group = group_of(tab.group);
                     // A coloured tab keeps its colour; the ones in the
                     // background are a little paler.
                     let rest_fill = color.map(|c| {
@@ -3172,102 +2743,91 @@ impl App {
                             c.lerp_to_gamma(visuals.faint_bg_color, 0.35)
                         }
                     });
-                    // Tabs of a group stand a little in from its label.
-                    let indent = if vertical && group.is_some() {
-                        10.0
-                    } else {
-                        0.0
+                    // How far a file transfer of an SFTP tab has come.
+                    let transfer = match &tab.content {
+                        Content::Files(view) => view.progress(),
+                        _ => None,
                     };
-                    if indent > 0.0 {
-                        ui.add_space(0.0);
-                    }
                     // Painted under the tab once its size and hover are known.
                     let back = ui.painter().add(egui::Shape::Noop);
-                    let row = |ui: &mut egui::Ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if vertical {
-                                        ui.set_width(ui.available_width());
-                                    }
-                                    let (dot, _) = ui.allocate_exact_size(
-                                        egui::vec2(8.0, 16.0 * size),
-                                        Sense::hover(),
-                                    );
+                    let frame = egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if vertical {
+                                    ui.set_width(ui.available_width());
+                                }
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 16.0 * size),
+                                    Sense::hover(),
+                                );
+                                if let Some(done) = transfer {
+                                    transfer_ring(ui, dot.center(), done);
+                                } else {
                                     ui.painter()
                                         .circle_filled(dot.center(), 3.5, tab.status().0);
-                                    // On a coloured tab the dot gets a ring, so
-                                    // that a green one shows on green.
-                                    if let Some(fill) = rest_fill {
-                                        ui.painter().circle_stroke(
-                                            dot.center(),
-                                            4.0,
-                                            egui::Stroke::new(
-                                                1.0,
-                                                crate::tabcolor::text_on(fill).gamma_multiply(0.8),
-                                            ),
-                                        );
-                                    }
-                                    let max = if vertical {
-                                        (((full - indent - 60.0) / 7.5) as usize).max(6)
-                                    } else {
-                                        24
-                                    };
-                                    // While picking, a tick marks the tabs of the group.
-                                    let tick = if picking.is_some() && picking == tab.group {
-                                        "✔ "
-                                    } else {
-                                        ""
-                                    };
-                                    let mut text = egui::RichText::new(format!(
-                                        "{tick}{}",
-                                        shorten(&labels[i], max)
-                                    ));
-                                    if let Some(fill) = rest_fill {
-                                        text = text.color(crate::tabcolor::text_on(fill));
-                                        if current {
-                                            text = text.strong();
-                                        }
-                                    } else if current {
-                                        text = text.strong();
-                                    } else {
-                                        text = text.color(visuals.weak_text_color());
-                                    }
-                                    let title = ui.add(
-                                        egui::Label::new(text)
-                                            .selectable(false)
-                                            .sense(Sense::click_and_drag()),
+                                }
+                                // On a coloured tab the dot gets a ring, so
+                                // that a green one shows on green.
+                                if let Some(fill) = rest_fill
+                                    && transfer.is_none()
+                                {
+                                    ui.painter().circle_stroke(
+                                        dot.center(),
+                                        4.0,
+                                        egui::Stroke::new(
+                                            1.0,
+                                            crate::tabcolor::text_on(fill).gamma_multiply(0.8),
+                                        ),
                                     );
-                                    let close_button = egui::Button::new(
-                                        egui::RichText::new("×").size(14.0 * size),
+                                }
+                                let max = if vertical {
+                                    (((full - 60.0) / 7.5) as usize).max(6)
+                                } else {
+                                    24
+                                };
+                                let mut text = egui::RichText::new(shorten(&labels[i], max));
+                                if let Some(fill) = rest_fill {
+                                    text = text.color(crate::tabcolor::text_on(fill));
+                                    if current {
+                                        text = text.strong();
+                                    }
+                                } else if current {
+                                    text = text.strong();
+                                } else {
+                                    text = text.color(visuals.weak_text_color());
+                                }
+                                let title = ui.add(
+                                    egui::Label::new(text)
+                                        .selectable(false)
+                                        .sense(Sense::click_and_drag()),
+                                );
+                                if let Some(done) = transfer {
+                                    ui.label(
+                                        egui::RichText::new(format!("{:.0}%", done * 100.0))
+                                            .small()
+                                            .strong()
+                                            .color(crate::menu::ACCENT),
+                                    );
+                                }
+                                let close_button =
+                                    egui::Button::new(egui::RichText::new("×").size(14.0 * size))
+                                        .frame(false)
+                                        .small();
+                                let close = if vertical {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| ui.add(close_button),
                                     )
-                                    .frame(false)
-                                    .small();
-                                    let close = if vertical {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| ui.add(close_button),
-                                        )
-                                        .inner
-                                    } else {
-                                        ui.add(close_button)
-                                    };
-                                    (title, close)
-                                })
-                                .inner
+                                    .inner
+                                } else {
+                                    ui.add(close_button)
+                                };
+                                (title, close)
                             })
-                    };
-                    let frame = if indent > 0.0 {
-                        ui.horizontal(|ui| {
-                            ui.add_space(indent - ui.spacing().item_spacing.x);
-                            row(ui)
-                        })
-                        .inner
-                    } else {
-                        row(ui)
-                    };
+                            .inner
+                        });
                     let (title, close) = frame.inner;
                     let rect = frame.response.rect;
                     let hovered = ui
@@ -3319,19 +2879,14 @@ impl App {
                         ui.painter()
                             .rect_filled(edge(2.0), radius, visuals.selection.bg_fill);
                     }
-                    if let Some(span) = spans.iter_mut().find(|x| Some(x.0) == tab.group) {
-                        span.1 = span.1.union(rect);
-                    }
-                    slots.push((Slot::Tab(tab.id, tab.group), rect));
+                    slots.push((tab.id, rect));
                     if current && changed {
                         ui.scroll_to_rect(rect, None);
                     }
                     title.dnd_set_drag_payload(DraggedTab(tab.id));
                     // Only the title selects: a click area over the whole tab
                     // would lie on top of the close button.
-                    if picking.is_some() && title.clicked() {
-                        actions.push(Action::TabGroup(GroupCmd::Pick(tab.id)));
-                    } else if title.clicked() || title.secondary_clicked() || title.drag_started() {
+                    if title.clicked() || title.secondary_clicked() || title.drag_started() {
                         self.active = i;
                         self.focus_terminal = true;
                     }
@@ -3343,161 +2898,10 @@ impl App {
                         labels[i],
                         session_detail(&tab.session)
                     ));
+                    let dot = color.unwrap_or(tab.status().0);
                     title.context_menu(|ui| {
-                        if crate::iconset::button(ui, "Close Tab", "Close Tab", true).clicked() {
-                            actions.push(Action::CloseTab(tab.id));
-                            ui.close();
-                        }
-                        if crate::iconset::button(
-                            ui,
-                            "Close Other Tabs",
-                            "Close Other Tabs",
-                            ids.len() > 1,
-                        )
-                        .clicked()
-                        {
-                            actions.push(Action::CloseTabs(
-                                ids.iter().copied().filter(|id| *id != tab.id).collect(),
-                            ));
-                            ui.close();
-                        }
-                        if crate::iconset::button(
-                            ui,
-                            "Close Tabs to the Right",
-                            "Close Tabs to the Right",
-                            i + 1 < ids.len(),
-                        )
-                        .clicked()
-                        {
-                            actions.push(Action::CloseTabs(ids[i + 1..].to_vec()));
-                            ui.close();
-                        }
-                        if crate::iconset::button(ui, "Close All Tabs", "Close All Tabs", true)
-                            .clicked()
-                        {
-                            actions.push(Action::CloseTabs(ids.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if crate::iconset::button(ui, "New Tab", "New Tab (same session)", true)
-                            .clicked()
-                        {
-                            actions.push(match tab.content {
-                                Content::Files(_) => Action::Files(tab.session.clone()),
-                                _ => Action::Connect(vec![tab.session.clone()]),
-                            });
-                            ui.close();
-                        }
-                        if crate::iconset::button(ui, "Reconnect", "Reconnect", true).clicked() {
-                            actions.push(Action::Reconnect);
-                            ui.close();
-                        }
-                        if crate::iconset::button(ui, "Connection Log", "Connection Log…", true)
-                            .clicked()
-                        {
-                            actions.push(Action::ShowLog(tab.id));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if crate::iconset::button(ui, "Set Color", "Set Color…", true).clicked() {
-                            actions.push(Action::SetColor(ColorTarget::Tab(tab.id)));
-                            ui.close();
-                        }
-                        if !tab.session.folder.is_empty()
-                            && crate::iconset::button(ui, "Set Color", "Set Group Color…", true)
-                                .on_hover_text(tab.session.folder.clone())
-                                .clicked()
-                        {
-                            actions.push(Action::SetColor(ColorTarget::Group(
-                                tab.session.folder.clone(),
-                            )));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if crate::iconset::button(
-                            ui,
-                            "Add Tab to New Group",
-                            "Add Tab to New Group",
-                            true,
-                        )
-                        .clicked()
-                        {
-                            actions.push(Action::TabGroup(GroupCmd::New(vec![tab.id])));
-                            ui.close();
-                        }
-                        let others: Vec<&TabGroup> =
-                            groups.iter().filter(|g| Some(g.id) != tab.group).collect();
-                        if !others.is_empty() {
-                            crate::iconset::submenu(
-                                ui,
-                                "Add Tab to Group",
-                                "Add Tab to Group",
-                                |ui| {
-                                    for g in others {
-                                        let (dot, response) = ui
-                                            .horizontal(|ui| {
-                                                let (dot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(12.0, 12.0),
-                                                    Sense::hover(),
-                                                );
-                                                (dot, ui.button(&g.name))
-                                            })
-                                            .inner;
-                                        ui.painter().circle_filled(dot.center(), 5.0, g.color);
-                                        if response.clicked() {
-                                            actions.push(Action::TabGroup(GroupCmd::Add(
-                                                tab.id, g.id,
-                                            )));
-                                            ui.close();
-                                        }
-                                    }
-                                },
-                            );
-                        }
-                        if let Some(g) = group {
-                            if crate::iconset::button(
-                                ui,
-                                "Remove from Group",
-                                "Remove from Group",
-                                true,
-                            )
-                            .clicked()
-                            {
-                                actions.push(Action::TabGroup(GroupCmd::Remove(tab.id)));
-                                ui.close();
-                            }
-                            if crate::iconset::button(ui, "Rename Tab", "Name and Color…", true)
-                                .on_hover_text(g.name.clone())
-                                .clicked()
-                            {
-                                actions.push(Action::TabGroup(GroupCmd::Edit(g.id)));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        self.tab_bar_menu(ui, actions);
+                        self.tab_menu(ui, actions, tab, &labels[i], dot, i, &ids);
                     });
-                }
-                // A thin line in the group's colour joins the label and its tabs.
-                for (group, span) in &spans {
-                    let Some(g) = groups.iter().find(|g| g.id == *group) else {
-                        continue;
-                    };
-                    let line = match side {
-                        Side::Top => egui::Rect::from_min_max(
-                            egui::pos2(span.left(), span.bottom() - 2.0),
-                            egui::pos2(span.right(), span.bottom()),
-                        ),
-                        Side::Bottom => egui::Rect::from_min_max(
-                            egui::pos2(span.left(), span.top()),
-                            egui::pos2(span.right(), span.top() + 2.0),
-                        ),
-                        Side::Left | Side::Right => egui::Rect::from_min_max(
-                            egui::pos2(span.left() - 4.0, span.top()),
-                            egui::pos2(span.left() - 2.0, span.bottom()),
-                        ),
-                    };
-                    ui.painter().rect_filled(line, 1.0, g.color);
                 }
                 let plus = egui::Button::new("+").frame(false);
                 let plus = if vertical {
@@ -3539,57 +2943,126 @@ impl App {
             ui.scope_id().with("tab drop"),
         ));
         let accent = ui.visuals().selection.bg_fill;
-        // Onto a label: into that group.
-        let own_group = self.tabs.iter().find(|t| t.id == tab).and_then(|t| t.group);
-        let label = slots.iter().find_map(|(slot, rect)| match slot {
-            Slot::Label(g) if rect.contains(pointer) && own_group != Some(*g) => Some((*g, *rect)),
-            _ => None,
-        });
-        let cmd = if let Some((group, rect)) = label {
-            painter.rect_stroke(
-                rect.expand(2.0),
-                8.0,
-                egui::Stroke::new(2.0, accent),
-                egui::StrokeKind::Outside,
-            );
-            GroupCmd::Add(tab, group)
+        let gap = slots
+            .iter()
+            .filter(|(_, r)| along(r.center()) < along(pointer))
+            .count();
+        let line_at = if gap == 0 {
+            slots.first().map(|(_, r)| along(r.min) - 1.0)
         } else {
-            let gap = slots
-                .iter()
-                .filter(|(_, r)| along(r.center()) < along(pointer))
-                .count();
-            let line_at = if gap == 0 {
-                slots.first().map(|(_, r)| along(r.min) - 1.0)
-            } else {
-                slots.get(gap - 1).map(|(_, r)| along(r.max) + 1.0)
-            };
-            if let Some(at) = line_at {
-                let cross = slots
-                    .get(gap.min(slots.len().saturating_sub(1)))
-                    .map(|(_, r)| *r)
-                    .unwrap_or(out.inner_rect);
-                let line = if vertical {
-                    egui::Rect::from_min_max(
-                        egui::pos2(cross.left() - 2.0, at - 1.5),
-                        egui::pos2(cross.right() + 2.0, at + 1.5),
-                    )
-                } else {
-                    egui::Rect::from_min_max(
-                        egui::pos2(at - 1.5, cross.top() - 2.0),
-                        egui::pos2(at + 1.5, cross.bottom() + 2.0),
-                    )
-                };
-                painter.rect_filled(line, 1.5, accent);
-            }
-            let only: Vec<Slot> = slots.iter().map(|(s, _)| *s).collect();
-            let (before, group) = crate::tabgroups::drop_target(&only, tab, gap);
-            GroupCmd::Move { tab, before, group }
+            slots.get(gap - 1).map(|(_, r)| along(r.max) + 1.0)
         };
+        if let Some(at) = line_at {
+            let cross = slots
+                .get(gap.min(slots.len().saturating_sub(1)))
+                .map(|(_, r)| *r)
+                .unwrap_or(out.inner_rect);
+            let line = if vertical {
+                egui::Rect::from_min_max(
+                    egui::pos2(cross.left() - 2.0, at - 1.5),
+                    egui::pos2(cross.right() + 2.0, at + 1.5),
+                )
+            } else {
+                egui::Rect::from_min_max(
+                    egui::pos2(at - 1.5, cross.top() - 2.0),
+                    egui::pos2(at + 1.5, cross.bottom() + 2.0),
+                )
+            };
+            painter.rect_filled(line, 1.5, accent);
+        }
         if ui.input(|i| i.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(ui.ctx());
-            actions.push(Action::TabGroup(cmd));
+            let before = slots.get(gap).map(|(id, _)| *id);
+            actions.push(Action::MoveTab(tab, before));
         }
     }
+
+    /// The right-click menu of a tab.
+    #[allow(clippy::too_many_arguments)]
+    fn tab_menu(
+        &self,
+        ui: &mut egui::Ui,
+        actions: &mut Vec<Action>,
+        tab: &Tab,
+        label: &str,
+        dot: Color32,
+        i: usize,
+        ids: &[u64],
+    ) {
+        crate::menu::header(
+            ui,
+            crate::menu::Mark::Dot(dot),
+            label,
+            &menu_detail(&tab.session),
+        );
+        crate::menu::section(ui, "Close");
+        if crate::menu::Item::new("Close Tab", crate::lang::tr("Close Tab"))
+            .keys(&self.shortcut_text("close_tab"))
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::CloseTab(tab.id));
+            ui.close();
+        }
+        if crate::iconset::button(ui, "Close Other Tabs", "Close Other Tabs", ids.len() > 1)
+            .clicked()
+        {
+            actions.push(Action::CloseTabs(
+                ids.iter().copied().filter(|id| *id != tab.id).collect(),
+            ));
+            ui.close();
+        }
+        if crate::iconset::button(
+            ui,
+            "Close Tabs to the Right",
+            "Close Tabs to the Right",
+            i + 1 < ids.len(),
+        )
+        .clicked()
+        {
+            actions.push(Action::CloseTabs(ids[i + 1..].to_vec()));
+            ui.close();
+        }
+        if crate::iconset::danger(ui, "Close All Tabs", "Close All Tabs", true).clicked() {
+            actions.push(Action::CloseTabs(ids.to_vec()));
+            ui.close();
+        }
+        crate::menu::separator(ui);
+        crate::menu::section(ui, "Session");
+        if crate::iconset::button(ui, "New Tab", "New Tab (same session)", true).clicked() {
+            actions.push(match tab.content {
+                Content::Files(_) => Action::Files(tab.session.clone()),
+                _ => Action::Connect(vec![tab.session.clone()]),
+            });
+            ui.close();
+        }
+        if crate::iconset::button(ui, "Reconnect", "Reconnect", true).clicked() {
+            actions.push(Action::Reconnect);
+            ui.close();
+        }
+        if crate::iconset::button(ui, "Connection Log", "Connection Log…", true).clicked() {
+            actions.push(Action::ShowLog(tab.id));
+            ui.close();
+        }
+        if crate::iconset::button(ui, "Set Color", "Set Color…", true).clicked() {
+            actions.push(Action::SetColor(ColorTarget::Tab(tab.id)));
+            ui.close();
+        }
+        if !tab.session.folder.is_empty()
+            && crate::iconset::button(ui, "Set Color", "Set Group Color…", true)
+                .on_hover_text(tab.session.folder.clone())
+                .clicked()
+        {
+            actions.push(Action::SetColor(ColorTarget::Group(
+                tab.session.folder.clone(),
+            )));
+            ui.close();
+        }
+        crate::menu::separator(ui);
+        crate::menu::section(ui, "Layout");
+        self.tab_bar_menu(ui, actions);
+    }
+
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let Some(tab) = self.tabs.get(self.active) else {
@@ -3632,12 +3105,36 @@ impl App {
                 ui.separator();
                 ui.label("X11");
             }
-            if let Some(t) = tab.content.terminal() {
-                let size = t.size();
+            // A file transfer, of this tab or another one.
+            let transfer = self.tabs.iter().find_map(|t| match &t.content {
+                Content::Files(view) => view.transfer_status(),
+                _ => None,
+            });
+            let terminal = tab.content.terminal().map(|t| t.size());
+            if transfer.is_some() || terminal.is_some() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(self.term_type_of(Some(&tab.session)));
-                    ui.separator();
-                    ui.label(format!("{} Rows, {} Cols", size.rows, size.cols));
+                    if let Some(size) = terminal {
+                        ui.label(self.term_type_of(Some(&tab.session)));
+                        ui.separator();
+                        ui.label(format!("{} Rows, {} Cols", size.rows, size.cols));
+                    }
+                    if let Some((upload, done, text)) = transfer {
+                        if terminal.is_some() {
+                            ui.separator();
+                        }
+                        ui.label(text);
+                        ui.add(
+                            egui::ProgressBar::new(done)
+                                .desired_width(110.0)
+                                .desired_height(6.0)
+                                .fill(crate::menu::ACCENT),
+                        );
+                        ui.label(if upload {
+                            format!("⬆ {}", crate::lang::tr("Uploading"))
+                        } else {
+                            format!("⬇ {}", crate::lang::tr("Downloading"))
+                        });
+                    }
                 });
             }
         });
@@ -3784,6 +3281,20 @@ impl App {
     }
 
     fn central(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        // The header of the terminal's right-click menu: which tab it is.
+        if let Some(i) = Some(self.active).filter(|&i| i < self.tabs.len()) {
+            let labels = self.tab_labels();
+            let tab = &self.tabs[i];
+            let dot = crate::tabcolor::tab_color(&self.store.style_of(&tab.session))
+                .unwrap_or(tab.status().0);
+            let header = crate::view::MenuHeader {
+                dot,
+                name: labels.get(i).cloned().unwrap_or_default(),
+                detail: menu_detail(&tab.session),
+            };
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("terminal menu header"), header));
+        }
         let blocked = self.dialog.is_some();
         let grab = !blocked && std::mem::take(&mut self.focus_terminal);
         // Each tab may have colours of its own (its session's or its group's).
@@ -3858,6 +3369,7 @@ impl App {
                     &self.settings.sftp_editor,
                     &self.settings.sftp_editor_extensions,
                 );
+                files.set_resume_file(self.path.with_file_name("interrupted.json"));
                 let event = ui.push_id(id, |ui| files.show(ui, !blocked)).inner;
                 match event {
                     Some(ViewEvent::Terminal) => {
@@ -4145,6 +3657,12 @@ impl App {
     }
 
     /// Shortcuts that must not reach the remote shell.
+    /// The shortcut of an action as shown in menus, like `Ctrl+Shift+W`;
+    /// empty when it is switched off.
+    pub fn shortcut_text(&self, id: &str) -> String {
+        keybind::combo(&self.settings.keys, id).map_or_else(String::new, |c| c.label())
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         if self.dialog.is_some() {
             return;

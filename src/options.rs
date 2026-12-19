@@ -2214,23 +2214,12 @@ impl App {
                 self.settings.tab_size = 1.0;
             }
         });
-        for (label, hint, own) in [
-            (
+        {
+            let (label, hint) = (
                 "Tab color",
-                "Tabs with no color of their own and in no group. Off keeps them plain.",
-                true,
-            ),
-            (
-                "Group color",
-                "Color of a new tab group. Off takes the ready colors in turn.",
-                false,
-            ),
-        ] {
-            let text = if own {
-                &mut self.settings.tab_color
-            } else {
-                &mut self.settings.group_color
-            };
+                "Tabs with no color of their own. Off keeps them plain.",
+            );
+            let text = &mut self.settings.tab_color;
             let mut on = crate::tabcolor::parse(text).is_some();
             let mut color =
                 crate::tabcolor::parse(text).unwrap_or(egui::Color32::from_rgb(0x3b, 0x82, 0xf6));
@@ -2249,21 +2238,6 @@ impl App {
                 ui.weak(crate::lang::tr(hint));
             });
         }
-        ui.add_space(10.0);
-        ui.strong(crate::lang::tr("Tab groups"));
-        let mut grouped = self.settings.folder_groups;
-        if ui
-            .checkbox(
-                &mut grouped,
-                crate::lang::tr("Put the tabs of each Session Manager group into a tab group"),
-            )
-            .changed()
-        {
-            self.set_group_tabs(grouped);
-        }
-        ui.weak(crate::lang::tr(
-            "Right-click a tab to add it to a group. Click the label of a group to fold it; drag tabs into a group or out of it.",
-        ));
     }
 
     /// The icon in the Windows tray (the choices only matter there).

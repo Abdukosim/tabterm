@@ -246,6 +246,8 @@ impl App {
                 actions.push(Action::Move(moved, folder.clone()));
             }
             row.context_menu(|ui| {
+                let shown = folder.rsplit('/').next().unwrap_or(folder).to_string();
+                crate::menu::header(ui, crate::menu::Mark::Icon("Group"), &shown, "");
                 if crate::iconset::button(ui, "New Session…", "New Session…", true).clicked() {
                     actions.push(Action::New(folder.clone()));
                 }
@@ -287,7 +289,7 @@ impl App {
                 {
                     actions.push(Action::GroupGateway(folder.clone()));
                 }
-                if crate::iconset::button(ui, "Delete Group", "Delete Group", true).clicked() {
+                if crate::iconset::danger(ui, "Delete Group", "Delete Group", true).clicked() {
                     actions.push(Action::DeleteFolder(folder.clone()));
                 }
             });
@@ -328,22 +330,6 @@ impl App {
                 {
                     let bar = egui::Rect::from_min_size(
                         rect.min + egui::vec2(0.0, 4.0),
-                        egui::vec2(3.0, rect.height() - 8.0),
-                    );
-                    painter.rect_filled(bar, 1.5, color);
-                }
-                // While a tab of the session is in a tab group: the group's
-                // colour, beside the session's own bar. Shown only.
-                let group_color = self
-                    .tabs
-                    .iter()
-                    .filter(|t| t.session.name == session.name && t.session.host == session.host)
-                    .find_map(|t| t.group)
-                    .and_then(|g| self.tab_groups.iter().find(|x| x.id == g))
-                    .map(|g| g.color);
-                if let Some(color) = group_color {
-                    let bar = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(4.0, 4.0),
                         egui::vec2(3.0, rect.height() - 8.0),
                     );
                     painter.rect_filled(bar, 1.5, color);
@@ -421,6 +407,16 @@ impl App {
             .filter_map(|&i| self.store.sessions.get(i).cloned())
             .collect();
         let many = selected.len() > 1;
+        if let Some(s) = self.store.sessions.get(clicked).filter(|_| !many) {
+            let dot = crate::tabcolor::tab_color(&self.store.style_of(s))
+                .unwrap_or(ui.visuals().weak_text_color());
+            let detail = if s.user.is_empty() {
+                s.host.clone()
+            } else {
+                format!("{}@{}", s.user, s.host)
+            };
+            crate::menu::header(ui, crate::menu::Mark::Dot(dot), &s.name, &detail);
+        }
         let connect = if many {
             format!("Connect {} Sessions", selected.len())
         } else {
@@ -445,7 +441,7 @@ impl App {
                 actions.push(Action::SetColor(crate::app::ColorTarget::Session(clicked)));
             }
         }
-        ui.separator();
+        crate::menu::separator(ui);
         if crate::iconset::button(ui, "Group Selected", "Group Selected…", true).clicked() {
             actions.push(Action::NewFolder(String::new(), selected.clone()));
         }
@@ -459,8 +455,8 @@ impl App {
                 }
             }
         });
-        ui.separator();
-        if crate::iconset::button(ui, "Delete", "Delete…", true).clicked() {
+        crate::menu::separator(ui);
+        if crate::iconset::danger(ui, "Delete", "Delete…", true).clicked() {
             actions.push(Action::Delete(selected));
         }
     }

@@ -216,20 +216,12 @@ pub struct Settings {
     pub font: String,
     pub font_size: f32,
     pub scheme: String,
-    /// Off by default: tabs of a Session Manager group are put into a tab
-    /// group of their own (made with "Group Tabs", never on its own).
-    ///
-    /// Named `folder_groups` since 0.6.37 (`group_by_folder`, `group_tabs` before): the old keys of
-    /// earlier settings files are not read, so tabs are no longer put into
-    /// groups on their own until the choice is made again.
-    pub folder_groups: bool,
     /// Size of the tabs: 1.0 is the usual size, set in Options > Tabs and panels.
     pub tab_size: f32,
-    /// Color for tabs that have none of their own and are in no group
-    /// (`#rrggbb`); empty keeps them plain.
+    /// Color for tabs that have none of their own (`#rrggbb`); empty keeps
+    /// them plain. (Tab groups and their settings went in 0.6.38: their old
+    /// keys are ignored.)
     pub tab_color: String,
-    /// Color for new tab groups (`#rrggbb`); empty takes the ready colors in turn.
-    pub group_color: String,
     /// Interface language: `en`, `uz`, or the name of a file in the lang folder.
     pub language: String,
     /// Windows: minimizing hides the window in the tray.
@@ -331,10 +323,8 @@ impl Default for Settings {
             font: String::new(),
             font_size: 14.0,
             scheme: "Dark".into(),
-            folder_groups: false,
             tab_size: 1.0,
             tab_color: String::new(),
-            group_color: String::new(),
             language: "en".into(),
             tray_minimize: false,
             tray_close: false,

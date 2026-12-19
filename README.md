@@ -20,7 +20,7 @@ bug reports are welcome.
 - Session Manager with nested groups, a choice of group icons and a filter
 - Ctrl/Shift+click to select several sessions, drag them onto a group, or
   right-click for "Group Selected"
-- Two pane SFTP window in the style of WinSCP
+- Two pane SFTP window
 - Passwords saved in a KeePass database, entered automatically
 - Session Manager can be pinned (default) or folded to the left edge
 - *Options > Global Options*: one window with a category tree on the left (like
@@ -110,9 +110,36 @@ Double-click on a file (or F4) opens it in the built-in editor: UTF-8 text up to
 ends and rights kept. F3 opens it read-only.
 
 Deleting on the server removes folders with their contents and cannot be
-undone. Deleting on this computer moves to the recycle bin. Cancelling a
-transfer closes the connection; use Reconnect. There is no folder
+undone. Deleting on this computer moves to the recycle bin. There is no folder
 synchronisation yet.
+
+### Transfers and resuming
+
+While files are copied, the **Transfers** panel at the bottom shows the file
+being moved with a large bar, the percentage, its size, the speed, the time
+left and where it goes (*This computer /home/demo → demo-server /home/admin*),
+and under it every file with its state: done, moving, queued, skipped,
+interrupted or failed. A file that fails does not stop the others. **Pause**
+holds the transfer and goes on from the same byte; **Skip** (on the file being
+moved) leaves that file for later and goes on with the next; **Cancel** stops it
+and keeps what is not through yet. The SFTP tab shows a small ring with the
+percentage, and the status bar of the window shows the transfer from any tab.
+When it is over a card sums it up: how many files, size, time, average speed
+and errors, with **History** for the log.
+
+A file that is already there is shown on both sides with its size and date
+(the newer one marked): **Overwrite**, **Skip** or **Cancel**, and "the same
+answer for the other files".
+
+Transfers resume: a download is written to `name.part` and an upload to
+`name.part` on the server, and the part takes the place of the file only when
+it is complete. When a file is copied again and its part is there, tabterm
+reads the last 64 KB of the part again from the other side; if they are the
+same it goes on from there, otherwise it starts again from the beginning.
+Files that were cut off (cancel, skip, lost connection, tabterm closed) are
+listed under **Interrupted** in the SFTP window of that server, also after a
+restart, each with **Continue**; the list is kept in `interrupted.json` beside
+the sessions file. An uploaded file keeps the rights of the file it replaces.
 
 SFTP runs over the same `ssh` client. When it needs a password, passphrase or
 host key confirmation, tabterm shows a small window (`SSH_ASKPASS`, which needs
@@ -225,7 +252,7 @@ Groups in the Session Manager have a coloured icon: choose the symbol and the co
 
 Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
 
-## Tab colors and groups
+## Tab colors
 
 So that two servers are never mistaken for each other, each session can have its own colors. Right-click a tab (or the terminal, or a session or group in the Session Manager) and choose **Set Color…**:
 
@@ -235,14 +262,7 @@ So that two servers are never mistaken for each other, each session can have its
 
 Colors are saved with the session, so its tabs open in them every time. They can also be set in Session Properties > Colors. A group (Session Manager) can have colors too: its sessions take them unless they have their own, and subgroups take them from their parent.
 
-### Tab groups
-
-Right-click a tab and choose **Add Tab to New Group**: the group "Group 1" appears, click the tabs that belong in it and press **Done** (or Enter); the group folds into its label. **Add Tab to Group** adds a tab to one that exists. A group has a name and a color, shown as a colored label before its tabs; its tabs take the group's color unless they have one of their own, and a line in that color ties them to the label.
-
-- Click the label to fold the group (only its label stays, with the number of tabs) and again to unfold it.
-- Drag a tab to move it: between two tabs of a group, or right after its label, it joins the group; dropped onto a label it goes to the end of that group; outside any group it leaves. **Remove from Group** in the tab menu does the same.
-- Right-click the label to rename the group, pick another color, **Ungroup** (the tabs stay open) or **Close Group**.
-- **Group Tabs** (tab menu, or Options > Window > Tabs and panels) puts the tabs of each Session Manager group into a tab group of their own, named and colored like that group.
+Drag a tab to move it to another place in the tab bar.
 
 ### Where the tabs and the Session Manager are
 
@@ -401,6 +421,14 @@ a newer version.
 ### 0.6.29 notes
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
+
+### 0.6.38 notes
+
+- Tab groups are gone (the group label, Add Tab to New Group, grouping by Session Manager group and their settings; old settings keys are ignored). Each session keeps its own tab color.
+- New menu style everywhere: rounded menus with a blue-to-teal line on top, section headers (New, Import, Panels, Panes, Font, Session, Close, Layout…), a rounded hover with a bar on its left, shortcuts as keycaps, switches instead of ticks, round marks in Tab Bar Position and Session Manager Side, Exit / Close All Tabs / Delete / Disconnect red on hover, and a header in right-click menus with the tab's color, name and user@host (or the file's name, size and rights). View > Font is one row: Smaller | 14 pt | Larger. The open menu's title is a blue pill.
+- SFTP: the same style in its menus (Go to, Access, Sort by as one row Name | Size | Date; Transfer, Open, Change), a tool bar with Upload | Download as one pair, and the F-key bar as keycaps, with F3 View and F4 Edit.
+- SFTP Transfers panel, Pause, Skip, a clearer overwrite question, and resuming of cut off uploads and downloads (see *Transfers and resuming*).
+- Cancelling a transfer no longer closes the SFTP connection.
 
 ### 0.6.37 notes
 
