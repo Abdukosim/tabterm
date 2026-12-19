@@ -162,7 +162,84 @@ fn local_session() -> Session {
     }
 }
 
+/// Where a connection stands, for the status chips.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Connecting,
+    Connected,
+    /// Ended with an error.
+    Aborted,
+    Disconnected,
+    Reconnecting,
+}
+
+impl Phase {
+    pub fn color(self) -> Color32 {
+        match self {
+            Phase::Connected => GREEN,
+            Phase::Connecting => Color32::from_rgb(0xa0, 0x7c, 0xf0),
+            Phase::Aborted => RED,
+            Phase::Disconnected => Color32::from_rgb(0x8b, 0x94, 0x9e),
+            Phase::Reconnecting => Color32::from_rgb(0xe6, 0xaa, 0x28),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Connected => "Connected",
+            Phase::Connecting => "Connecting",
+            Phase::Aborted => "Aborted",
+            Phase::Disconnected => "Disconnected",
+            Phase::Reconnecting => "Reconnecting",
+        }
+    }
+
+    /// Reconnect makes sense.
+    pub fn can_reconnect(self) -> bool {
+        matches!(self, Phase::Aborted | Phase::Disconnected)
+    }
+}
+
+fn terminal_phase(terminal: &Result<Terminal, String>, ssh: bool) -> Phase {
+    match terminal {
+        Err(_) => Phase::Aborted,
+        Ok(t) => match t.exit_code() {
+            Some(0) => Phase::Disconnected,
+            Some(_) => Phase::Aborted,
+            None if t.ended_by_server() => Phase::Disconnected,
+            None => {
+                // Nothing printed yet by a running ssh: it is still connecting.
+                let term = t.screen();
+                let c = term.grid().cursor.point;
+                if ssh
+                    && t.age() < std::time::Duration::from_secs(30)
+                    && c.line.0 == 0
+                    && c.column.0 == 0
+                {
+                    Phase::Connecting
+                } else {
+                    Phase::Connected
+                }
+            }
+        },
+    }
+}
+
 impl Tab {
+    pub fn phase(&self) -> Phase {
+        if self.retry_at.is_some() {
+            return Phase::Reconnecting;
+        }
+        let ssh = self.session.is_ssh();
+        match &self.content {
+            Content::Shell { terminal, .. } => terminal_phase(terminal, ssh),
+            Content::Split(p) => p
+                .focused()
+                .map_or(Phase::Aborted, |p| terminal_phase(&p.terminal, ssh)),
+            Content::Files(files) => files.phase(),
+        }
+    }
+
     /// Closing it would interrupt something.
     pub fn is_running(&self) -> bool {
         match &self.content {
@@ -226,6 +303,25 @@ impl Tab {
                 }
             }
         }
+    }
+}
+
+/// The text of the status bar: the phase of an SSH connection, else the usual status.
+fn status_text(tab: &Tab) -> String {
+    if tab.session.is_ssh() && !matches!(tab.content, Content::Files(_)) {
+        let phase = tab.phase();
+        let text = crate::lang::tr(phase.label());
+        match (phase, tab.status().1) {
+            (Phase::Aborted, s) if s.contains("exit code") => {
+                format!(
+                    "{text} ({})",
+                    s.split('(').nth(1).unwrap_or("").trim_end_matches(')')
+                )
+            }
+            _ => text,
+        }
+    } else {
+        tab.status().1
     }
 }
 
@@ -556,16 +652,48 @@ impl App {
     }
 
     pub fn apply_theme(&self, ctx: &egui::Context) {
-        ctx.set_theme(if self.settings.dark_interface {
+        let s = &self.settings;
+        let custom = theme::CustomColors {
+            accent: s.custom_accent.clone(),
+            background: s.custom_background.clone(),
+            panel: s.custom_panel.clone(),
+        };
+        let p = theme::palette(&s.ui_theme, &custom);
+        ctx.set_theme(if p.dark {
             egui::ThemePreference::Dark
         } else {
             egui::ThemePreference::Light
         });
-        let size = self.settings.ui_font_size.clamp(8.0, 32.0);
+        let size = s.ui_font_size.clamp(8.0, 32.0);
+        let widget = theme::Widget::from_key(&s.widget_style);
         ctx.all_styles_mut(|style| {
-            let dark = style.visuals.dark_mode;
-            theme::style_interface(style, dark, size);
+            // Both the dark and the light style get the colours of the theme.
+            style.visuals = if p.dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
+            theme::style_interface(style, &p, size, widget);
         });
+        let look = if p.dark {
+            &s.frame_dark
+        } else {
+            &s.frame_light
+        };
+        theme::set_skin(
+            ctx,
+            theme::Skin {
+                dark: p.dark,
+                accent: p.accent,
+                line: p.line,
+                panel: p.panel,
+                frame_style: look.style.clamp(1, 5),
+                thickness: look.thickness.clamp(0.0, 4.0),
+                radius: look.radius.clamp(0.0, 24.0),
+                frame_color: crate::tabcolor::parse(&look.color),
+                widget,
+            },
+        );
     }
 
     /// The fonts the user imported.
@@ -2270,6 +2398,39 @@ impl App {
             }
             ui.add_space(8.0);
             self.host_box(ui, actions);
+            // The state of the connection of this tab, top right.
+            if let Some(tab) = self.tabs.get(self.active)
+                && !matches!(tab.content, Content::Files(_))
+                && !tab.session.is_local()
+            {
+                let phase = tab.phase();
+                let host = if tab.session.is_serial() {
+                    tab.session.serial_port.clone()
+                } else {
+                    format!("{}@{}", tab.session.user, tab.session.host)
+                        .trim_start_matches('@')
+                        .to_string()
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::menu::tool_button(
+                        ui,
+                        "Reconnect",
+                        &crate::lang::tr("Reconnect"),
+                        phase.can_reconnect(),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        actions.push(Action::Reconnect);
+                    }
+                    crate::menu::chip_detail(
+                        ui,
+                        phase.color(),
+                        &crate::lang::tr(phase.label()),
+                        &host,
+                    );
+                });
+            }
         });
     }
 
@@ -2614,8 +2775,21 @@ impl App {
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {
+                        ui.set_max_width(320.0);
                         for (i, label) in labels.iter().enumerate() {
-                            if ui.selectable_label(i == this.active, label).clicked() {
+                            let color = this.tabs.get(i).map_or(GREEN, |t| t.phase().color());
+                            let row = ui.horizontal(|ui| {
+                                let (dot, _) =
+                                    ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 4.0, color);
+                                ui.add(
+                                    egui::Button::selectable(i == this.active, shorten(label, 34))
+                                        .frame_when_inactive(false)
+                                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                                )
+                                .on_hover_text(label)
+                            });
+                            if row.inner.clicked() {
                                 pick = Some(i);
                                 ui.close();
                             }
@@ -2903,6 +3077,9 @@ impl App {
                     };
                     ui.painter()
                         .set(back, egui::Shape::rect_filled(rect, radius, fill));
+                    if current || hovered {
+                        theme::sheen(ui, rect, 9.0);
+                    }
                     if let Some(c) = color {
                         ui.painter().rect_stroke(
                             rect.shrink(0.75),
@@ -3161,14 +3338,14 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(8, 1))
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(tab.status().1)
+                                egui::RichText::new(status_text(tab))
                                     .color(crate::tabcolor::text_on(color))
                                     .strong(),
                             );
                         });
                 }
                 None => {
-                    ui.label(tab.status().1);
+                    crate::menu::chip(ui, tab.phase().color(), &status_text(tab));
                 }
             }
             ui.separator();
@@ -3501,6 +3678,7 @@ impl App {
                     Some(ViewEvent::Terminal) => {
                         actions.push(Action::Connect(vec![tab.session.clone()]));
                     }
+                    Some(ViewEvent::Reconnect) => actions.push(Action::Reconnect),
                     Some(ViewEvent::Sudo { password, retry }) => {
                         actions.push(Action::SftpSudo(password, retry));
                     }
@@ -3510,12 +3688,7 @@ impl App {
         }
         // The colour of the session frames its terminal.
         if shell && let Some(color) = crate::tabcolor::tab_color(&style) {
-            ui.painter().rect_stroke(
-                ui.max_rect().shrink(1.0),
-                egui::CornerRadius::same(6),
-                egui::Stroke::new(2.0, color),
-                egui::StrokeKind::Inside,
-            );
+            theme::paint_terminal_frame(ui, ui.max_rect(), color);
         }
         // A cut connection: a banner at the bottom of the terminal says so.
         let lost = matches!(&tab.content, Content::Shell { terminal: Ok(t), .. }
@@ -3543,19 +3716,24 @@ impl App {
                 .order(egui::Order::Foreground)
                 .fixed_pos(egui::pos2(area.left() + 14.0, area.bottom() - 54.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().window_fill)
-                        .stroke(egui::Stroke::new(1.0, color))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
+                    let fill = ui.visuals().window_fill;
+                    let full = (area.width() - 28.0 - 26.0).max(200.0);
+                    theme::card(
+                        ui,
+                        Some(color),
+                        fill,
+                        true,
+                        egui::Margin::symmetric(12, 8),
+                        |ui| {
+                            ui.set_min_width(full);
                             ui.horizontal(|ui| {
                                 ui.spinner();
                                 ui.label(format!("{}… {secs} s", crate::lang::tr("Connecting")));
                                 cancel = crate::menu::tool_button(ui, "", "Cancel", true, false)
                                     .clicked();
                             });
-                        });
+                        },
+                    );
                 });
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
@@ -3576,12 +3754,16 @@ impl App {
                 .order(egui::Order::Foreground)
                 .fixed_pos(egui::pos2(area.left() + 14.0, area.bottom() - 54.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().window_fill)
-                        .stroke(egui::Stroke::new(1.0, warn))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
+                    let fill = ui.visuals().window_fill;
+                    let full = (area.width() - 28.0 - 26.0).max(200.0);
+                    theme::card(
+                        ui,
+                        Some(warn),
+                        fill,
+                        true,
+                        egui::Margin::symmetric(12, 8),
+                        |ui| {
+                            ui.set_min_width(full);
                             ui.horizontal(|ui| {
                                 ui.colored_label(warn, "⚠");
                                 if let Some(secs) = waiting {
@@ -3603,7 +3785,8 @@ impl App {
                                         .clicked();
                                 }
                             });
-                        });
+                        },
+                    );
                 });
             if now {
                 tab.retry_at = Some(std::time::Instant::now());

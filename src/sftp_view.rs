@@ -215,6 +215,8 @@ enum Command {
 
 /// Something only the application can do.
 pub enum ViewEvent {
+    /// Connect again.
+    Reconnect,
     /// Open a shell to the same server.
     Terminal,
     /// Connect again with the files served by `sudo` (`Some` password), or
@@ -754,6 +756,21 @@ impl SftpView {
 
     pub fn is_connected(&self) -> bool {
         !self.remote_dir.is_empty()
+    }
+
+    pub fn phase(&self) -> crate::app::Phase {
+        use crate::app::Phase;
+        if self.connection.is_none() {
+            if self.failed {
+                Phase::Aborted
+            } else {
+                Phase::Disconnected
+            }
+        } else if self.is_connected() {
+            Phase::Connected
+        } else {
+            Phase::Connecting
+        }
     }
 
     pub fn is_transferring(&self) -> bool {
@@ -2140,6 +2157,27 @@ impl SftpView {
             {
                 event = Some(ViewEvent::Terminal);
             }
+            // The state of the connection, in the empty right part.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let phase = self.phase();
+                if crate::menu::tool_button(
+                    ui,
+                    "Reconnect",
+                    &crate::lang::tr("Reconnect"),
+                    phase.can_reconnect(),
+                    false,
+                )
+                .clicked()
+                {
+                    event = Some(ViewEvent::Reconnect);
+                }
+                crate::menu::chip_detail(
+                    ui,
+                    phase.color(),
+                    &crate::lang::tr(phase.label()),
+                    &self.audit_host,
+                );
+            });
         });
         event
     }
@@ -2150,18 +2188,21 @@ impl SftpView {
         let tint = side_color(side);
         let active = self.active == side;
         let v = ui.visuals().clone();
-        egui::Frame::new()
-            .fill(tint.gamma_multiply(if v.dark_mode { 0.06 } else { 0.05 }))
-            .stroke(egui::Stroke::new(
-                if active { 2.0 } else { 1.0 },
-                tint.gamma_multiply(if active { 0.95 } else { 0.45 }),
-            ))
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(8, 6))
-            .show(ui, |ui| {
+        let fill = ui
+            .visuals()
+            .window_fill
+            .lerp_to_gamma(tint, if v.dark_mode { 0.06 } else { 0.05 });
+        crate::theme::card(
+            ui,
+            Some(tint),
+            fill,
+            active,
+            egui::Margin::symmetric(8, 6),
+            |ui| {
                 ui.set_width(ui.available_width());
                 self.show_pane_inner(ui, side, out);
-            });
+            },
+        );
     }
 
     fn show_pane_inner(&mut self, ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>) {
@@ -2496,7 +2537,9 @@ impl SftpView {
             });
         } else if self.failed {
             ui.colored_label(ui.visuals().error_fg_color, &self.message);
-        } else if !self.message.is_empty() {
+        } else if !self.message.is_empty()
+            && !matches!(self.message.as_str(), "Disconnected" | "Connecting…")
+        {
             ui.label(&self.message);
         }
         if self.transfer.is_none() && !self.saved.is_empty() {

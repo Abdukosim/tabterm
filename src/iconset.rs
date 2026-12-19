@@ -7,7 +7,12 @@ use std::path::Path;
 use eframe::egui::{self, Color32, Vec2};
 
 /// The styles, as saved in the settings.
-pub const STYLES: &[(&str, &str)] = &[("line", "Lines"), ("tango", "Tango"), ("glossy", "Glossy")];
+pub const STYLES: &[(&str, &str)] = &[
+    ("line", "Lines"),
+    ("tango", "Tango"),
+    ("glossy", "Glossy"),
+    ("soft3d", "Soft 3D"),
+];
 
 /// The icon folder, the style and the icons picked by hand; the main window
 /// keeps it in the egui memory.
@@ -788,6 +793,29 @@ pub fn glossy_svg(key: &str) -> Option<String> {
     })
 }
 
+/// Soft 3D: the same shapes as Glossy, lit from the top left like soft clay:
+/// round gradients, a shadow below and gentle edges.
+const DEFS_SOFT: &str = "<defs>\
+<filter id=\"sh\" x=\"-20%\" y=\"-20%\" width=\"140%\" height=\"150%\"><feDropShadow dx=\"0\" dy=\".55\" stdDeviation=\".5\" flood-color=\"#10203a\" flood-opacity=\".38\"/></filter>\
+<radialGradient id=\"blue\" cx=\".3\" cy=\".22\" r=\".95\"><stop offset=\"0\" stop-color=\"#c9e4ff\"/><stop offset=\".45\" stop-color=\"#6aaaf0\"/><stop offset=\"1\" stop-color=\"#2f68c4\"/></radialGradient>\
+<radialGradient id=\"green\" cx=\".3\" cy=\".22\" r=\".95\"><stop offset=\"0\" stop-color=\"#d3f7cf\"/><stop offset=\".45\" stop-color=\"#6fd078\"/><stop offset=\"1\" stop-color=\"#2a8f48\"/></radialGradient>\
+<radialGradient id=\"amber\" cx=\".3\" cy=\".22\" r=\".95\"><stop offset=\"0\" stop-color=\"#fff1bd\"/><stop offset=\".45\" stop-color=\"#fbc548\"/><stop offset=\"1\" stop-color=\"#d98a0c\"/></radialGradient>\
+<radialGradient id=\"gray\" cx=\".3\" cy=\".22\" r=\".95\"><stop offset=\"0\" stop-color=\"#ffffff\"/><stop offset=\".5\" stop-color=\"#d5deea\"/><stop offset=\"1\" stop-color=\"#8da1ba\"/></radialGradient>\
+<radialGradient id=\"red\" cx=\".3\" cy=\".22\" r=\".95\"><stop offset=\"0\" stop-color=\"#ffd0d0\"/><stop offset=\".45\" stop-color=\"#f26f6f\"/><stop offset=\"1\" stop-color=\"#c23030\"/></radialGradient>\
+</defs>";
+
+/// The whole SVG text of a Soft 3D picture.
+pub fn soft3d_svg(key: &str) -> Option<String> {
+    entry(key).map(|e| {
+        let body = e
+            .glossy
+            .replace("stroke-width=\".8\"", "stroke-width=\".55\" stroke-opacity=\".6\"");
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\">{DEFS_SOFT}<g filter=\"url(#sh)\">{body}</g></svg>"
+        )
+    })
+}
+
 /// The picture of an entry in a style; `None` if there is no such entry.
 pub fn picture(
     ui: &egui::Ui,
@@ -811,6 +839,10 @@ pub fn picture(
         "glossy" => Some(fade(egui::Image::from_bytes(
             format!("bytes://tabterm-glossy-{key}.svg"),
             glossy_svg(key).unwrap_or_default().into_bytes(),
+        ))),
+        "soft3d" => Some(fade(egui::Image::from_bytes(
+            format!("bytes://tabterm-soft3d-{key}.svg"),
+            soft3d_svg(key).unwrap_or_default().into_bytes(),
         ))),
         _ => {
             let tint = if enabled {
@@ -924,6 +956,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_soft3d_picture_is_good_svg() {
+        for key in keys() {
+            let svg = soft3d_svg(key).unwrap();
+            assert!(
+                egui_extras::image::load_svg_bytes(svg.as_bytes(), &Default::default()).is_ok(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn every_glossy_picture_is_good_svg() {
         for key in keys() {
             let svg = glossy_svg(key).unwrap();
@@ -963,7 +1006,11 @@ mod tests {
             image::Rgba([0x27, 0x2b, 0x33, 255]),
         );
         for (n, key) in all.iter().enumerate() {
-            let svg = glossy_svg(key).unwrap();
+            let svg = if std::env::var("TABTERM_SOFT").is_ok() {
+                soft3d_svg(key).unwrap()
+            } else {
+                glossy_svg(key).unwrap()
+            };
             let img = egui_extras::image::load_svg_bytes_with_size(
                 svg.as_bytes(),
                 egui::SizeHint::Size {

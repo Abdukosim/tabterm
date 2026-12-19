@@ -2127,11 +2127,7 @@ impl App {
         self.language_row(ui);
         self.tray_row(ui);
         ui.add_space(4.0);
-        crate::menu::check(
-            ui,
-            &mut self.settings.dark_interface,
-            crate::lang::tr("Dark menus and panels"),
-        );
+        self.look_section(ui);
 
         let scheme = theme::find(&self.settings.scheme);
         let size = self.settings.font_size;
@@ -2153,10 +2149,174 @@ impl App {
         if self.settings.font != before.font {
             self.apply_font(ui.ctx());
         }
-        if self.settings.dark_interface != before.dark_interface
+        if self.settings.ui_theme != before.ui_theme
+            || self.settings.custom_accent != before.custom_accent
+            || self.settings.custom_background != before.custom_background
+            || self.settings.custom_panel != before.custom_panel
+            || self.settings.frame_dark != before.frame_dark
+            || self.settings.frame_light != before.frame_light
+            || self.settings.widget_style != before.widget_style
             || self.settings.ui_font_size != before.ui_font_size
         {
+            self.settings.dark_interface = theme::is_dark(
+                &self.settings.ui_theme,
+                &theme::CustomColors {
+                    accent: self.settings.custom_accent.clone(),
+                    background: self.settings.custom_background.clone(),
+                    panel: self.settings.custom_panel.clone(),
+                },
+            );
             self.apply_theme(ui.ctx());
+        }
+    }
+
+    /// Theme, frame style and widget style of the interface; each change
+    /// shows at once.
+    fn look_section(&mut self, ui: &mut egui::Ui) {
+        let hex_button = |ui: &mut egui::Ui, text: &mut String| {
+            let mut c = crate::tabcolor::parse(text).unwrap_or(egui::Color32::GRAY);
+            if ui.color_edit_button_srgba(&mut c).changed() {
+                *text = crate::tabcolor::hex(c);
+            }
+        };
+        ui.add_space(8.0);
+        ui.strong(crate::lang::tr("Interface theme"));
+        egui::Grid::new("look theme")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(crate::lang::tr("Theme"));
+                let name = theme::THEMES
+                    .iter()
+                    .find(|(k, _)| *k == self.settings.ui_theme)
+                    .map_or("Dark", |(_, n)| *n);
+                egui::ComboBox::from_id_salt("ui theme")
+                    .width(200.0)
+                    .selected_text(crate::lang::tr(name))
+                    .show_ui(ui, |ui| {
+                        for (key, name) in theme::THEMES {
+                            ui.selectable_value(
+                                &mut self.settings.ui_theme,
+                                (*key).to_string(),
+                                crate::lang::tr(name),
+                            );
+                        }
+                    });
+                ui.end_row();
+                if self.settings.ui_theme == "custom" {
+                    ui.label(crate::lang::tr("Accent color"));
+                    hex_button(ui, &mut self.settings.custom_accent);
+                    ui.end_row();
+                    ui.label(crate::lang::tr("Background color"));
+                    hex_button(ui, &mut self.settings.custom_background);
+                    ui.end_row();
+                    ui.label(crate::lang::tr("Panel color"));
+                    hex_button(ui, &mut self.settings.custom_panel);
+                    ui.end_row();
+                }
+                ui.label(crate::lang::tr("Widget style"));
+                ui.horizontal(|ui| {
+                    for (key, name) in theme::WIDGET_STYLES {
+                        ui.radio_value(
+                            &mut self.settings.widget_style,
+                            (*key).to_string(),
+                            crate::lang::tr(name),
+                        );
+                    }
+                });
+                ui.end_row();
+            });
+        ui.add_space(8.0);
+        let dark = theme::is_dark(
+            &self.settings.ui_theme,
+            &theme::CustomColors {
+                accent: self.settings.custom_accent.clone(),
+                background: self.settings.custom_background.clone(),
+                panel: self.settings.custom_panel.clone(),
+            },
+        );
+        ui.strong(if dark {
+            crate::lang::tr("Frame style (dark themes)")
+        } else {
+            crate::lang::tr("Frame style (light themes)")
+        });
+        let look = if dark {
+            &mut self.settings.frame_dark
+        } else {
+            &mut self.settings.frame_light
+        };
+        egui::Grid::new("look frame")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(crate::lang::tr("Style"));
+                egui::ComboBox::from_id_salt("frame style")
+                    .width(260.0)
+                    .selected_text(format!(
+                        "{}. {}",
+                        look.style,
+                        crate::lang::tr(
+                            theme::FRAME_STYLES[usize::from(look.style.clamp(1, 5)) - 1]
+                        )
+                    ))
+                    .show_ui(ui, |ui| {
+                        for (i, name) in theme::FRAME_STYLES.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut look.style,
+                                i as u8 + 1,
+                                format!("{}. {}", i + 1, crate::lang::tr(name)),
+                            );
+                        }
+                    });
+                ui.end_row();
+                ui.label(crate::lang::tr("Thickness"));
+                ui.add(egui::Slider::new(&mut look.thickness, 0.0..=4.0).step_by(0.5));
+                ui.end_row();
+                ui.label(crate::lang::tr("Corner radius"));
+                ui.add(egui::Slider::new(&mut look.radius, 0.0..=24.0).step_by(1.0));
+                ui.end_row();
+                ui.label(crate::lang::tr("Color"));
+                ui.horizontal(|ui| {
+                    let mut auto = look.color.is_empty();
+                    if ui
+                        .radio_value(&mut auto, true, crate::lang::tr("Automatic"))
+                        .clicked()
+                    {
+                        look.color.clear();
+                    }
+                    if ui
+                        .radio_value(&mut auto, false, crate::lang::tr("Custom"))
+                        .clicked()
+                        && look.color.is_empty()
+                    {
+                        look.color = "#3daee9".into();
+                    }
+                    if !look.color.is_empty() {
+                        hex_button(ui, &mut look.color);
+                    }
+                });
+                ui.end_row();
+            });
+        // A preview of the frame, on a card like the ones of the SFTP window.
+        ui.add_space(6.0);
+        let skin_fill = ui.visuals().window_fill;
+        for active in [true, false] {
+            theme::card(
+                ui,
+                Some(egui::Color32::from_rgb(0x3d, 0xae, 0xe9)),
+                skin_fill,
+                active,
+                egui::Margin::symmetric(10, 6),
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(if active {
+                        crate::lang::tr("Active panel")
+                    } else {
+                        crate::lang::tr("Other panel")
+                    });
+                },
+            );
+            ui.add_space(4.0);
         }
     }
 
