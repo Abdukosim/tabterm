@@ -5,54 +5,52 @@ Sessions are kept in a folder tree on the left, connections open in tabs.
 
 ![tabterm: session manager on the left, htop in a tab](docs/screenshot.png)
 
-**Status: early version (0.6.x).**
+**Status: early version (0.6.39).**
 
 ## About
 
-PuTTY has no tabs, and the author wanted a tabbed session manager with a
-SecureCRT-like look for his own daily work. He built tabterm for himself, in
-the hope that it is useful to others too. The code was written by Claude
+The author wanted a tabbed SSH client with a session manager for his own daily
+work, so he built tabterm for himself, in the hope that it is useful to others
+too. The code was written by Claude
 (Anthropic's AI assistant) under his direction and testing. Contributions and
 bug reports are welcome.
 
 ## Features
 
-- Session Manager with nested groups, a choice of group icons and a filter
-- Ctrl/Shift+click to select several sessions, drag them onto a group, or
-  right-click for "Group Selected"
-- Two pane SFTP window
-- Passwords saved in a KeePass database, entered automatically
-- Session Manager can be pinned (default) or folded to the left edge
-- *Options > Global Options*: one window with a category tree on the left (like
-  PuTTY) for paths, master password, KeePass, export/import, appearance,
-  SSH options, proxies and updates
-- Proxies: HTTP (CONNECT), SOCKS 5 and SOCKS 4/4a, chosen per session
-- Hosts in KeePass can be tagged; type an IP or name in "Enter host" and the
-  tagged hosts are suggested in a drop-down list
-- The master password can also open the KeePass database
+- **Tabs** with connection status, reconnect, Quick Connect, and a tab bar at the
+  top, bottom, left or right
+- **Session Manager** with nested groups (folders), group icons, a filter, and
+  multi-select (Ctrl/Shift+click, drag onto a group, or "Group Selected"); it
+  sits on the left or the right and can be folded to a thin strip
+- **Session colors**: a theme, a background and a tab color for each session
+  or Session Manager group, so two servers are never mistaken for each other
+- **SFTP** window with separate client (this computer) and server panels,
+  disk selection, transfers panel, overwrite question, pause, skip and resume
+- **KeePass**: passwords saved in a KeePass database and entered automatically;
+  hosts can be tagged and suggested in "Enter host"; TOTP codes
+- **Master password** that encrypts the sessions file, and a lock for the window
+- **Icon styles**: Lines (default), Tango and Glossy, in three sizes, with your
+  own icons possible; modern rounded menus with section headers
+- **Split panes** in one tab (tmux-like keys), local terminal, serial ports and
+  plugins (for example Telnet)
+- **Proxies** (HTTP CONNECT, SOCKS 5, SOCKS 4/4a), jump hosts and gateways,
+  chosen per session
+- **Old servers**: optional legacy algorithms (old key exchange, CBC/3DES
+  ciphers, ssh-rsa/ssh-dss) for all sessions or per session, and an
+  "Extra SSH options" box
+- **Logs**: a text log per session and an `audit.log` of what happened in
+  tabterm itself
+- Monospace font and size, color schemes (Desert, Dark, Light, Solarized,
+  Dracula, Nord, Monokai, Green on Black), your own themes, English and Uzbek
 - Export and import of sessions, groups, proxies and settings (optionally
-  encrypted)
-- A notice in the window when a new version has been released
-- *Options > SSH > Options*: connect to old SSH servers (old key exchange,
-  CBC/3DES ciphers, ssh-rsa/ssh-dss) for all sessions, or per session
-- Monospace font and size, colour schemes (Desert, Dark, Light, Solarized,
-  Dracula, Nord, Green on Black)
-- Optional master password that encrypts the sessions file
-- Tabs with connection status, reconnect, Quick Connect
+  encrypted); import of saved PuTTY sessions and of `~/.ssh/config`
+- Select to copy; right-click opens a menu (Copy, Paste, split, Rename Tab,
+  Set Color, Session Settings, Reconnect, Connection Log); middle click and
+  Shift+Insert paste; confirmation for multi-line pastes
+- Anti-idle (optional, per session) and keep-alive probes (default every 30 s)
+  with automatic reconnect of SSH tabs whose connection was lost
 - Uses the system OpenSSH client, so `~/.ssh/config`, agents, jump hosts and
   host key checking work as usual
-- Imports saved PuTTY sessions (host, port, user, OpenSSH key path)
-- Select to copy; right-click opens a menu (Copy, Paste, split, Rename Tab,
-  Session Settings, Reconnect, Connection Log); middle click and Shift+Insert
-  paste; confirmation for multi-line pastes (Options > Scrolling: right click
-  can paste instead)
-- Optional legacy algorithms per session for old network devices, and an
-  "Extra SSH options" box (`Name=Value` lines) for odd servers
-- Two-factor codes (TOTP) from the KeePass entry, for gateways and for SSH
-  servers that ask for a verification code
-- Anti-idle (optional, per session): sends a character when the line is quiet
-- Keep-alive probes (default every 30 s) and automatic reconnect of SSH tabs
-  whose connection was lost (Options > Connection > SSH2 Options)
 - No telemetry. The only network request of tabterm itself is the optional
   check for a new version (see below). Passwords are kept only in your KeePass
   database.
@@ -81,17 +79,21 @@ On Debian or Ubuntu the window system libraries are needed at run time
 | Shift+Insert | Paste |
 | Shift+PageUp / PageDown | Scroll back |
 
-Right-click a tab for Close Tab, Close Other Tabs, Close Tabs to the Right,
-Close All Tabs, New Tab (same session) and Reconnect. Several tabs of one
+Right-click a tab for Set Color, Close Tab, Close Other Tabs, Close Tabs to the
+Right, Close All Tabs, New Tab (same session) and Reconnect. Several tabs of one
 session are numbered: `server 1`, `server 2`, `server 3`. When the tabs do not
 fit, use the mouse wheel, the `<` `>` buttons or the list button on the left.
+Drag a tab to move it to another place in the tab bar.
 
 
 ## SFTP
 
-Menus (Local, Mark, Files, Commands, Remote), sortable Name / Size / Changed /
-Rights columns, right-click menu, and drag and drop between the panes or from
-the desktop.
+This computer (client, blue) and the server (amber) are two separate panels.
+The disk of this computer is a drop-down that shows the free room of each disk,
+with Home, Desktop, Downloads and Documents. There are menus (Go to, Access,
+Sort by, Transfer, Open, Change), sortable Name / Size / Changed / Rights
+columns, a right-click menu with a header (name, size, rights), and drag and
+drop between the panels or from the desktop.
 
 | Keys | Action |
 |---|---|
@@ -129,7 +131,8 @@ and errors, with **History** for the log.
 
 A file that is already there is shown on both sides with its size and date
 (the newer one marked): **Overwrite**, **Skip** or **Cancel**, and "the same
-answer for the other files".
+answer for the other files". When the file on the other side is shorter than
+the one you send or fetch, the question also offers **Resume**.
 
 Transfers resume: a download is written to `name.part` and an upload to
 `name.part` on the server, and the part takes the place of the file only when
@@ -248,25 +251,25 @@ Plugins add protocols such as Telnet or your own tool by starting a program in a
 
 ## Icons and font size
 
+Options > Window > Icons > **Icon style** chooses Lines (default), Tango or Glossy for menus and the toolbar; **Icon size** is Small, Medium or Large, and single icons can be replaced in a table (with "Reset all"). Menus have a colored badge behind each icon and Close / Exit / Delete entries turn red; a long session or file name in a menu header ends in `…`.
+
 Groups in the Session Manager have a coloured icon: choose the symbol and the colour in the group's "Name and Icon" dialog. You can also use your own pictures: Options > Global > Icons imports PNG or SVG files (up to 1 MB each), one file or a whole folder, by path or by dropping them on the window. Imported icons are copied to an `icons` folder beside the sessions file.
 
 Options > Terminal > Appearance has two sliders: "Interface text" (menus, toolbar, dialogs) and "Session list text".
 
-## Tab colors
+## Session colors
 
-So that two servers are never mistaken for each other, each session can have its own colors. Right-click a tab (or the terminal, or a session or group in the Session Manager) and choose **Set Color…**:
+So that two servers are never mistaken for each other, each session can have its own colors. Right-click a tab (or the terminal, or a session or group in the Session Manager) and choose **Set Color**: a ready color (Green, Red, Orange, Blue, Purple, Teal), **Custom…** or **No Color**. In Session Properties > Appearance the colors are set in full:
 
 - **Theme**: the terminal color scheme for this session.
 - **Background**: a background color of its own, over the theme's.
 - **Tab color**: the color of the tab. Without one, the tab takes the background color, or the background of the chosen theme.
 
-Colors are saved with the session, so its tabs open in them every time. They can also be set in Session Properties > Colors. A group (Session Manager) can have colors too: its sessions take them unless they have their own, and subgroups take them from their parent.
-
-Drag a tab to move it to another place in the tab bar.
+The color of a session also frames its terminal and fills the status chip at the bottom. Colors are saved with the session, so its tabs open in them every time. A Session Manager group can have colors too: its sessions take them unless they have their own, and subgroups take them from their parent.
 
 ### Where the tabs and the Session Manager are
 
-The tab bar can be at the **top** (the default), the **bottom**, or at the **left** or **right** side, where the tabs are shown as a list (drag its edge to make it wider). The Session Manager can be on the left or the right side. Choose them in View > Tab Bar Position and View > Session Manager Side, in the tab menu, or in Options > Window > Tabs and panels. The choice is saved.
+The tab bar can be at the **top** (the default), the **bottom**, or at the **left** or **right** side, where the tabs are shown as a list (drag its edge to make it wider). The Session Manager can be on the left or the right side; the thin handle on its edge folds it to a narrow strip and opens it again. Choose them in View > Tab Bar Position and View > Session Manager Side, in the tab menu, or in Options > Window > Tabs and panels. The choice is saved. Options > Window > Tabs and panels also has a **Tab size** slider.
 
 ## Lock
 
@@ -287,18 +290,11 @@ pick the file.
 
 ## Import from ~/.ssh/config
 
-File > "Import from ~/.ssh/config" adds the plain `Host` entries (HostName, User, Port, IdentityFile, ProxyJump, ForwardX11) to the group "ssh config". Patterns such as `Host *` are skipped, and hosts already present are not added twice.
+File > "Import from ~/.ssh/config" adds the plain `Host` entries (HostName, User, Port, IdentityFile, ProxyJump) to the group "ssh config". Patterns such as `Host *` are skipped, and hosts already present are not added twice.
 
 ## Snippets
 
 Options > Global > Snippets keeps commands you type often. The "Snippets" menu types the chosen one into the active terminal (with Enter, if you set so). A name like `Linux/Disk usage` puts the snippet in a submenu. Snippets are saved as plain text and are part of the exported settings, so do not put passwords in them.
-
-## X11 forwarding
-
-Tick "Forward X11" in the session settings to run graphical programs of the
-server on this screen (`ssh -X`; "Trusted forwarding" is `ssh -Y`). Linux needs
-nothing more. On Windows start an X server first (VcXsrv or X410); tabterm uses
-`localhost:0.0` as the display when `DISPLAY` is not set. SFTP never forwards.
 
 ## Session logs
 
@@ -341,27 +337,31 @@ usually accepted by Windows Smart App Control, unlike a downloaded unsigned
 one. The GitHub workflow in `.github/workflows/build.yml` builds with MSVC on
 every push and attaches the zip to releases for tags like `v0.4.0`.
 
-### 0.6.16 notes
+## More options
 
-- Plain paste (Options > Scrolling): pasted text is typed as is, with no highlight, so one Enter runs it. It applies to Shift+Insert, the right-click menu and middle click.
-- Options > Appearance: "Import font…" copies a font file (.ttf, .otf, .ttc) into the `fonts` folder next to the sessions file; it is used for terminals only.
+- Plain paste (Options > Scrolling): pasted text is typed as is, with no highlight, so one Enter runs it. Pasting several lines can pause between the lines. Dragging a selection past the top or bottom edge scrolls on. The default scrollback is 10000 lines.
+- Options > Appearance: "Import font…" copies a font file (.ttf, .otf, .ttc) into the `fonts` folder next to the sessions file; it is used for terminals only. **Opacity** (20-100 %) makes the terminal background see-through (needs a compositor; Windows has one).
 - 2FA key import: with "2FA" ticked in a session or a server, paste the key (base32 or an `otpauth://totp/…` link). The kind, such as "TOTP, SHA-1, 6 digits, 30 s", and the current code are shown; the key is saved in the KeePass entry as `TimeOtp-Secret-Base32` (+ length, period, algorithm).
-
-### 0.6.18 notes
-
-- Options > Icons: Browse button; import PNG, SVG, ICO, a ZIP of them, or the icons inside a program or library (`shell32.dll`, `imageres.dll`, an `.exe`; you pick one, or import all). Everything is stored as PNG or SVG in the `icons` folder next to the sessions file.
-- The terminal right-click menu can show an icon for each item (Options > Icons).
-- The session dialog is wider, scrolls, and lists its check boxes in two columns.
-
-### 0.6.20 notes
-
 - A host key question ("Are you sure you want to continue connecting") has buttons: Yes (trust and save), No, Cancel. Options > SSH shows where `known_hosts` is.
-- Pasting several lines: Options > Scrolling can pause between the lines. Dragging a selection past the top or bottom edge scrolls on. The default scrollback is 10000 lines.
-- Windows: an installer (`tabterm-<version>-windows-x64-setup.exe`) is built next to the zip; signing is prepared (docs/SIGNING.md).
+- Options > Icons: import PNG, SVG, ICO, a ZIP of them, or the icons inside a program or library (`shell32.dll`, `imageres.dll`, an `.exe`).
+- The Options tree folds and unfolds. Your own color themes are files (see docs/THEMES.md); more languages too (see docs/LANGUAGES.md).
+- Options > SSH: "Default login", "Terminal type (TERM)" (also per host in Session Properties) and "Quick Connect history" (last 50 `user@host:port`, no passwords). Every Quick Connect target is also saved in the **History** group (host, port and user only); this can be switched off.
+- Options > Keyboard: Backspace as Ctrl-H or 127, Home/End in rxvt style, function keys as Xterm R6, VT400, Linux, VT100+ or SCO, also per host. Shortcuts can be changed.
+- Windows: optional tray icon (left click shows or hides the window; menu: Show tabterm, Lock, Quit). Options > Appearance > System tray has "Minimize to tray" and "Close button hides to tray" (both off by default).
+- Toolbar buttons light up under the pointer.
 
-### 0.6.19 notes
+### Session Properties
 
-- Options > Appearance > Opacity: the terminal background can be made see-through (20-100 %), so the desktop shows behind the terminal text. Menus and panels stay solid. It needs a compositor; Windows has one.
+Session Properties has the tabs **General** (name, host, user, KeePass password, key file), **Appearance** (theme, background and tab color), **SFTP** and **Advanced** (SSH protocol version, jump host, gateway, proxy, TERM type, keyboard, extra SSH options). The SFTP tab has "Server system" (Linux: RHEL, Oracle, Ubuntu, Debian, SUSE, Arch, Alpine; Unix: FreeBSD, OpenBSD, NetBSD, Solaris, AIX, or a custom path), which tells where `sftp-server` is, and "Open SFTP": Normal (sudo is offered when access is denied), With sudo (the sudo password is asked when the window opens) or Without sudo.
+
+### SFTP editor and sudo
+
+- Options > Files (SFTP) sets an editor program (for example Notepad++). Double-click or F4 downloads the file to a private temporary folder, starts the program and uploads the file again every time you save it. "Open with…" and "Edit in built-in editor" are in the right-click menu.
+- When the server answers "Permission denied", tabterm asks for the sudo password, reconnects with the file server started through `sudo -A` and repeats the refused action. Remote > Use sudo… does the same by hand; Remote > Stop using sudo ends it. The password goes to the server on the first input line (never on a command line) and stays in memory only. Options > Files (SFTP) > "sftp-server (sudo)" sets the path of the server program on the remote machine (empty: tabterm tries the usual places).
+
+### Audit log
+
+Options > Logging writes one line for each start and exit, screen lock and unlock, KeePass lock and unlock, master password change, connection and disconnection, file transfer or change in SFTP (also with sudo), session added, changed or deleted, and settings export or import, to `audit.log` next to the settings file. Its size is shown in the options, with Open folder and Clear. When it reaches the largest size (default 10 MB) it continues in a new file and keeps one older file. Passwords and keys are never written.
 
 ## Code signing policy
 
@@ -371,118 +371,3 @@ Windows releases are signed with a certificate provided by the
 repository from a `v*` tag are signed. tabterm does not send data anywhere except
 the connections you start and an optional check of the GitHub releases page for
 a newer version.
-
-### 0.6.21 notes
-
-- SFTP: the progress bar shows speed and time left; a small log under it keeps what happened.
-- SFTP: Options > Files (SFTP) sets an editor program (for example Notepad++). Double-click or F4 downloads the file to a private temporary folder, starts the program and uploads the file again every time you save it. "Open with…" and "Edit in built-in editor" are in the right-click menu.
-
-### 0.6.22 notes
-
-- SFTP sudo: when the server answers "Permission denied", tabterm asks for the sudo password, reconnects with the file server started through `sudo -A` and repeats the refused action. Remote > Use sudo… does the same by hand; Remote > Stop using sudo ends it. The password goes to the server on the first input line (never on a command line) and stays in memory only.
-- Options > Files (SFTP) > "sftp-server (sudo)": the path of the server program on the remote machine (empty: tabterm tries the usual places).
-
-### 0.6.23 notes
-
-- Options tree: groups fold and unfold; only the group of the open page starts open.
-- Monokai color scheme; your own themes as files (see docs/THEMES.md).
-- Languages: English and Uzbek built in, more as files (see docs/LANGUAGES.md). Most menus, buttons and labels are translated; long dialogs may still be English.
-- The terminal right-click menu has built-in icons (an icon chosen in Options > Icons still wins).
-- Export / Import has Browse buttons.
-- The interface text slider applies the size when you let go (it no longer jitters at small sizes).
-- Session properties: "Server system" (RHEL, Oracle Linux, Ubuntu, Debian, FreeBSD, OpenBSD or a custom path) tells where sftp-server is, for SFTP sudo.
-
-### 0.6.24 notes
-
-- Session properties have their own SFTP section: "Server system" (Linux: RHEL, Oracle, Ubuntu, Debian, SUSE, Arch, Alpine; Unix: FreeBSD, OpenBSD, NetBSD, Solaris, AIX, or a custom path) and "Open SFTP": Normal (sudo is offered when access is denied), With sudo (the sudo password is asked when the window opens), Without sudo (never offered by itself).
-
-### 0.6.25 notes
-
-- New application icon (a tab strip with a `>_` prompt): in the exe, the window, the taskbar and the installer.
-- Windows: optional tray icon (left click shows or hides the window; menu: Show tabterm, Lock, Quit). Options > Appearance > System tray: "Minimize to tray" and "Close button hides to tray" (both off by default). The tray code was written without a Windows machine to test on, so please report problems.
-
-### 0.6.26 notes
-
-- Toolbar buttons light up under the pointer.
-- Options > SSH: "Default login" (user name for sessions and Quick Connect targets that have none), "Terminal type (TERM)" (xterm-256color, xterm, vt100, linux, ... or your own; shown in the status bar) and "Quick Connect history" (last 50 `user@host:port`, no passwords; Quick Connect shows them: click to fill, double-click to connect, x to remove).
-- Options > Keyboard: Backspace as Ctrl-H or 127, Home/End in rxvt style, function keys as Xterm R6, VT400, Linux, VT100+ or SCO. Defaults are unchanged.
-
-### 0.6.27 notes
-
-- Fixed: the "Open download page" link of the update notice (and other links) now opens the browser.
-- Session Properties has three tabs: General (name, host, user, KeePass password right under the user, key file, options in one column), SFTP, and Advanced (SSH protocol version, jump host, gateway, proxy, TERM type, keyboard, extra SSH options).
-- TERM type, Backspace, Home/End and function keys can be set for each host ("Default (global)" uses Options). Old sessions are not changed.
-
-### 0.6.28 notes
-
-- Quick Connect: every target you connect to is also saved as a session in the **History** group, named by its host or IP (host, port and user only, never passwords). Options > SSH > Quick Connect history can switch this off.
-- Audit log (Options > Logging): one line for each start and exit, screen lock and unlock, KeePass lock and unlock, master password change, connection and disconnection, file transfer or change in SFTP (also with sudo), session added, changed or deleted, and settings export or import. File `audit.log` next to the settings file; its size is shown in the options, with Open folder and Clear. When it reaches the largest size (default 10 MB) it continues in a new file and keeps one older file. Passwords and keys are never written.
-
-### 0.6.29 notes
-
-- Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
-
-### 0.6.39 notes
-
-- Menus: softer, rounder (12 px) with a colored badge behind each icon, no line on top; the hover is a rounded pill with a thin outline; Close / Exit / Delete entries are red. A long session or file name in a menu header ends in `…` and the menu keeps its width.
-- Right-click on a tab or the terminal: **Set Color** is a submenu (Green, Red, Orange, Blue, Purple, Teal, Custom…, No Color). The color of a session now also frames its terminal and fills the status chip at the bottom.
-- Session Properties: the Colors page is called **Appearance** and sits second.
-- SFTP: this computer (client, blue) and the server (amber) are separate cards; the disk of this computer is a drop-down with free room for each disk and Home, Desktop, Downloads, Documents.
-- SFTP: when a file on the other side is shorter than the one you send or fetch, the question offers **Resume**: it goes on from where the copy stopped (if the end does not match, it starts again).
-
-### 0.6.38 notes
-
-- Tab groups are gone (the group label, Add Tab to New Group, grouping by Session Manager group and their settings; old settings keys are ignored). Each session keeps its own tab color.
-- New menu style everywhere: rounded menus with a blue-to-teal line on top, section headers (New, Import, Panels, Panes, Font, Session, Close, Layout…), a rounded hover with a bar on its left, shortcuts as keycaps, switches instead of ticks, round marks in Tab Bar Position and Session Manager Side, Exit / Close All Tabs / Delete / Disconnect red on hover, and a header in right-click menus with the tab's color, name and user@host (or the file's name, size and rights). View > Font is one row: Smaller | 14 pt | Larger. The open menu's title is a blue pill.
-- SFTP: the same style in its menus (Go to, Access, Sort by as one row Name | Size | Date; Transfer, Open, Change), a tool bar with Upload | Download as one pair, and the F-key bar as keycaps, with F3 View and F4 Edit.
-- SFTP Transfers panel, Pause, Skip, a clearer overwrite question, and resuming of cut off uploads and downloads (see *Transfers and resuming*).
-- Cancelling a transfer no longer closes the SFTP connection.
-
-### 0.6.37 notes
-
-- **Add Tab to New Group** puts only the tabs you pick into the new group. "Group Tabs" is gone from the tab menu; grouping by Session Manager group is now only a choice in Options > Window > Tabs and panels, off by default. Earlier settings are not read, so it starts off again and nothing is grouped on its own.
-- Options > Window > Tabs and panels > **Tabs**: a **Tab size** slider (70 to 180 %) that grows or shrinks the tabs, the group label and the text in them; **Tab color** (tabs with no color of their own and in no group) and **Group color** (new groups) are defaults for all tabs, off by default.
-- Tabs outside a group keep the color of their session; the group label and the line under it show only for groups you made.
-
-### 0.6.36 notes
-
-- Done in a new group keeps the group open (before, it folded it). An open group shows "▼ Name", a folded one "▶ Name (n)"; the label text sits in the middle of the block, also in the side list.
-- Tab groups are made only when you make one (tab menu > Add Tab to New Group). Opening a tab no longer creates a group by itself.
-- "Group Tabs" (tab menu, Options > Window > Tabs and panels) is an explicit choice, off by default. Settings files from earlier versions that had it on are not read as on: turn it on again if you want tabs grouped by their Session Manager group.
-
-### 0.6.35 notes
-
-- Tab groups look like tabs: the label of a group is a block as tall as a tab, in the group's color, right before the group's tabs; the tabs of an open group take the group's color and a thin line in that color runs under them. A folded group is just the block, e.g. "▶ Test (3)". Click the block to fold or unfold.
-- Group color: besides the ready colors there is **Custom** (a color picker and a `#rrggbb` field), in the group's dialog and in the right-click menu of its label.
-- The ▼ list of tabs only has Close All Tabs and Session Manager Side; Tab Bar Position and New Tab Group stay in the tab menu (and View).
-- In the Session Manager a session whose tab is in a tab group shows the group's color as a thin bar beside its row (display only: the session's own saved color is not changed).
-
-### 0.6.34 notes
-
-- New tab group: tab menu > Add Tab to New Group (or ▼ list > New Tab Group) creates "Group 1" at once; then click the tabs that belong in it (a tick marks them, click again to take one out). **Done** or Enter finishes: the group stays open, its tabs in the group color with a thin line under them. Click the label to fold it into "▶ Group 1 (3)" and again to open it.
-- A folded group hides all its tabs; the tabs of an open group stand together in one frame of the group's color.
-- The Session Manager is softer: taller rows, a status dot (filled while connected), the host on the right, colored group headings with a count, and a filter and two buttons of one style.
-- The Session Manager is hidden and shown with a thin handle on its edge (click to fold it to a narrow strip, click the strip to open it again). The old pin and close buttons are gone.
-
-### 0.6.33 notes
-
-- Tab groups: right-click a tab > Add Tab to New Group. Each group has a name and a color, shown as a label in the tab bar; click the label to fold or unfold it, right-click it to rename, recolor, ungroup or close the group. Tabs are dragged into a group, out of it, and to any place in the tab bar.
-- Group Tabs now makes such tab groups from the Session Manager groups.
-- The tab bar can be at the top, bottom, left or right (a list of tabs at the sides), and the Session Manager on the left or right side: View menu, tab menu, or Options > Window > Tabs and panels.
-
-### 0.6.32 notes
-
-- Glossy icons are complete: every entry of the top menus, the toolbar, the tab menu, the terminal menu, the Session Manager menus (session and group) and the file window menus has its own glossy picture, also the toolbar lock button.
-- The session menu (Connect, Open SFTP, Properties, Duplicate, Group Selected, Move to, Delete), the group menu and the tab menu now have icons in every style.
-- Icons are larger. Options > Window > Icons > "Icon size": Small, **Medium** (the default: 18 in menus, 24 in the toolbar) or Large.
-- View > Session Manager, Pin Session Manager, Group Tabs and Show Hidden Files are menu entries with an icon and a tick when on.
-
-### 0.6.31 notes
-
-- Tab colors: Set Color… in the tab menu, the terminal menu and the Session Manager gives a session (or a whole group) its own theme, background and tab color. Session Properties has a new Colors page. Colors are saved and come back each time the session opens.
-- Group Tabs (tab menu): tabs are shown under the group of their session, with the group's color; a group can be folded.
-
-### 0.6.30 notes
-
-- Icons in the top menus (File, View, Options, Snippets, Help), in the toolbar and in the right-click menu. Options > Window > Icons > "Icon style": **Lines** (the old look, the default), **Tango** (the Tango icon library, public domain, see `assets/tango/README.txt`) or **Glossy** (drawn for tabterm; entries without a glossy picture use the line icon).
-- The same page lists every entry with a preview and a drop-down to pick your own imported icon for it ("Style default" goes back to the style); "Reset all to the style" clears them.
