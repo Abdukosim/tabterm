@@ -2150,18 +2150,21 @@ impl SftpView {
         let tint = side_color(side);
         let active = self.active == side;
         let v = ui.visuals().clone();
-        egui::Frame::new()
-            .fill(tint.gamma_multiply(if v.dark_mode { 0.06 } else { 0.05 }))
-            .stroke(egui::Stroke::new(
-                if active { 2.0 } else { 1.0 },
-                tint.gamma_multiply(if active { 0.95 } else { 0.45 }),
-            ))
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(8, 6))
-            .show(ui, |ui| {
+        let fill = ui
+            .visuals()
+            .window_fill
+            .lerp_to_gamma(tint, if v.dark_mode { 0.06 } else { 0.05 });
+        crate::theme::card(
+            ui,
+            Some(tint),
+            fill,
+            active,
+            egui::Margin::symmetric(8, 6),
+            |ui| {
                 ui.set_width(ui.available_width());
                 self.show_pane_inner(ui, side, out);
-            });
+            },
+        );
     }
 
     fn show_pane_inner(&mut self, ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>) {

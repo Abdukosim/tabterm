@@ -556,16 +556,44 @@ impl App {
     }
 
     pub fn apply_theme(&self, ctx: &egui::Context) {
-        ctx.set_theme(if self.settings.dark_interface {
+        let s = &self.settings;
+        let custom = theme::CustomColors {
+            accent: s.custom_accent.clone(),
+            background: s.custom_background.clone(),
+            panel: s.custom_panel.clone(),
+        };
+        let p = theme::palette(&s.ui_theme, &custom);
+        ctx.set_theme(if p.dark {
             egui::ThemePreference::Dark
         } else {
             egui::ThemePreference::Light
         });
-        let size = self.settings.ui_font_size.clamp(8.0, 32.0);
+        let size = s.ui_font_size.clamp(8.0, 32.0);
+        let widget = theme::Widget::from_key(&s.widget_style);
         ctx.all_styles_mut(|style| {
-            let dark = style.visuals.dark_mode;
-            theme::style_interface(style, dark, size);
+            // Both the dark and the light style get the colours of the theme.
+            style.visuals = if p.dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
+            theme::style_interface(style, &p, size, widget);
         });
+        let look = if p.dark { &s.frame_dark } else { &s.frame_light };
+        theme::set_skin(
+            ctx,
+            theme::Skin {
+                dark: p.dark,
+                accent: p.accent,
+                line: p.line,
+                panel: p.panel,
+                frame_style: look.style.clamp(1, 5),
+                thickness: look.thickness.clamp(0.0, 4.0),
+                radius: look.radius.clamp(0.0, 24.0),
+                frame_color: crate::tabcolor::parse(&look.color),
+                widget,
+            },
+        );
     }
 
     /// The fonts the user imported.
@@ -3510,12 +3538,7 @@ impl App {
         }
         // The colour of the session frames its terminal.
         if shell && let Some(color) = crate::tabcolor::tab_color(&style) {
-            ui.painter().rect_stroke(
-                ui.max_rect().shrink(1.0),
-                egui::CornerRadius::same(6),
-                egui::Stroke::new(2.0, color),
-                egui::StrokeKind::Inside,
-            );
+            theme::paint_terminal_frame(ui, ui.max_rect(), color);
         }
         // A cut connection: a banner at the bottom of the terminal says so.
         let lost = matches!(&tab.content, Content::Shell { terminal: Ok(t), .. }

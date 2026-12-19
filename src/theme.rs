@@ -265,24 +265,152 @@ fn tint(color: Color32, alpha: u8) -> Color32 {
 }
 
 /// Colours of the interface (not of the terminal).
-struct Palette {
-    panel: Color32,
-    window: Color32,
-    sunken: Color32,
-    faint: Color32,
-    text: Color32,
-    weak_text: Color32,
-    line: Color32,
-    button: Color32,
-    button_hover: Color32,
-    accent: Color32,
+#[derive(Clone)]
+pub struct Palette {
+    pub dark: bool,
+    pub panel: Color32,
+    pub window: Color32,
+    pub sunken: Color32,
+    pub faint: Color32,
+    pub text: Color32,
+    pub weak_text: Color32,
+    pub line: Color32,
+    pub button: Color32,
+    pub button_hover: Color32,
+    pub accent: Color32,
 }
 
-fn palette(dark: bool) -> Palette {
-    // Colours of the KDE Breeze themes, so tabterm sits well on a Qt desktop.
-    let c = |r, g, b| Color32::from_rgb(r, g, b);
-    if dark {
-        Palette {
+/// The interface themes of Options: key and name.
+pub const THEMES: &[(&str, &str)] = &[
+    ("dark", "Dark"),
+    ("light_clean", "Light Clean"),
+    ("light_soft", "Light Soft"),
+    ("midnight", "Midnight"),
+    ("nord", "Nord / Slate"),
+    ("custom", "Custom"),
+];
+
+/// The user's own colours for the Custom theme.
+#[derive(Clone, Default)]
+pub struct CustomColors {
+    pub accent: String,
+    pub background: String,
+    pub panel: String,
+}
+
+fn rgb3(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+fn parse_hex(text: &str) -> Option<Color32> {
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+fn luminance(c: Color32) -> f32 {
+    0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())
+}
+
+/// Whether the theme has a dark background.
+pub fn is_dark(theme: &str, custom: &CustomColors) -> bool {
+    palette(theme, custom).dark
+}
+
+pub fn palette(theme: &str, custom: &CustomColors) -> Palette {
+    let c = rgb3;
+    match theme {
+        "light_clean" => Palette {
+            dark: false,
+            panel: c(0xe9, 0xeb, 0xee),
+            window: c(0xf1, 0xf3, 0xf5),
+            sunken: c(0xf4, 0xf5, 0xf7),
+            faint: c(0xe0, 0xe3, 0xe8),
+            text: c(0x22, 0x26, 0x2b),
+            weak_text: c(0x66, 0x6e, 0x78),
+            line: c(0xc3, 0xc8, 0xce),
+            button: c(0xf2, 0xf3, 0xf5),
+            button_hover: c(0xdf, 0xec, 0xf8),
+            accent: c(0x2f, 0x8f, 0xd8),
+        },
+        "light_soft" => Palette {
+            dark: false,
+            panel: c(0xec, 0xe9, 0xe4),
+            window: c(0xf3, 0xf0, 0xeb),
+            sunken: c(0xf5, 0xf3, 0xef),
+            faint: c(0xe3, 0xdf, 0xd8),
+            text: c(0x2b, 0x28, 0x24),
+            weak_text: c(0x7a, 0x74, 0x6b),
+            line: c(0xcd, 0xc7, 0xbe),
+            button: c(0xf4, 0xf1, 0xec),
+            button_hover: c(0xec, 0xe3, 0xd4),
+            accent: c(0xd1, 0x7a, 0x3a),
+        },
+        "midnight" => Palette {
+            dark: true,
+            panel: c(0x0b, 0x0e, 0x14),
+            window: c(0x10, 0x14, 0x1c),
+            sunken: c(0x07, 0x09, 0x0e),
+            faint: c(0x0d, 0x11, 0x18),
+            text: c(0xe8, 0xec, 0xf4),
+            weak_text: c(0x7f, 0x8a, 0xa0),
+            line: c(0x23, 0x2a, 0x3a),
+            button: c(0x16, 0x1c, 0x28),
+            button_hover: c(0x1f, 0x27, 0x38),
+            accent: c(0x21, 0xd4, 0xfd),
+        },
+        "nord" => Palette {
+            dark: true,
+            panel: c(0x2e, 0x34, 0x40),
+            window: c(0x3b, 0x42, 0x52),
+            sunken: c(0x28, 0x2d, 0x37),
+            faint: c(0x32, 0x39, 0x46),
+            text: c(0xd8, 0xde, 0xe9),
+            weak_text: c(0x8d, 0x97, 0xaa),
+            line: c(0x43, 0x4c, 0x5e),
+            button: c(0x3b, 0x42, 0x52),
+            button_hover: c(0x43, 0x4c, 0x5e),
+            accent: c(0x88, 0xc0, 0xd0),
+        },
+        "custom" => {
+            let accent = parse_hex(&custom.accent).unwrap_or(c(0x3d, 0xae, 0xe9));
+            let back = parse_hex(&custom.background).unwrap_or(c(0x20, 0x26, 0x38));
+            let panel = parse_hex(&custom.panel).unwrap_or(back);
+            let dark = luminance(back) < 128.0;
+            let up = |x: Color32, t: f32| {
+                x.lerp_to_gamma(if dark { Color32::WHITE } else { Color32::BLACK }, t)
+            };
+            Palette {
+                dark,
+                panel,
+                window: back,
+                sunken: panel.lerp_to_gamma(
+                    if dark { Color32::BLACK } else { Color32::WHITE },
+                    0.35,
+                ),
+                faint: up(panel, 0.04),
+                text: if dark {
+                    c(0xe6, 0xe9, 0xf0)
+                } else {
+                    c(0x23, 0x26, 0x29)
+                },
+                weak_text: if dark {
+                    c(0x8f, 0x99, 0xad)
+                } else {
+                    c(0x6b, 0x73, 0x7b)
+                },
+                line: up(panel, 0.14),
+                button: up(back, 0.06),
+                button_hover: up(back, 0.12),
+                accent,
+            }
+        }
+        // "dark" and anything unknown.
+        _ => Palette {
+            dark: true,
             panel: c(0x1b, 0x20, 0x30),
             window: c(0x20, 0x26, 0x38),
             sunken: c(0x14, 0x18, 0x24),
@@ -293,27 +421,257 @@ fn palette(dark: bool) -> Palette {
             button: c(0x2a, 0x31, 0x46),
             button_hover: c(0x35, 0x3e, 0x58),
             accent: c(0x3d, 0xae, 0xe9),
-        }
-    } else {
-        Palette {
-            panel: c(0xef, 0xf0, 0xf1),
-            window: c(0xef, 0xf0, 0xf1),
-            sunken: c(0xfc, 0xfc, 0xfc),
-            faint: c(0xe5, 0xe7, 0xe9),
-            text: c(0x23, 0x26, 0x29),
-            weak_text: c(0x6b, 0x73, 0x7b),
-            line: c(0xbc, 0xc0, 0xc4),
-            button: c(0xf4, 0xf5, 0xf6),
-            button_hover: c(0xe3, 0xf1, 0xfa),
-            accent: c(0x3d, 0xae, 0xe9),
+        },
+    }
+}
+
+/// How the cards and frames look. Chosen in Options, read anywhere through
+/// [`skin`].
+#[derive(Clone)]
+pub struct Skin {
+    pub dark: bool,
+    pub accent: Color32,
+    pub line: Color32,
+    pub panel: Color32,
+    /// 1..=5, see [`FRAME_STYLES`].
+    pub frame_style: u8,
+    pub thickness: f32,
+    pub radius: f32,
+    /// `None`: the colour follows the session or the theme.
+    pub frame_color: Option<Color32>,
+    pub widget: Widget,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Widget {
+    Flat,
+    Soft,
+    Curve,
+}
+
+impl Widget {
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "soft" => Widget::Soft,
+            "curve" => Widget::Curve,
+            _ => Widget::Flat,
         }
     }
 }
 
+pub const WIDGET_STYLES: &[(&str, &str)] = &[("flat", "Flat"), ("soft", "Soft"), ("curve", "Curve")];
+
+pub const FRAME_STYLES: &[&str] = &[
+    "Thin soft line",
+    "Card with shadow, no line",
+    "Two layers",
+    "Accent line on top",
+    "Active panel in the session color",
+];
+
+impl Default for Skin {
+    fn default() -> Self {
+        let p = palette("dark", &CustomColors::default());
+        Skin {
+            dark: true,
+            accent: p.accent,
+            line: p.line,
+            panel: p.panel,
+            frame_style: 1,
+            thickness: 1.0,
+            radius: 10.0,
+            frame_color: None,
+            widget: Widget::Flat,
+        }
+    }
+}
+
+fn skin_id() -> egui::Id {
+    egui::Id::new("tabterm skin")
+}
+
+pub fn set_skin(ctx: &egui::Context, skin: Skin) {
+    ctx.data_mut(|d| d.insert_temp(skin_id(), skin));
+}
+
+pub fn skin(ctx: &egui::Context) -> Skin {
+    ctx.data(|d| d.get_temp::<Skin>(skin_id())).unwrap_or_default()
+}
+
+/// A card for a pane or a panel. `tint` is the colour of the session or side
+/// (the frame colour of Options wins over it); `fill` is the background.
+pub fn card<R>(
+    ui: &mut egui::Ui,
+    tint: Option<Color32>,
+    fill: Color32,
+    active: bool,
+    margin: egui::Margin,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    use egui::{CornerRadius, Frame, Shadow, Stroke};
+    let skin = skin(ui.ctx());
+    let color = skin.frame_color.or(tint).unwrap_or(skin.line);
+    let accent = skin.frame_color.or(tint).unwrap_or(skin.accent);
+    let radius = CornerRadius::same(skin.radius.round().clamp(0.0, 30.0) as u8);
+    let t = skin.thickness.max(0.0);
+    let soft = |c: Color32, k: f32| c.gamma_multiply(k);
+    match skin.frame_style {
+        2 => Frame::new()
+            .fill(fill)
+            .corner_radius(radius)
+            .inner_margin(margin)
+            .shadow(Shadow {
+                offset: [0, 2],
+                blur: 10,
+                spread: 0,
+                color: Color32::from_black_alpha(if skin.dark { 140 } else { 55 }),
+            })
+            .show(ui, add),
+        3 => {
+            let r = Frame::new()
+                .fill(skin.panel.lerp_to_gamma(color, 0.1))
+                .stroke(Stroke::new(t, soft(color, if active { 0.9 } else { 0.5 })))
+                .corner_radius(radius)
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    Frame::new()
+                        .fill(fill)
+                        .stroke(Stroke::new(t, soft(color, 0.3)))
+                        .corner_radius(CornerRadius::same(
+                            skin.radius.round().clamp(0.0, 30.0).max(3.0) as u8 - 2,
+                        ))
+                        .inner_margin(margin)
+                        .show(ui, add)
+                        .inner
+                });
+            egui::InnerResponse::new(r.inner, r.response)
+        }
+        4 => {
+            let r = Frame::new()
+                .fill(fill)
+                .stroke(Stroke::new(t, soft(color, if active { 0.9 } else { 0.45 })))
+                .corner_radius(radius)
+                .inner_margin(margin)
+                .show(ui, add);
+            let rect = r.response.rect;
+            let w = (t * 2.0).max(2.0);
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    rect.left_top() + egui::vec2(radius.nw as f32 * 0.6, 0.0),
+                    egui::pos2(rect.right() - radius.ne as f32 * 0.6, rect.top() + w),
+                ),
+                CornerRadius::same(1),
+                accent,
+            );
+            r
+        }
+        5 => Frame::new()
+            .fill(fill)
+            .stroke(if active {
+                Stroke::new((t * 1.6).max(1.0), accent)
+            } else {
+                Stroke::new(t, soft(skin.line, 0.8))
+            })
+            .corner_radius(radius)
+            .inner_margin(margin)
+            .show(ui, add),
+        // 1, and anything unknown.
+        _ => Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(
+                if active { t * 1.5 } else { t },
+                soft(color, if active { 0.95 } else { 0.45 }),
+            ))
+            .corner_radius(radius)
+            .inner_margin(margin)
+            .show(ui, add),
+    }
+}
+
+/// The frame around a terminal in the colour of its session.
+pub fn paint_terminal_frame(ui: &egui::Ui, rect: egui::Rect, session: Color32) {
+    use egui::{CornerRadius, Stroke, StrokeKind};
+    let skin = skin(ui.ctx());
+    let color = skin.frame_color.unwrap_or(session);
+    let radius = CornerRadius::same(skin.radius.round().clamp(0.0, 30.0) as u8);
+    let t = skin.thickness.max(0.5);
+    let rect = rect.shrink(1.0);
+    let painter = ui.painter();
+    match skin.frame_style {
+        2 => {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(t, color.gamma_multiply(0.25)),
+                StrokeKind::Inside,
+            );
+        }
+        3 => {
+            painter.rect_stroke(rect, radius, Stroke::new(t, color), StrokeKind::Inside);
+            painter.rect_stroke(
+                rect.shrink(t + 2.0),
+                CornerRadius::same(radius.nw.saturating_sub(2)),
+                Stroke::new(t, color.gamma_multiply(0.35)),
+                StrokeKind::Inside,
+            );
+        }
+        4 => {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(t, color.gamma_multiply(0.5)),
+                StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    rect.left_top() + egui::vec2(8.0, 0.0),
+                    egui::pos2(rect.right() - 8.0, rect.top() + (t * 2.0).max(2.0)),
+                ),
+                CornerRadius::same(1),
+                color,
+            );
+        }
+        _ => {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(if skin.frame_style == 5 { t * 1.6 } else { t }, color),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+/// A vertical gradient inside `rect` (top colour to bottom colour).
+pub fn gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: u8,
+    top: Color32,
+    bottom: Color32,
+) {
+    use egui::epaint::{Mesh, Vertex};
+    // Rounded corners: fill the rounded rect with the middle colour, then
+    // lay the gradient over its straight middle part.
+    let mid = top.lerp_to_gamma(bottom, 0.5);
+    painter.rect_filled(rect, egui::CornerRadius::same(radius), mid);
+    let inset = f32::from(radius) * 0.5;
+    let r = rect.shrink2(egui::vec2(inset.min(rect.width() / 2.0), 0.5));
+    let mut mesh = Mesh::default();
+    let uv = egui::epaint::WHITE_UV;
+    let (a, b) = (top.lerp_to_gamma(bottom, 0.0), bottom);
+    mesh.vertices.push(Vertex { pos: r.left_top(), uv, color: a });
+    mesh.vertices.push(Vertex { pos: r.right_top(), uv, color: a });
+    mesh.vertices.push(Vertex { pos: r.right_bottom(), uv, color: b });
+    mesh.vertices.push(Vertex { pos: r.left_bottom(), uv, color: b });
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// The look of tabterm: rounded, soft colours.
-pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
+pub fn style_interface(style: &mut egui::Style, p: &Palette, size: f32, widget: Widget) {
     use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
-    let p = palette(dark);
+    let dark = p.dark;
 
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
@@ -365,10 +723,14 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
         color: Color32::from_black_alpha(if dark { 110 } else { 40 }),
     };
     v.selection.bg_fill = p.accent;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.stroke = Stroke::new(1.0, if luminance(p.accent) > 150.0 { Color32::BLACK } else { Color32::WHITE });
     v.text_cursor.stroke = Stroke::new(1.5, p.accent);
 
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(match widget {
+        Widget::Flat => 6,
+        Widget::Soft => 8,
+        Widget::Curve => 5,
+    });
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.panel;
     w.noninteractive.weak_bg_fill = p.panel;
@@ -403,6 +765,14 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     }
     // Separators and group frames use the noninteractive stroke; keep them soft.
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    if widget == Widget::Curve {
+        // A little relief: darker edges, a lit hover.
+        let edge = p.line.lerp_to_gamma(Color32::BLACK, if dark { 0.35 } else { 0.18 });
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, edge);
+        v.widgets.open.bg_stroke = Stroke::new(1.0, edge);
+        v.widgets.hovered.weak_bg_fill = p.button_hover.lerp_to_gamma(Color32::WHITE, 0.06);
+        style.spacing.scroll.bar_width = 12.0;
+    }
     v.override_text_color = None;
     v.weak_text_color = Some(p.weak_text);
 }

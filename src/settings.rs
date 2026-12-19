@@ -209,6 +209,29 @@ impl Side {
     }
 }
 
+/// How frames look (Options > Window > Frame style).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameLook {
+    /// 1..=5.
+    pub style: u8,
+    pub thickness: f32,
+    pub radius: f32,
+    /// `#rrggbb`, empty: automatic.
+    pub color: String,
+}
+
+impl Default for FrameLook {
+    fn default() -> Self {
+        Self {
+            style: 1,
+            thickness: 1.0,
+            radius: 10.0,
+            color: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -229,6 +252,18 @@ pub struct Settings {
     /// Windows: closing the window hides it in the tray instead of quitting.
     pub tray_close: bool,
     pub dark_interface: bool,
+    /// Interface theme: `dark`, `light_clean`, `light_soft`, `midnight`,
+    /// `nord` or `custom`. Empty (old settings): taken from `dark_interface`.
+    pub ui_theme: String,
+    /// Colours of the Custom theme (`#rrggbb`).
+    pub custom_accent: String,
+    pub custom_background: String,
+    pub custom_panel: String,
+    /// Frames of cards and terminals, one set for dark and one for light themes.
+    pub frame_dark: FrameLook,
+    pub frame_light: FrameLook,
+    /// `flat`, `soft` or `curve`.
+    pub widget_style: String,
     /// Path of the KeePass database with the passwords, empty for none.
     pub keepass_database: String,
     pub keepass_key_file: String,
@@ -329,6 +364,13 @@ impl Default for Settings {
             tray_minimize: false,
             tray_close: false,
             dark_interface: false,
+            ui_theme: String::new(),
+            custom_accent: "#3daee9".into(),
+            custom_background: "#20263a".into(),
+            custom_panel: "#1b2030".into(),
+            frame_dark: FrameLook::default(),
+            frame_light: FrameLook::default(),
+            widget_style: "flat".into(),
             keepass_database: String::new(),
             keepass_key_file: String::new(),
             sidebar_pinned: true,
@@ -390,6 +432,13 @@ impl Settings {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         settings.font_size = settings.font_size.clamp(8.0, 32.0);
+        if settings.ui_theme.is_empty() {
+            settings.ui_theme = if settings.dark_interface {
+                "dark".into()
+            } else {
+                "light_clean".into()
+            };
+        }
         settings
     }
 
