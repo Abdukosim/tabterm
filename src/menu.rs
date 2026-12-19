@@ -1076,3 +1076,31 @@ pub fn title(ui: &mut Ui, text: impl Into<String>) {
     });
     ui.add_space(2.0);
 }
+
+/// A small rounded chip with a coloured dot: `● Connected`.
+pub fn chip(ui: &mut Ui, color: Color32, text: &str) -> Response {
+    chip_detail(ui, color, text, "")
+}
+
+/// A chip with a second, weaker text after the state: `● Connected  admin@host`.
+pub fn chip_detail(ui: &mut Ui, color: Color32, text: &str, detail: &str) -> Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(if ui.visuals().dark_mode { 0.16 } else { 0.14 }))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(11))
+        .inner_margin(egui::Margin::symmetric(9, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, color);
+                ui.label(egui::RichText::new(text).strong());
+                if !detail.is_empty() {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(detail).weak()).truncate(),
+                    );
+                }
+            });
+        })
+        .response
+}

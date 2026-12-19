@@ -162,7 +162,84 @@ fn local_session() -> Session {
     }
 }
 
+/// Where a connection stands, for the status chips.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Connecting,
+    Connected,
+    /// Ended with an error.
+    Aborted,
+    Disconnected,
+    Reconnecting,
+}
+
+impl Phase {
+    pub fn color(self) -> Color32 {
+        match self {
+            Phase::Connected => GREEN,
+            Phase::Connecting => Color32::from_rgb(0xa0, 0x7c, 0xf0),
+            Phase::Aborted => RED,
+            Phase::Disconnected => Color32::from_rgb(0x8b, 0x94, 0x9e),
+            Phase::Reconnecting => Color32::from_rgb(0xe6, 0xaa, 0x28),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Connected => "Connected",
+            Phase::Connecting => "Connecting",
+            Phase::Aborted => "Aborted",
+            Phase::Disconnected => "Disconnected",
+            Phase::Reconnecting => "Reconnecting",
+        }
+    }
+
+    /// Reconnect makes sense.
+    pub fn can_reconnect(self) -> bool {
+        matches!(self, Phase::Aborted | Phase::Disconnected)
+    }
+}
+
+fn terminal_phase(terminal: &Result<Terminal, String>, ssh: bool) -> Phase {
+    match terminal {
+        Err(_) => Phase::Aborted,
+        Ok(t) => match t.exit_code() {
+            Some(0) => Phase::Disconnected,
+            Some(_) => Phase::Aborted,
+            None if t.ended_by_server() => Phase::Disconnected,
+            None => {
+                // Nothing printed yet by a running ssh: it is still connecting.
+                let term = t.screen();
+                let c = term.grid().cursor.point;
+                if ssh
+                    && t.age() < std::time::Duration::from_secs(30)
+                    && c.line.0 == 0
+                    && c.column.0 == 0
+                {
+                    Phase::Connecting
+                } else {
+                    Phase::Connected
+                }
+            }
+        },
+    }
+}
+
 impl Tab {
+    pub fn phase(&self) -> Phase {
+        if self.retry_at.is_some() {
+            return Phase::Reconnecting;
+        }
+        let ssh = self.session.is_ssh();
+        match &self.content {
+            Content::Shell { terminal, .. } => terminal_phase(terminal, ssh),
+            Content::Split(p) => p
+                .focused()
+                .map_or(Phase::Aborted, |p| terminal_phase(&p.terminal, ssh)),
+            Content::Files(files) => files.phase(),
+        }
+    }
+
     /// Closing it would interrupt something.
     pub fn is_running(&self) -> bool {
         match &self.content {
@@ -226,6 +303,22 @@ impl Tab {
                 }
             }
         }
+    }
+}
+
+/// The text of the status bar: the phase of an SSH connection, else the usual status.
+fn status_text(tab: &Tab) -> String {
+    if tab.session.is_ssh() && !matches!(tab.content, Content::Files(_)) {
+        let phase = tab.phase();
+        let text = crate::lang::tr(phase.label());
+        match (phase, tab.status().1) {
+            (Phase::Aborted, s) if s.contains("exit code") => {
+                format!("{text} ({})", s.split('(').nth(1).unwrap_or("").trim_end_matches(')'))
+            }
+            _ => text,
+        }
+    } else {
+        tab.status().1
     }
 }
 
@@ -2298,6 +2391,39 @@ impl App {
             }
             ui.add_space(8.0);
             self.host_box(ui, actions);
+            // The state of the connection of this tab, top right.
+            if let Some(tab) = self.tabs.get(self.active)
+                && !matches!(tab.content, Content::Files(_))
+                && !tab.session.is_local()
+            {
+                let phase = tab.phase();
+                let host = if tab.session.is_serial() {
+                    tab.session.serial_port.clone()
+                } else {
+                    format!("{}@{}", tab.session.user, tab.session.host)
+                        .trim_start_matches('@')
+                        .to_string()
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::menu::tool_button(
+                        ui,
+                        "Reconnect",
+                        &crate::lang::tr("Reconnect"),
+                        phase.can_reconnect(),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        actions.push(Action::Reconnect);
+                    }
+                    crate::menu::chip_detail(
+                        ui,
+                        phase.color(),
+                        &crate::lang::tr(phase.label()),
+                        &host,
+                    );
+                });
+            }
         });
     }
 
@@ -3192,14 +3318,14 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(8, 1))
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(tab.status().1)
+                                egui::RichText::new(status_text(tab))
                                     .color(crate::tabcolor::text_on(color))
                                     .strong(),
                             );
                         });
                 }
                 None => {
-                    ui.label(tab.status().1);
+                    crate::menu::chip(ui, tab.phase().color(), &status_text(tab));
                 }
             }
             ui.separator();
@@ -3532,6 +3658,7 @@ impl App {
                     Some(ViewEvent::Terminal) => {
                         actions.push(Action::Connect(vec![tab.session.clone()]));
                     }
+                    Some(ViewEvent::Reconnect) => actions.push(Action::Reconnect),
                     Some(ViewEvent::Sudo { password, retry }) => {
                         actions.push(Action::SftpSudo(password, retry));
                     }
