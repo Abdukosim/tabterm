@@ -387,10 +387,8 @@ pub fn palette(theme: &str, custom: &CustomColors) -> Palette {
                 dark,
                 panel,
                 window: back,
-                sunken: panel.lerp_to_gamma(
-                    if dark { Color32::BLACK } else { Color32::WHITE },
-                    0.35,
-                ),
+                sunken: panel
+                    .lerp_to_gamma(if dark { Color32::BLACK } else { Color32::WHITE }, 0.35),
                 faint: up(panel, 0.04),
                 text: if dark {
                     c(0xe6, 0xe9, 0xf0)
@@ -459,7 +457,8 @@ impl Widget {
     }
 }
 
-pub const WIDGET_STYLES: &[(&str, &str)] = &[("flat", "Flat"), ("soft", "Soft"), ("curve", "Curve")];
+pub const WIDGET_STYLES: &[(&str, &str)] =
+    &[("flat", "Flat"), ("soft", "Soft"), ("curve", "Curve")];
 
 pub const FRAME_STYLES: &[&str] = &[
     "Thin soft line",
@@ -487,7 +486,7 @@ impl Default for Skin {
 }
 
 fn skin_id() -> egui::Id {
-    egui::Id::new("tabterm skin")
+    egui::Id::NULL
 }
 
 pub fn set_skin(ctx: &egui::Context, skin: Skin) {
@@ -495,7 +494,8 @@ pub fn set_skin(ctx: &egui::Context, skin: Skin) {
 }
 
 pub fn skin(ctx: &egui::Context) -> Skin {
-    ctx.data(|d| d.get_temp::<Skin>(skin_id())).unwrap_or_default()
+    ctx.data(|d| d.get_temp::<Skin>(skin_id()))
+        .unwrap_or_default()
 }
 
 /// A card for a pane or a panel. `tint` is the colour of the session or side
@@ -650,7 +650,11 @@ pub fn sheen(ui: &egui::Ui, rect: egui::Rect, radius: f32) {
     if skin.widget == Widget::Flat || rect.height() < 6.0 {
         return;
     }
-    let k = if skin.widget == Widget::Curve { 1.0 } else { 0.5 };
+    let k = if skin.widget == Widget::Curve {
+        1.0
+    } else {
+        0.5
+    };
     let top = if skin.dark { 34.0 } else { 120.0 } * k;
     let inset = (radius * 0.6).min(rect.width() / 2.0);
     let r = egui::Rect::from_min_max(
@@ -674,8 +678,14 @@ pub fn sheen(ui: &egui::Ui, rect: egui::Rect, radius: f32) {
     if skin.widget == Widget::Curve {
         let y = rect.bottom() - 1.5;
         ui.painter().line_segment(
-            [egui::pos2(rect.left() + inset, y), egui::pos2(rect.right() - inset, y)],
-            egui::Stroke::new(1.0, Color32::from_black_alpha(if skin.dark { 70 } else { 38 })),
+            [
+                egui::pos2(rect.left() + inset, y),
+                egui::pos2(rect.right() - inset, y),
+            ],
+            egui::Stroke::new(
+                1.0,
+                Color32::from_black_alpha(if skin.dark { 70 } else { 38 }),
+            ),
         );
     }
 }
@@ -735,7 +745,14 @@ pub fn style_interface(style: &mut egui::Style, p: &Palette, size: f32, widget: 
         color: Color32::from_black_alpha(if dark { 110 } else { 40 }),
     };
     v.selection.bg_fill = p.accent;
-    v.selection.stroke = Stroke::new(1.0, if luminance(p.accent) > 150.0 { Color32::BLACK } else { Color32::WHITE });
+    v.selection.stroke = Stroke::new(
+        1.0,
+        if luminance(p.accent) > 150.0 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        },
+    );
     v.text_cursor.stroke = Stroke::new(1.5, p.accent);
 
     let radius = CornerRadius::same(match widget {
@@ -779,7 +796,9 @@ pub fn style_interface(style: &mut egui::Style, p: &Palette, size: f32, widget: 
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     if widget == Widget::Curve {
         // A little relief: darker edges, a lit hover.
-        let edge = p.line.lerp_to_gamma(Color32::BLACK, if dark { 0.35 } else { 0.18 });
+        let edge = p
+            .line
+            .lerp_to_gamma(Color32::BLACK, if dark { 0.35 } else { 0.18 });
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, edge);
         v.widgets.open.bg_stroke = Stroke::new(1.0, edge);
         v.widgets.hovered.weak_bg_fill = p.button_hover.lerp_to_gamma(Color32::WHITE, 0.06);
@@ -809,5 +828,30 @@ mod tests {
                 .is_err()
         );
         assert!(parse("name = \"\"\nbackground = \"#000\"").is_err());
+    }
+
+    #[test]
+    fn light_themes_are_never_pure_white() {
+        for name in ["light_clean", "light_soft"] {
+            let p = palette(name, &CustomColors::default());
+            assert!(!p.dark);
+            for c in [p.panel, p.window, p.sunken, p.faint, p.button] {
+                assert_ne!(c, Color32::WHITE, "{name}");
+                assert!(c.r() < 0xfa || c.g() < 0xfa || c.b() < 0xfa, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_theme_follows_its_background() {
+        let mut custom = CustomColors {
+            accent: "#ff8800".into(),
+            background: "#f0f0f0".into(),
+            panel: "#e8e8e8".into(),
+        };
+        assert!(!is_dark("custom", &custom));
+        custom.background = "#101820".into();
+        assert!(is_dark("custom", &custom));
+        assert!(is_dark("midnight", &custom));
     }
 }

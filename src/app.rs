@@ -313,7 +313,10 @@ fn status_text(tab: &Tab) -> String {
         let text = crate::lang::tr(phase.label());
         match (phase, tab.status().1) {
             (Phase::Aborted, s) if s.contains("exit code") => {
-                format!("{text} ({})", s.split('(').nth(1).unwrap_or("").trim_end_matches(')'))
+                format!(
+                    "{text} ({})",
+                    s.split('(').nth(1).unwrap_or("").trim_end_matches(')')
+                )
             }
             _ => text,
         }
@@ -672,7 +675,11 @@ impl App {
             };
             theme::style_interface(style, &p, size, widget);
         });
-        let look = if p.dark { &s.frame_dark } else { &s.frame_light };
+        let look = if p.dark {
+            &s.frame_dark
+        } else {
+            &s.frame_light
+        };
         theme::set_skin(
             ctx,
             theme::Skin {
@@ -2772,16 +2779,13 @@ impl App {
                         for (i, label) in labels.iter().enumerate() {
                             let color = this.tabs.get(i).map_or(GREEN, |t| t.phase().color());
                             let row = ui.horizontal(|ui| {
-                                let (dot, _) = ui
-                                    .allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
+                                let (dot, _) =
+                                    ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
                                 ui.painter().circle_filled(dot.center(), 4.0, color);
                                 ui.add(
-                                    egui::Button::selectable(
-                                        i == this.active,
-                                        shorten(label, 34),
-                                    )
-                                    .frame_when_inactive(false)
-                                    .min_size(egui::vec2(ui.available_width(), 0.0)),
+                                    egui::Button::selectable(i == this.active, shorten(label, 34))
+                                        .frame_when_inactive(false)
+                                        .min_size(egui::vec2(ui.available_width(), 0.0)),
                                 )
                                 .on_hover_text(label)
                             });
@@ -3728,7 +3732,8 @@ impl App {
                                 cancel = crate::menu::tool_button(ui, "", "Cancel", true, false)
                                     .clicked();
                             });
-                        });
+                        },
+                    );
                 });
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
@@ -3780,7 +3785,8 @@ impl App {
                                         .clicked();
                                 }
                             });
-                        });
+                        },
+                    );
                 });
             if now {
                 tab.retry_at = Some(std::time::Instant::now());

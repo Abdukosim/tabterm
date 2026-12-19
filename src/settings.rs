@@ -446,3 +446,22 @@ impl Settings {
         crate::config::write_atomic(path, &serde_json::to_string_pretty(self)?)
     }
 }
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_settings_file_gets_a_theme_from_the_dark_flag() {
+        let dir = std::env::temp_dir().join(format!("tabterm-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"dark_interface": true}"#).unwrap();
+        assert_eq!(Settings::load(&path).ui_theme, "dark");
+        std::fs::write(&path, r#"{"dark_interface": false}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.ui_theme, "light_clean");
+        assert_eq!(s.frame_light.style, 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

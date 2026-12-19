@@ -761,7 +761,11 @@ impl SftpView {
     pub fn phase(&self) -> crate::app::Phase {
         use crate::app::Phase;
         if self.connection.is_none() {
-            if self.failed { Phase::Aborted } else { Phase::Disconnected }
+            if self.failed {
+                Phase::Aborted
+            } else {
+                Phase::Disconnected
+            }
         } else if self.is_connected() {
             Phase::Connected
         } else {

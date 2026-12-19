@@ -422,6 +422,15 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.42 notes
+
+- **Themes** (Options > Window): Dark, Light Clean, Light Soft, Midnight, Nord / Slate and Custom (your accent, background and panel colors). A change shows at once. Light themes never use pure white.
+- **Frame style**: five styles (thin soft line, card with shadow, two layers, accent line on top, active panel in the session color), thickness and corner radius sliders, automatic or custom color; remembered separately for dark and light themes. It applies to the SFTP cards, banners and the colored frame of a session terminal.
+- **Widget style**: Flat, Soft or Curve (gradient sheen on buttons and tabs, relief edges).
+- **Soft 3D** icon style (Options > Icons > Icon style): the full set of menu, toolbar and SFTP icons in a soft, lit look.
+- Connection state is shown clearly: a colored chip (Connected, Connecting, Aborted, Disconnected, Reconnecting) with a Reconnect button at the top right of the main toolbar and of the SFTP toolbar, and in the status bar. The tab list (▼) shortens long names, has a status dot per tab and shows the full name as a tooltip.
+- Session Properties tabs are rounded pills; connection banners are full-width cards.
+
 ### 0.6.41 notes
 
 - A running SSH tab that has not printed anything yet shows a **Connecting… N s** banner with Cancel.
