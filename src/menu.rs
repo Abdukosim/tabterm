@@ -980,3 +980,91 @@ mod tests {
         assert!(split_keys("").is_empty());
     }
 }
+
+/// A check box in the look of the menus: a rounded box that fills with the
+/// accent colour and shows a tick.
+pub fn check(ui: &mut Ui, value: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    let text: egui::WidgetText = text.into();
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let size = 18.0;
+    let gap = if galley.text().is_empty() { 0.0 } else { 8.0 };
+    let width = size + gap + galley.size().x;
+    let height = size.max(galley.size().y) + 4.0;
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    let visuals = ui.visuals();
+    let boxr = Rect::from_min_size(
+        pos2(rect.left(), rect.center().y - size / 2.0),
+        vec2(size, size),
+    );
+    let hot = response.hovered() && enabled;
+    let (fill, stroke) = if *value {
+        (ACCENT, ACCENT)
+    } else if hot {
+        (visuals.widgets.hovered.weak_bg_fill, ACCENT)
+    } else {
+        (
+            visuals.extreme_bg_color,
+            visuals.widgets.noninteractive.bg_stroke.color,
+        )
+    };
+    let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
+    let painter = ui.painter();
+    painter.rect(
+        boxr,
+        CornerRadius::same(5),
+        fade(fill),
+        Stroke::new(1.0, fade(stroke)),
+        egui::StrokeKind::Inside,
+    );
+    if *value {
+        let c = boxr.center();
+        painter.line_segment(
+            [pos2(c.x - 4.0, c.y + 0.5), pos2(c.x - 1.0, c.y + 3.5)],
+            Stroke::new(2.0, fade(Color32::WHITE)),
+        );
+        painter.line_segment(
+            [pos2(c.x - 1.0, c.y + 3.5), pos2(c.x + 4.5, c.y - 3.5)],
+            Stroke::new(2.0, fade(Color32::WHITE)),
+        );
+    }
+    let color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    painter.galley(
+        pos2(boxr.right() + gap, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    response
+}
+
+/// The title of a group of settings in a dialog: small capitals with a bar
+/// of the accent colour before it.
+pub fn title(ui: &mut Ui, text: impl Into<String>) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let (bar, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
+        ui.painter().rect_filled(bar, CornerRadius::same(2), ACCENT);
+        let size = egui::TextStyle::Body.resolve(ui.style()).size * 0.85;
+        ui.label(
+            egui::RichText::new(text.into().to_uppercase())
+                .size(size)
+                .strong()
+                .extra_letter_spacing(1.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+    });
+    ui.add_space(2.0);
+}

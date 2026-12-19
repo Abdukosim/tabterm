@@ -283,15 +283,15 @@ fn palette(dark: bool) -> Palette {
     let c = |r, g, b| Color32::from_rgb(r, g, b);
     if dark {
         Palette {
-            panel: c(0x31, 0x36, 0x3b),
-            window: c(0x31, 0x36, 0x3b),
-            sunken: c(0x23, 0x26, 0x29),
-            faint: c(0x2a, 0x2e, 0x32),
-            text: c(0xef, 0xf0, 0xf1),
-            weak_text: c(0xa1, 0xa9, 0xb1),
-            line: c(0x4d, 0x54, 0x5b),
-            button: c(0x3b, 0x42, 0x48),
-            button_hover: c(0x44, 0x4b, 0x52),
+            panel: c(0x1b, 0x20, 0x30),
+            window: c(0x20, 0x26, 0x38),
+            sunken: c(0x14, 0x18, 0x24),
+            faint: c(0x1a, 0x1f, 0x2d),
+            text: c(0xe6, 0xe9, 0xf0),
+            weak_text: c(0x8f, 0x99, 0xad),
+            line: c(0x35, 0x3d, 0x54),
+            button: c(0x2a, 0x31, 0x46),
+            button_hover: c(0x35, 0x3e, 0x58),
             accent: c(0x3d, 0xae, 0xe9),
         }
     } else {
@@ -310,7 +310,7 @@ fn palette(dark: bool) -> Palette {
     }
 }
 
-/// The look of tabterm: flat and square like a Qt (KDE Breeze) application.
+/// The look of tabterm: rounded, soft colours.
 pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
     let p = palette(dark);
@@ -350,7 +350,7 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     v.faint_bg_color = p.faint;
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.line);
-    v.window_corner_radius = CornerRadius::same(3);
+    v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(12);
     v.window_shadow = egui::Shadow {
         offset: [0, 2],
@@ -368,7 +368,7 @@ pub fn style_interface(style: &mut egui::Style, dark: bool, size: f32) {
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.text_cursor.stroke = Stroke::new(1.5, p.accent);
 
-    let radius = CornerRadius::same(3);
+    let radius = CornerRadius::same(6);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.panel;
     w.noninteractive.weak_bg_fill = p.panel;

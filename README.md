@@ -422,6 +422,13 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.40 notes
+
+- The new look reaches every window: Session Properties, Options and the dialogs use rounded fields and buttons, a soft bluish dark palette, round check boxes with a tick, and small section titles with an accent bar.
+- A cut SSH connection shows a banner at the bottom of the terminal: Reconnect and Log, or the count of the automatic reconnect with Now and Stop. A colored session also has a band above its terminal with its name and user@host. Tabs are rounder.
+- Quick Connect lists saved sessions and recent connections that fit what you type, above the tagged KeePass hosts.
+- SFTP: the right-click menu of a file offers **Resume Upload / Resume Download (N done)** when the other side has a shorter copy (also a `.part` file). The path box no longer pushes the server card out at a narrow width.
+
 ### 0.6.39 notes
 
 - Menus: softer, rounder (12 px) with a colored badge behind each icon, no line on top; the hover is a rounded pill with a thin outline; Close / Exit / Delete entries are red. A long session or file name in a menu header ends in `…` and the menu keeps its width.
