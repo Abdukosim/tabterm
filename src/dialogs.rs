@@ -281,11 +281,25 @@ let (ssh, serial, local) =
                             &[(0, "General"), (3, "Appearance")]
                         };
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             for (i, name) in pages {
-                                if ui
-                                    .selectable_label(*tab == *i, crate::lang::tr(name))
-                                    .clicked()
-                                {
+                                let on = *tab == *i;
+                                let accent = ui.visuals().selection.bg_fill;
+                                let text = egui::RichText::new(crate::lang::tr(name));
+                                let button = egui::Button::new(if on { text.strong() } else { text })
+                                    .corner_radius(egui::CornerRadius::same(14))
+                                    .min_size(egui::vec2(64.0, 26.0))
+                                    .fill(if on {
+                                        accent.gamma_multiply(0.28)
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .stroke(if on {
+                                        egui::Stroke::new(1.0, accent)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    });
+                                if ui.add(button).clicked() {
                                     *tab = *i;
                                 }
                             }

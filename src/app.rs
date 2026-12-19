@@ -2768,8 +2768,24 @@ impl App {
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {
+                        ui.set_max_width(320.0);
                         for (i, label) in labels.iter().enumerate() {
-                            if ui.selectable_label(i == this.active, label).clicked() {
+                            let color = this.tabs.get(i).map_or(GREEN, |t| t.phase().color());
+                            let row = ui.horizontal(|ui| {
+                                let (dot, _) = ui
+                                    .allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 4.0, color);
+                                ui.add(
+                                    egui::Button::selectable(
+                                        i == this.active,
+                                        shorten(label, 34),
+                                    )
+                                    .frame_when_inactive(false)
+                                    .min_size(egui::vec2(ui.available_width(), 0.0)),
+                                )
+                                .on_hover_text(label)
+                            });
+                            if row.inner.clicked() {
                                 pick = Some(i);
                                 ui.close();
                             }
@@ -3696,12 +3712,16 @@ impl App {
                 .order(egui::Order::Foreground)
                 .fixed_pos(egui::pos2(area.left() + 14.0, area.bottom() - 54.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().window_fill)
-                        .stroke(egui::Stroke::new(1.0, color))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
+                    let fill = ui.visuals().window_fill;
+                    let full = (area.width() - 28.0 - 26.0).max(200.0);
+                    theme::card(
+                        ui,
+                        Some(color),
+                        fill,
+                        true,
+                        egui::Margin::symmetric(12, 8),
+                        |ui| {
+                            ui.set_min_width(full);
                             ui.horizontal(|ui| {
                                 ui.spinner();
                                 ui.label(format!("{}… {secs} s", crate::lang::tr("Connecting")));
@@ -3729,12 +3749,16 @@ impl App {
                 .order(egui::Order::Foreground)
                 .fixed_pos(egui::pos2(area.left() + 14.0, area.bottom() - 54.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().window_fill)
-                        .stroke(egui::Stroke::new(1.0, warn))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
+                    let fill = ui.visuals().window_fill;
+                    let full = (area.width() - 28.0 - 26.0).max(200.0);
+                    theme::card(
+                        ui,
+                        Some(warn),
+                        fill,
+                        true,
+                        egui::Margin::symmetric(12, 8),
+                        |ui| {
+                            ui.set_min_width(full);
                             ui.horizontal(|ui| {
                                 ui.colored_label(warn, "⚠");
                                 if let Some(secs) = waiting {
