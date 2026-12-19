@@ -665,7 +665,18 @@ pub fn header(ui: &mut Ui, mark: Mark, title: &str, detail: &str) {
     let v = ui.visuals().clone();
     // A long name (or `user@host`) ends in `…` and cannot stretch the menu.
     let detail = ellipsize(ui, detail, &small, MAX_WIDTH * 0.42);
-    let title = ellipsize(ui, title, &bold, MAX_WIDTH - 60.0 - 24.0 - 80.0);
+    let detail_width = ui
+        .painter()
+        .layout_no_wrap(detail.clone(), small.clone(), v.weak_text_color())
+        .size()
+        .x;
+    let icon_room = crate::iconset::current(ui).menu_size();
+    let title = ellipsize(
+        ui,
+        title,
+        &bold,
+        MAX_WIDTH + 40.0 - (10.0 + icon_room + 8.0) - 24.0 - 10.0 - detail_width,
+    );
     let title_galley = ui
         .painter()
         .layout_no_wrap(title, bold, v.strong_text_color());

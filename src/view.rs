@@ -163,7 +163,12 @@ fn context_menu(
         ("Split Vertically", Menu::Split(true)),
         ("Close Pane", Menu::ClosePane),
     ] {
-        if item(ui, name, name, true) {
+        let clicked = if menu == Menu::ClosePane {
+            crate::iconset::danger(ui, name, name, true).clicked()
+        } else {
+            item(ui, name, name, true)
+        };
+        if clicked {
             output.menu = Some(menu);
             ui.close();
         }

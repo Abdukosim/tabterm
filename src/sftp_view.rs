@@ -401,7 +401,12 @@ fn drives() -> Vec<Drive> {
                     .iter()
                     .any(|p| root.starts_with(p));
             (d.total_space() > 0 && !hidden).then(|| Drive {
-                name: d.name().to_string_lossy().to_string(),
+                // Only Windows names its disks (`D: Data`); elsewhere the name is a device.
+                name: if cfg!(windows) {
+                    d.name().to_string_lossy().to_string()
+                } else {
+                    String::new()
+                },
                 root,
                 free: d.available_space(),
                 total: d.total_space(),
