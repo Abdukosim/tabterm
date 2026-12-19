@@ -373,6 +373,8 @@ pub enum Action {
     ShowLog(u64),
     /// Asks for the colours of a tab, a session or a group.
     SetColor(ColorTarget),
+    /// A ready colour (or none) for the session of a tab.
+    QuickColor(u64, Option<Color32>),
     /// A dragged tab is put before another one (`None`: at the end).
     MoveTab(u64, Option<u64>),
     /// Moves the tab bar to a side of the window.
@@ -1756,6 +1758,13 @@ impl App {
                     });
                 }
             }
+            Action::QuickColor(id, color) => {
+                if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+                    let mut style = t.session.style.clone();
+                    style.tab = color.map(crate::tabcolor::hex).unwrap_or_default();
+                    self.set_style(&ColorTarget::Tab(id), style);
+                }
+            }
             Action::MoveTab(tab, before) => self.move_tab(tab, before),
             Action::TabBar(side) => {
                 self.settings.tab_bar = side;
@@ -3044,9 +3053,19 @@ impl App {
             actions.push(Action::ShowLog(tab.id));
             ui.close();
         }
-        if crate::iconset::button(ui, "Set Color", "Set Color…", true).clicked() {
-            actions.push(Action::SetColor(ColorTarget::Tab(tab.id)));
-            ui.close();
+        match crate::menu::submenu(ui, "Set Color", &crate::lang::tr("Set Color"), |ui| {
+            crate::menu::color_menu(ui)
+        })
+        .flatten()
+        {
+            Some(crate::menu::ColorChoice::Preset(c)) => {
+                actions.push(Action::QuickColor(tab.id, Some(c)))
+            }
+            Some(crate::menu::ColorChoice::None) => actions.push(Action::QuickColor(tab.id, None)),
+            Some(crate::menu::ColorChoice::Custom) => {
+                actions.push(Action::SetColor(ColorTarget::Tab(tab.id)))
+            }
+            None => {}
         }
         if !tab.session.folder.is_empty()
             && crate::iconset::button(ui, "Set Color", "Set Group Color…", true)
@@ -3076,7 +3095,25 @@ impl App {
                 );
                 return;
             }
-            ui.label(tab.status().1);
+            // The status stands in the colour of the session.
+            match crate::tabcolor::tab_color(&self.store.style_of(&tab.session)) {
+                Some(color) => {
+                    egui::Frame::new()
+                        .fill(color)
+                        .corner_radius(egui::CornerRadius::same(5))
+                        .inner_margin(egui::Margin::symmetric(8, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(tab.status().1)
+                                    .color(crate::tabcolor::text_on(color))
+                                    .strong(),
+                            );
+                        });
+                }
+                None => {
+                    ui.label(tab.status().1);
+                }
+            }
             ui.separator();
             let s = &tab.session;
             let at = if s.user.is_empty() { "" } else { "@" };
@@ -3382,6 +3419,15 @@ impl App {
                 }
             }
         }
+        // The colour of the session frames its terminal.
+        if shell && let Some(color) = crate::tabcolor::tab_color(&style) {
+            ui.painter().rect_stroke(
+                ui.max_rect().shrink(1.0),
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(2.0, color),
+                egui::StrokeKind::Inside,
+            );
+        }
         match menu {
             Some(view::Menu::Split(side)) => actions.push(Action::Pane(PaneCmd::Split(side))),
             Some(view::Menu::ClosePane) => actions.push(Action::Pane(PaneCmd::Close)),
@@ -3395,6 +3441,7 @@ impl App {
             Some(view::Menu::Reconnect) => actions.push(Action::Reconnect),
             Some(view::Menu::Log) => actions.push(Action::ShowLog(id)),
             Some(view::Menu::Color) => actions.push(Action::SetColor(ColorTarget::Tab(id))),
+            Some(view::Menu::QuickColor(c)) => actions.push(Action::QuickColor(id, c)),
             None => {}
         }
     }

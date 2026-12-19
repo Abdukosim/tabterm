@@ -276,9 +276,9 @@ let (ssh, serial, local) =
                         }
                         let tab_now = *tab;
                         let pages: &[(u8, &str)] = if ssh {
-                            &[(0, "General"), (1, "SFTP"), (2, "Advanced"), (3, "Colors")]
+                            &[(0, "General"), (3, "Appearance"), (1, "SFTP"), (2, "Advanced")]
                         } else {
-                            &[(0, "General"), (3, "Colors")]
+                            &[(0, "General"), (3, "Appearance")]
                         };
                         ui.horizontal(|ui| {
                             for (i, name) in pages {

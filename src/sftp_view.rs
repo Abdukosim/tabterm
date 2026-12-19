@@ -238,6 +238,8 @@ enum Prompt {
         upload: bool,
         /// Decided so far: names to skip, and how many are decided.
         skip: Vec<String>,
+        /// Files to go on with from what is there already.
+        resume: Vec<String>,
         decided: usize,
         /// The same answer for the rest.
         all: bool,
@@ -363,6 +365,138 @@ pub struct SftpView {
 /// The time of day, "14:05:09".
 fn chrono_now() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+/// Blue for this computer, amber for the server.
+fn side_color(side: Side) -> egui::Color32 {
+    match side {
+        Side::Local => crate::menu::ACCENT,
+        Side::Remote => egui::Color32::from_rgb(0xe0, 0x9a, 0x2c),
+    }
+}
+
+/// A disk of this computer.
+struct Drive {
+    root: String,
+    name: String,
+    free: u64,
+    total: u64,
+}
+
+fn drives() -> Vec<Drive> {
+    let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else {
+        return Vec::new();
+    };
+    let mut found: Vec<Drive> = disks
+        .iter()
+        .filter_map(|d| {
+            let root = d.mount_point().to_string_lossy().to_string();
+            let fs = d.file_system().to_string_lossy().to_lowercase();
+            let hidden = [
+                "tmpfs", "overlay", "proc", "sysfs", "devtmpfs", "squashfs", "cgroup",
+            ]
+            .iter()
+            .any(|f| fs.contains(f))
+                || ["/proc", "/sys", "/dev", "/run", "/snap", "/boot"]
+                    .iter()
+                    .any(|p| root.starts_with(p));
+            (d.total_space() > 0 && !hidden).then(|| Drive {
+                // Only Windows names its disks (`D: Data`); elsewhere the name is a device.
+                name: if cfg!(windows) {
+                    d.name().to_string_lossy().to_string()
+                } else {
+                    String::new()
+                },
+                root,
+                free: d.available_space(),
+                total: d.total_space(),
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.root.cmp(&b.root));
+    found.dedup_by(|a, b| a.root == b.root);
+    found
+}
+
+/// The disk the path is on, as a button; its menu lists the disks with
+/// their free room, then a few usual folders.
+fn drive_picker(ui: &mut egui::Ui, path: &str, out: &mut Vec<(Side, Command)>) {
+    let disks = drives();
+    let here = disks
+        .iter()
+        .filter(|d| std::path::Path::new(path).starts_with(&d.root))
+        .max_by_key(|d| d.root.len());
+    let label = match here {
+        #[cfg(windows)]
+        Some(d) => format!("{} {}", d.root.trim_end_matches('\\'), d.name),
+        #[cfg(not(windows))]
+        Some(d) => d.root.clone(),
+        None => crate::lang::tr("Disks"),
+    };
+    let label = crate::menu::ellipsize(
+        ui,
+        &label,
+        &egui::TextStyle::Button.resolve(ui.style()),
+        120.0,
+    );
+    ui.menu_button(format!("{label} ▼"), |ui| {
+        crate::menu::section(ui, "This computer");
+        for d in &disks {
+            let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
+            let text = if d.name.is_empty() {
+                d.root.clone()
+            } else {
+                format!("{} {}", d.root.trim_end_matches('\\'), d.name)
+            };
+            let response =
+                crate::menu::Item::new("", format!("{text}   {} free", size_text(d.free)))
+                    .dot(crate::menu::ACCENT)
+                    .show(ui);
+            let bar = egui::Rect::from_min_size(
+                response.rect.left_bottom() + egui::vec2(26.0, -4.0),
+                egui::vec2((response.rect.width() - 36.0).max(10.0), 3.0),
+            );
+            ui.painter()
+                .rect_filled(bar, 2.0, ui.visuals().widgets.inactive.bg_fill);
+            let color = if used > 0.9 {
+                egui::Color32::from_rgb(0xe5, 0x48, 0x4d)
+            } else {
+                egui::Color32::from_rgb(0x2f, 0xb8, 0x7a)
+            };
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    bar.min,
+                    egui::vec2(bar.width() * used.clamp(0.0, 1.0), 3.0),
+                ),
+                2.0,
+                color,
+            );
+            if response.clicked() {
+                out.push((Side::Local, Command::Go(d.root.clone())));
+                ui.close();
+            }
+        }
+        if let Some(dirs) = directories::UserDirs::new() {
+            crate::menu::separator(ui);
+            crate::menu::section(ui, "Quick");
+            let folders = [
+                ("Home Folder", Some(dirs.home_dir().to_path_buf())),
+                ("Desktop", dirs.desktop_dir().map(|p| p.to_path_buf())),
+                ("Downloads", dirs.download_dir().map(|p| p.to_path_buf())),
+                ("Documents", dirs.document_dir().map(|p| p.to_path_buf())),
+            ];
+            for (name, dir) in folders {
+                let Some(dir) = dir else { continue };
+                if crate::menu::Item::new("Open", crate::lang::tr(name))
+                    .show(ui)
+                    .clicked()
+                {
+                    out.push((Side::Local, Command::Go(dir.to_string_lossy().to_string())));
+                    ui.close();
+                }
+            }
+        }
+    });
 }
 
 pub fn size_text(size: u64) -> String {
@@ -695,6 +829,7 @@ impl SftpView {
                 to,
                 overwrite: true,
                 skip: Vec::new(),
+                resume: Vec::new(),
             })
         } else {
             let to = local.parent()?.to_path_buf();
@@ -710,6 +845,7 @@ impl SftpView {
                 to,
                 overwrite: true,
                 skip: Vec::new(),
+                resume: Vec::new(),
             })
         }
     }
@@ -896,6 +1032,7 @@ impl SftpView {
                     to: dir,
                     overwrite: true,
                     skip: Vec::new(),
+                    resume: Vec::new(),
                 });
             }
         }
@@ -1222,6 +1359,7 @@ impl SftpView {
                         request,
                         upload,
                         skip: Vec::new(),
+                        resume: Vec::new(),
                         decided: 0,
                         all: false,
                     });
@@ -1341,6 +1479,7 @@ impl SftpView {
                 to: self.remote_dir.clone(),
                 overwrite: false,
                 skip: Vec::new(),
+                resume: Vec::new(),
             });
         }
     }
@@ -1381,6 +1520,7 @@ impl SftpView {
                         to: self.local_dir.clone(),
                         overwrite: false,
                         skip: Vec::new(),
+                        resume: Vec::new(),
                     });
                 }
             }
@@ -1947,11 +2087,31 @@ impl SftpView {
         event
     }
 
+    /// One side as a card: blue for this computer (the client), amber for
+    /// the server, so that the two are never mixed up.
     fn show_pane(&mut self, ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>) {
+        let tint = side_color(side);
+        let active = self.active == side;
+        let v = ui.visuals().clone();
+        egui::Frame::new()
+            .fill(tint.gamma_multiply(if v.dark_mode { 0.06 } else { 0.05 }))
+            .stroke(egui::Stroke::new(
+                if active { 2.0 } else { 1.0 },
+                tint.gamma_multiply(if active { 0.95 } else { 0.45 }),
+            ))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.show_pane_inner(ui, side, out);
+            });
+    }
+
+    fn show_pane_inner(&mut self, ui: &mut egui::Ui, side: Side, out: &mut Vec<(Side, Command)>) {
         let hidden = self.hidden;
         let ready = self.ready();
         let usable = side == Side::Local || ready;
-        let active = self.active == side;
+        let server = self.audit_host.clone();
         let whole = ui.available_rect_before_wrap();
         let pane = self.pane_mut(side);
 
@@ -1959,12 +2119,25 @@ impl SftpView {
             Side::Local => "This computer",
             Side::Remote => "Server",
         };
-        let mut title = egui::RichText::new(title).strong();
-        if active {
-            title = title.background_color(ui.visuals().selection.bg_fill);
-        }
-        ui.label(title);
+        let tint = side_color(side);
         ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(crate::lang::tr(title).to_uppercase())
+                    .strong()
+                    .small()
+                    .color(tint),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                match side {
+                    Side::Local => ui.weak(crate::lang::tr("client")),
+                    Side::Remote => ui.weak(server),
+                };
+            });
+        });
+        ui.horizontal(|ui| {
+            if side == Side::Local {
+                drive_picker(ui, &pane.path, out);
+            }
             if ui
                 .button("⬆")
                 .on_hover_text(crate::lang::tr("Parent folder"))
@@ -2460,11 +2633,22 @@ impl SftpView {
                 self.send(Request::Delete(paths.clone()));
                 return true;
             }
-            Prompt::Overwrite { request, skip, .. } => {
+            Prompt::Overwrite {
+                request,
+                skip,
+                resume,
+                ..
+            } => {
                 let mut request = request.clone();
                 match &mut request {
-                    Request::Upload { skip: s, .. } | Request::Download { skip: s, .. } => {
+                    Request::Upload {
+                        skip: s, resume: r, ..
+                    }
+                    | Request::Download {
+                        skip: s, resume: r, ..
+                    } => {
                         s.extend(skip.iter().cloned());
+                        r.extend(resume.iter().cloned());
                     }
                     _ => {}
                 }
@@ -2497,6 +2681,7 @@ impl SftpView {
             conflicts,
             upload,
             skip,
+            resume,
             decided,
             all,
             ..
@@ -2512,6 +2697,7 @@ impl SftpView {
         #[derive(PartialEq)]
         enum Answer {
             Overwrite,
+            Resume,
             Skip,
             Cancel,
         }
@@ -2617,6 +2803,25 @@ impl SftpView {
                 if ui.add(overwrite).clicked() {
                     answer = Some(Answer::Overwrite);
                 }
+                // A file on the other side that is shorter than this one may be
+                // a copy that was cut off: go on from where it stopped.
+                let (mine, theirs) = if *upload {
+                    (conflict.local.0, conflict.remote.0)
+                } else {
+                    (conflict.remote.0, conflict.local.0)
+                };
+                if !conflict.folder
+                    && theirs > 0
+                    && theirs < mine
+                    && ui
+                        .button(crate::lang::tr("Resume"))
+                        .on_hover_text(crate::lang::tr(
+                            "Goes on from where the copy stopped; starts again if the end does not match.",
+                        ))
+                        .clicked()
+                {
+                    answer = Some(Answer::Resume);
+                }
                 if ui.button(crate::lang::tr("Skip")).clicked() {
                     answer = Some(Answer::Skip);
                 }
@@ -2640,6 +2845,9 @@ impl SftpView {
                 let upto = if *all { conflicts.len() } else { *decided + 1 };
                 if answer == Answer::Skip {
                     skip.extend(conflicts[*decided..upto].iter().map(|c| c.name.clone()));
+                }
+                if answer == Answer::Resume {
+                    resume.extend(conflicts[*decided..upto].iter().map(|c| c.name.clone()));
                 }
                 *decided = upto;
             }

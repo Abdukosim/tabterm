@@ -27,12 +27,16 @@ pub enum Request {
         overwrite: bool,
         /// Names that stay as they are (the user chose to skip them).
         skip: Vec<String>,
+        /// Names whose copy here is a cut-off one: go on from it.
+        resume: Vec<String>,
     },
     Upload {
         files: Vec<PathBuf>,
         to: String,
         overwrite: bool,
         skip: Vec<String>,
+        /// Names whose copy on the server is a cut-off one: go on from it.
+        resume: Vec<String>,
     },
     Mkdir(String),
     Rename(String, String),
@@ -305,6 +309,7 @@ fn handle(
             to,
             overwrite,
             skip,
+            resume,
         } => {
             let items: Vec<(String, String)> = items
                 .into_iter()
@@ -330,9 +335,21 @@ fn handle(
                         to,
                         overwrite: true,
                         skip,
+                        resume,
                     };
                     send(Reply::Exists(existing, again));
                     return Ok(());
+                }
+            }
+            // A cut-off copy becomes the part file the download goes on from.
+            for (_, name) in &items {
+                if resume.contains(name) && sftp::safe_local_name(name) {
+                    let mut part = to.join(name).into_os_string();
+                    part.push(".part");
+                    let part = PathBuf::from(part);
+                    if !part.exists() {
+                        let _ = std::fs::rename(to.join(name), part);
+                    }
                 }
             }
             let mut skipped = 0;
@@ -346,6 +363,7 @@ fn handle(
             to,
             overwrite,
             skip,
+            resume,
         } => {
             let mut targets = Vec::new();
             for file in &files {
@@ -376,9 +394,19 @@ fn handle(
                         to,
                         overwrite: true,
                         skip,
+                        resume,
                     };
                     send(Reply::Exists(existing, again));
                     return Ok(());
+                }
+            }
+            // A cut-off copy becomes the part file the upload goes on from.
+            for (_, name, target) in &targets {
+                if resume.contains(name) {
+                    let part = format!("{target}.part");
+                    if client.stat(&part)?.is_none() {
+                        client.rename(target, &part)?;
+                    }
                 }
             }
             let mut skipped = 0;

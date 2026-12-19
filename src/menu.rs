@@ -17,6 +17,60 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x3d, 0xae, 0xe9);
 /// Teal of the accent line, at its right end.
 pub const TEAL: Color32 = Color32::from_rgb(0x2e, 0xd3, 0xb7);
 const RED: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
+/// The widest a menu entry or header grows; longer names end in `…`.
+pub const MAX_WIDTH: f32 = 300.0;
+
+/// Colours of the icon badges.
+const BADGES: [Color32; 6] = [
+    Color32::from_rgb(0x3d, 0x8f, 0xe9),
+    Color32::from_rgb(0x2f, 0xb8, 0x7a),
+    Color32::from_rgb(0xe0, 0x9a, 0x2c),
+    Color32::from_rgb(0x9b, 0x6b, 0xe8),
+    Color32::from_rgb(0x2a, 0xb5, 0xc4),
+    Color32::from_rgb(0xe0, 0x6a, 0x8a),
+];
+
+/// The badge colour of an icon: red for dangerous entries, else one of a
+/// few, always the same for the same icon.
+fn badge_color(key: &str, kind: Kind) -> Color32 {
+    if kind == Kind::Danger {
+        return RED;
+    }
+    let hash = key
+        .bytes()
+        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    BADGES[hash as usize % BADGES.len()]
+}
+
+/// `text` cut with `…` so that it fits in `max` points.
+pub fn ellipsize(ui: &Ui, text: &str, font: &FontId, max: f32) -> String {
+    let width = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(text) <= max {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cut: String = chars[..mid].iter().collect::<String>() + "…";
+        if width(&cut) <= max {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+        + "…"
+}
 
 /// How an entry looks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -47,6 +101,7 @@ pub struct Item {
     enabled: bool,
     kind: Kind,
     right: Right,
+    dot: Option<Color32>,
 }
 
 impl Item {
@@ -59,7 +114,14 @@ impl Item {
             enabled: true,
             kind: Kind::Normal,
             right: Right::None,
+            dot: None,
         }
+    }
+
+    /// A coloured dot in front of the text, like the choices of a colour menu.
+    pub fn dot(mut self, color: Color32) -> Self {
+        self.dot = Some(color);
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -141,9 +203,15 @@ impl Item {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let small = FontId::proportional((font.size * 0.72).max(9.0));
         let text_color = self.text_color(ui, false);
+        let right_reserve = match &self.right {
+            Right::None => 0.0,
+            Right::Keys(_) => 110.0,
+            _ => 48.0,
+        };
+        let label = ellipsize(ui, &self.label, &font, MAX_WIDTH - 60.0 - right_reserve);
         let galley = ui
             .painter()
-            .layout_no_wrap(self.label.clone(), font.clone(), text_color);
+            .layout_no_wrap(label.clone(), font.clone(), text_color);
         let pad = 10.0;
         let gap = 10.0;
         let right_width = match &self.right {
@@ -159,10 +227,13 @@ impl Item {
             Right::Radio(_) => 14.0 + 18.0,
             Right::Chevron => 10.0 + 18.0,
         };
-        let height = (ui.spacing().interact_size.y + 4.0).max(icon_size + 10.0);
+        let badge = icon_size + 8.0;
+        let height = (ui.spacing().interact_size.y + 6.0).max(badge + 6.0);
         // Entries without an icon (like the choices of a submenu) need no room for one.
-        let icon_room = if self.icon.is_some() {
-            icon_size + gap
+        let icon_room = if self.dot.is_some() {
+            22.0
+        } else if self.icon.is_some() {
+            badge + gap
         } else {
             4.0
         };
@@ -189,12 +260,13 @@ impl Item {
                 Kind::Danger => (RED.gamma_multiply(if dark { 0.32 } else { 0.18 }), RED),
                 _ => (ACCENT.gamma_multiply(if dark { 0.26 } else { 0.2 }), ACCENT),
             };
-            painter.rect_filled(rect, CornerRadius::same(6), fill);
-            let bar_rect = Rect::from_min_size(
-                pos2(rect.left(), rect.top() + 5.0),
-                vec2(3.0, rect.height() - 10.0),
+            painter.rect_filled(rect, CornerRadius::same(8), fill);
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, bar.gamma_multiply(0.55)),
+                StrokeKind::Inside,
             );
-            painter.rect_filled(bar_rect, CornerRadius::same(2), bar);
         }
         let mut x = rect.left() + pad;
         if let Some(image) = self
@@ -202,10 +274,15 @@ impl Item {
             .as_deref()
             .and_then(|key| crate::iconset::icon(ui, &icons, key, self.enabled))
         {
-            let icon_rect = Rect::from_center_size(
-                pos2(x + icon_size / 2.0, rect.center().y),
-                Vec2::splat(icon_size),
+            let badge_rect =
+                Rect::from_center_size(pos2(x + badge / 2.0, rect.center().y), Vec2::splat(badge));
+            let tint = badge_color(self.icon.as_deref().unwrap_or(""), self.kind);
+            ui.painter().rect_filled(
+                badge_rect,
+                CornerRadius::same(7),
+                tint.gamma_multiply(if self.enabled { 0.22 } else { 0.1 }),
             );
+            let icon_rect = Rect::from_center_size(badge_rect.center(), Vec2::splat(icon_size));
             let image = if self.enabled {
                 image
             } else {
@@ -213,9 +290,13 @@ impl Item {
             };
             image.paint_at(ui, icon_rect);
         }
+        if let Some(dot) = self.dot {
+            ui.painter()
+                .circle_filled(pos2(x + 6.0, rect.center().y), 5.0, dot);
+        }
         x += icon_room;
         let color = self.text_color(ui, lit);
-        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, color);
+        let galley = ui.painter().layout_no_wrap(label, font, color);
         let text_pos = pos2(x, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(text_pos, galley, color);
         let right = rect.right() - pad;
@@ -265,7 +346,7 @@ impl Item {
             return v.weak_text_color().gamma_multiply(0.75);
         }
         match self.kind {
-            Kind::Danger if lit => {
+            Kind::Danger => {
                 if v.dark_mode {
                     Color32::from_rgb(0xff, 0x8f, 0x8f)
                 } else {
@@ -543,7 +624,8 @@ fn gradient(painter: &egui::Painter, rect: Rect, stops: &[Color32]) {
 /// The thin blue-to-teal line along the top of a menu. Every entry calls
 /// it; drawing it again at the same place costs little.
 fn top_line(ui: &Ui) {
-    if !egui::containers::menu::is_in_menu(ui) {
+    // The new look has no accent line; the call stays so that entries need no change.
+    if true || !egui::containers::menu::is_in_menu(ui) {
         return;
     }
     let margin = ui.spacing().menu_margin;
@@ -581,12 +663,26 @@ pub fn header(ui: &mut Ui, mark: Mark, title: &str, detail: &str) {
     let bold = FontId::proportional(font.size + 0.5);
     let small = FontId::proportional((font.size * 0.85).max(9.0));
     let v = ui.visuals().clone();
+    // A long name (or `user@host`) ends in `…` and cannot stretch the menu.
+    let detail = ellipsize(ui, detail, &small, MAX_WIDTH * 0.42);
+    let detail_width = ui
+        .painter()
+        .layout_no_wrap(detail.clone(), small.clone(), v.weak_text_color())
+        .size()
+        .x;
+    let icon_room = crate::iconset::current(ui).menu_size();
+    let title = ellipsize(
+        ui,
+        title,
+        &bold,
+        MAX_WIDTH + 40.0 - (10.0 + icon_room + 8.0) - 24.0 - 10.0 - detail_width,
+    );
     let title_galley = ui
         .painter()
-        .layout_no_wrap(title.to_string(), bold, v.strong_text_color());
+        .layout_no_wrap(title, bold, v.strong_text_color());
     let detail_galley = ui
         .painter()
-        .layout_no_wrap(detail.to_string(), small, v.weak_text_color());
+        .layout_no_wrap(detail, small, v.weak_text_color());
     let icon = crate::iconset::current(ui).menu_size();
     let intrinsic =
         10.0 + icon + 8.0 + title_galley.size().x + 24.0 + detail_galley.size().x + 10.0;
@@ -651,6 +747,50 @@ pub fn submenu<R>(
     egui::containers::menu::SubMenu::new()
         .show(ui, &response, add_contents)
         .map(|r| r.inner)
+}
+
+/// What was picked in [`color_menu`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorChoice {
+    Preset(Color32),
+    /// Opens the dialog with the colour picker.
+    Custom,
+    /// Back to the usual colour.
+    None,
+}
+
+/// The entries of a "Set Color" submenu: ready colours, `Custom…`, `No Color`.
+pub fn color_menu(ui: &mut Ui) -> Option<ColorChoice> {
+    let mut picked = None;
+    for name in ["Green", "Red", "Orange", "Blue", "Purple", "Teal"] {
+        let Some((_, color)) = crate::icons::COLORS.iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
+        if Item::new("", crate::lang::tr(name))
+            .dot(*color)
+            .show(ui)
+            .clicked()
+        {
+            picked = Some(ColorChoice::Preset(*color));
+        }
+    }
+    separator(ui);
+    if Item::new("Set Color", crate::lang::tr("Custom…"))
+        .show(ui)
+        .clicked()
+    {
+        picked = Some(ColorChoice::Custom);
+    }
+    if Item::new("", crate::lang::tr("No Color"))
+        .show(ui)
+        .clicked()
+    {
+        picked = Some(ColorChoice::None);
+    }
+    if picked.is_some() {
+        ui.close();
+    }
+    picked
 }
 
 /// A row of choices side by side, like `Name | Size | Date`. `selected`

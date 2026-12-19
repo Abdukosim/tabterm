@@ -422,6 +422,14 @@ a newer version.
 
 - Session Properties: all fields now line up (one label column for Protocol, Name, Host, user, KeePass password, key file and the Advanced tab), and the window keeps its place when you change tabs.
 
+### 0.6.39 notes
+
+- Menus: softer, rounder (12 px) with a colored badge behind each icon, no line on top; the hover is a rounded pill with a thin outline; Close / Exit / Delete entries are red. A long session or file name in a menu header ends in `…` and the menu keeps its width.
+- Right-click on a tab or the terminal: **Set Color** is a submenu (Green, Red, Orange, Blue, Purple, Teal, Custom…, No Color). The color of a session now also frames its terminal and fills the status chip at the bottom.
+- Session Properties: the Colors page is called **Appearance** and sits second.
+- SFTP: this computer (client, blue) and the server (amber) are separate cards; the disk of this computer is a drop-down with free room for each disk and Home, Desktop, Downloads, Documents.
+- SFTP: when a file on the other side is shorter than the one you send or fetch, the question offers **Resume**: it goes on from where the copy stopped (if the end does not match, it starts again).
+
 ### 0.6.38 notes
 
 - Tab groups are gone (the group label, Add Tab to New Group, grouping by Session Manager group and their settings; old settings keys are ignored). Each session keeps its own tab color.
